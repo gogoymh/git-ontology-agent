@@ -9,6 +9,12 @@ network access and no UI/terminal focus:
   4. End-to-end scenario pass rate & request processing latency (submit ack, tick,
      full scenario, and headless `goa serve` JSON-lines round-trip)
 
+Latency is recorded on two clocks. The wall clock (`*_p50_ms`) is what a user waits, but it
+grows whenever other work keeps the machine busy. CPU time (`*_cpu_p50_ms`: this process plus
+the git child processes it waited for) barely moves with machine load, so a latency regression
+is judged on CPU time; the wall clock is reported next to it and judged only for results
+recorded before CPU time existed.
+
 Usage:
   python3 scripts/benchmark.py                                      # run and print summary
   python3 scripts/benchmark.py --json --output result.json          # write machine-readable JSON
@@ -34,6 +40,11 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:  # Windows: no rusage, so only this process's own CPU time is counted
+    resource = None  # type: ignore[assignment]
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,6 +59,7 @@ SCHEMA_VERSION = 1
 DEFAULT_TASKS_PATH = ROOT / "benchmarks" / "tasks.json"
 DEFAULT_BASELINE_PATH = ROOT / "benchmarks" / "baseline.json"
 ALL_SUITES = ("relation", "invalidation", "merge", "scenarios")
+LATENCY_METRICS = ("submit_ack", "tick", "scenario_total", "serve_roundtrip")
 
 SUSPECT_MODULES = {
     "relation_accuracy": ["goa/decision.py", "goa/agent.py", "goa/skills.py"],
@@ -61,6 +73,8 @@ SUSPECT_MODULES = {
     "scenario_total_p50_ms": ["goa/agent.py", "goa/gitstore.py", "goa/ontology.py", "goa/mock.py"],
     "serve_roundtrip_p50_ms": ["goa/serve.py", "goa/agent.py", "goa/gitstore.py"],
 }
+for _name in LATENCY_METRICS:  # the CPU-time twin of a latency metric points at the same code
+    SUSPECT_MODULES[f"{_name}_cpu_p50_ms"] = SUSPECT_MODULES[f"{_name}_p50_ms"]
 
 
 def _block_network(*_args: Any, **_kwargs: Any) -> None:
@@ -144,6 +158,31 @@ def _latency_stats(samples: Sequence[float]) -> Dict[str, Any]:
         "mean": round(statistics.mean(samples), 3),
         "max": round(max(samples), 3),
     }
+
+
+def _cpu_seconds() -> float:
+    """CPU time used so far by this process and by the child processes it has waited for.
+
+    A scenario spends most of its time in short git child processes, so time.process_time()
+    alone would miss the bulk of the work. Time spent waiting for a busy machine is not CPU
+    time, which is why this clock is steadier under load than the wall clock.
+    """
+    cpu = time.process_time()
+    if resource is not None:
+        ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu += ru.ru_utime + ru.ru_stime
+    return cpu
+
+
+class _Stopwatch:
+    """Milliseconds since it was started, on the wall clock and in CPU time."""
+
+    def __init__(self) -> None:
+        self._wall = time.perf_counter()
+        self._cpu = _cpu_seconds()
+
+    def stop(self) -> Tuple[float, float]:
+        return (time.perf_counter() - self._wall) * 1000.0, (_cpu_seconds() - self._cpu) * 1000.0
 
 
 def _build_state(raw_claims: Sequence[Dict[str, Any]]) -> State:
@@ -424,32 +463,32 @@ def run_merge_suite(cases: Sequence[Dict[str, Any]], case_filter: Optional[str] 
 
 def _run_agent_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dict[str, Any]]:
     tmp = tempfile.mkdtemp(prefix="goa-bench-e2e-")
-    submit_samples: List[float] = []
-    tick_samples: List[float] = []
+    submit_samples: List[Tuple[float, float]] = []  # (wall ms, CPU ms) per call
+    tick_samples: List[Tuple[float, float]] = []
     errors: List[str] = []
     try:
         ctx = mock.session() if case.get("mock") else contextlib.nullcontext(None)
-        t_total_start = time.perf_counter()
+        total = _Stopwatch()
         with ctx:
             agent = Agent(tmp, llm=case["llm"], decision=case["decision"], lang=case["lang"])
             answers = []
             for turn in case["turns"]:
-                t_sub = time.perf_counter()
+                watch = _Stopwatch()
                 answers += agent.submit(turn["message"])
-                submit_samples.append((time.perf_counter() - t_sub) * 1000.0)
+                submit_samples.append(watch.stop())
 
                 ticks = turn.get("ticks")
                 if ticks is None:
                     while agent.open_tasks():
-                        t_tk = time.perf_counter()
+                        watch = _Stopwatch()
                         answers += agent.tick()
-                        tick_samples.append((time.perf_counter() - t_tk) * 1000.0)
+                        tick_samples.append(watch.stop())
                 else:
                     for _ in range(ticks):
-                        t_tk = time.perf_counter()
+                        watch = _Stopwatch()
                         answers += agent.tick()
-                        tick_samples.append((time.perf_counter() - t_tk) * 1000.0)
-        total_ms = (time.perf_counter() - t_total_start) * 1000.0
+                        tick_samples.append(watch.stop())
+        total_ms, total_cpu_ms = total.stop()
 
         actual_rels = [a.relation for a in answers]
         if actual_rels != case["expected_relations"]:
@@ -477,9 +516,12 @@ def _run_agent_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
             errors.append(f"invalid claims on main: {inv_on_main}")
 
         return not errors, errors, {
-            "submit_ms": submit_samples,
-            "tick_ms": tick_samples,
+            "submit_ms": [w for w, _ in submit_samples],
+            "submit_cpu_ms": [c for _, c in submit_samples],
+            "tick_ms": [w for w, _ in tick_samples],
+            "tick_cpu_ms": [c for _, c in tick_samples],
             "total_ms": total_ms,
+            "total_cpu_ms": total_cpu_ms,
         }
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -494,7 +536,7 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
         out = io.StringIO()
         ctx = mock.session() if case.get("mock") else contextlib.nullcontext(None)
 
-        t_start = time.perf_counter()
+        total = _Stopwatch()
         with ctx:
             server = Server(
                 lambda on_answer, on_step: Agent(
@@ -509,7 +551,7 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
                 out,
             )
             rc = server.run()
-        total_ms = (time.perf_counter() - t_start) * 1000.0
+        total_ms, total_cpu_ms = total.stop()
 
         if rc != 0:
             errors.append(f"serve exit code {rc}")
@@ -537,7 +579,7 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
         if len(merges) != case["expected_merges"]:
             errors.append(f"serve merge commits: expected {case['expected_merges']}, got {len(merges)}")
 
-        return not errors, errors, {"serve_ms": total_ms}
+        return not errors, errors, {"serve_ms": total_ms, "serve_cpu_ms": total_cpu_ms}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -548,11 +590,11 @@ def run_scenarios_and_latency(
     case_filter: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     selected = [c for c in cases if not case_filter or c["id"] == case_filter]
-    submit_all: List[float] = []
-    tick_all: List[float] = []
-    scenario_all: List[float] = []
-    serve_all: List[float] = []
+    # Samples per latency metric, wall clock and CPU time side by side.
+    wall: Dict[str, List[float]] = {name: [] for name in LATENCY_METRICS}
+    cpu: Dict[str, List[float]] = {name: [] for name in LATENCY_METRICS}
     by_scenario: Dict[str, Dict[str, Any]] = {}
+    by_scenario_cpu: Dict[str, Dict[str, Any]] = {}
     case_results: List[Dict[str, Any]] = []
 
     iters = max(1, iterations)
@@ -567,6 +609,7 @@ def run_scenarios_and_latency(
             first_errors = list(err_warm)
 
         per_case_totals: List[float] = []
+        per_case_cpu: List[float] = []
         for _ in range(iters):
             ok, errs, timing = runner(case)
             if not ok:
@@ -574,16 +617,24 @@ def run_scenarios_and_latency(
                 if not first_errors:
                     first_errors = errs
             if case["mode"] == "serve":
-                serve_all.append(timing["serve_ms"])
+                wall["serve_roundtrip"].append(timing["serve_ms"])
+                cpu["serve_roundtrip"].append(timing["serve_cpu_ms"])
                 per_case_totals.append(timing["serve_ms"])
+                per_case_cpu.append(timing["serve_cpu_ms"])
             else:
-                submit_all.extend(timing["submit_ms"])
-                tick_all.extend(timing["tick_ms"])
-                scenario_all.append(timing["total_ms"])
+                wall["submit_ack"].extend(timing["submit_ms"])
+                cpu["submit_ack"].extend(timing["submit_cpu_ms"])
+                wall["tick"].extend(timing["tick_ms"])
+                cpu["tick"].extend(timing["tick_cpu_ms"])
+                wall["scenario_total"].append(timing["total_ms"])
+                cpu["scenario_total"].append(timing["total_cpu_ms"])
                 per_case_totals.append(timing["total_ms"])
+                per_case_cpu.append(timing["total_cpu_ms"])
 
         stats = _latency_stats(per_case_totals)
+        cpu_stats = _latency_stats(per_case_cpu)
         by_scenario[case["id"]] = stats
+        by_scenario_cpu[case["id"]] = cpu_stats
         case_results.append({
             "id": case["id"],
             "mode": case["mode"],
@@ -591,6 +642,7 @@ def run_scenarios_and_latency(
             "p50_ms": stats["p50"],
             "p95_ms": stats["p95"],
             "mean_ms": stats["mean"],
+            "cpu_p50_ms": cpu_stats["p50"],
             "errors": first_errors,
         })
 
@@ -602,15 +654,24 @@ def run_scenarios_and_latency(
         "pass_rate": round(passed_n / total, 4) if total else 0.0,
         "cases": case_results,
     }
-    latency_report = {
-        "iterations": iters,
-        "submit_ack_ms": _latency_stats(submit_all),
-        "tick_ms": _latency_stats(tick_all),
-        "scenario_total_ms": _latency_stats(scenario_all),
-        "serve_roundtrip_ms": _latency_stats(serve_all),
-        "by_scenario_ms": by_scenario,
-    }
-    return suite_report, latency_report
+    return suite_report, _latency_report(iters, wall, cpu, by_scenario, by_scenario_cpu)
+
+
+def _latency_report(
+    iterations: int,
+    wall: Optional[Dict[str, List[float]]] = None,
+    cpu: Optional[Dict[str, List[float]]] = None,
+    by_scenario: Optional[Dict[str, Any]] = None,
+    by_scenario_cpu: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    report: Dict[str, Any] = {"iterations": iterations}
+    for name in LATENCY_METRICS:
+        report[f"{name}_ms"] = _latency_stats((wall or {}).get(name, []))
+    for name in LATENCY_METRICS:
+        report[f"{name}_cpu_ms"] = _latency_stats((cpu or {}).get(name, []))
+    report["by_scenario_ms"] = by_scenario or {}
+    report["by_scenario_cpu_ms"] = by_scenario_cpu or {}
+    return report
 
 
 # --- Runner & Comparator -----------------------------------------------------
@@ -627,14 +688,7 @@ def run_benchmark(
 
     suite_set = set(suites)
     suite_reports: Dict[str, Any] = {}
-    latency_report: Dict[str, Any] = {
-        "iterations": iterations,
-        "submit_ack_ms": _latency_stats([]),
-        "tick_ms": _latency_stats([]),
-        "scenario_total_ms": _latency_stats([]),
-        "serve_roundtrip_ms": _latency_stats([]),
-        "by_scenario_ms": {},
-    }
+    latency_report = _latency_report(iterations)
 
     with _isolated_env():
         if "relation" in suite_set:
@@ -667,10 +721,10 @@ def run_benchmark(
         summary["merge_accuracy"] = suite_reports["merge"]["accuracy"]
     if "scenarios" in suite_reports:
         summary["scenario_pass_rate"] = suite_reports["scenarios"]["pass_rate"]
-        summary["submit_ack_p50_ms"] = latency_report["submit_ack_ms"]["p50"]
-        summary["tick_p50_ms"] = latency_report["tick_ms"]["p50"]
-        summary["scenario_total_p50_ms"] = latency_report["scenario_total_ms"]["p50"]
-        summary["serve_roundtrip_p50_ms"] = latency_report["serve_roundtrip_ms"]["p50"]
+        for name in LATENCY_METRICS:
+            summary[f"{name}_p50_ms"] = latency_report[f"{name}_ms"]["p50"]
+        for name in LATENCY_METRICS:
+            summary[f"{name}_cpu_p50_ms"] = latency_report[f"{name}_cpu_ms"]["p50"]
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -681,6 +735,7 @@ def run_benchmark(
             "python": platform.python_version(),
             "platform": platform.platform(),
             "iterations": iterations,
+            "cpu_clock": "process+children" if resource is not None else "process",
         },
         "summary": summary,
         "suites": suite_reports,
@@ -716,13 +771,6 @@ def compare_results(
         ("scenario_pass_rate", "scenarios"),
         ("overall_accuracy", None),
     ]
-    latency_metrics = [
-        "submit_ack_p50_ms",
-        "tick_p50_ms",
-        "scenario_total_p50_ms",
-        "serve_roundtrip_p50_ms",
-    ]
-
     deltas: Dict[str, Any] = {}
     regressions: List[Dict[str, Any]] = []
 
@@ -757,32 +805,46 @@ def compare_results(
                 "reproduce": repro,
             })
 
-    for metric in latency_metrics:
-        if metric not in base_sum or metric not in curr_sum:
-            continue
-        b_val = float(base_sum[metric])
-        c_val = float(curr_sum[metric])
-        delta_ms = round(c_val - b_val, 3)
-        pct = round((delta_ms / b_val) * 100.0, 2) if b_val > 0 else 0.0
-        regressed = (delta_ms > latency_tol_ms) and (pct > latency_tol_pct)
-        deltas[metric] = {
-            "baseline_ms": b_val,
-            "current_ms": c_val,
-            "delta_ms": delta_ms,
-            "delta_pct": pct,
-            "status": "regression" if regressed else ("improved" if delta_ms < -latency_tol_ms else "ok"),
-        }
-        if regressed:
-            regressions.append({
-                "metric": metric,
-                "kind": "latency",
+    for name in LATENCY_METRICS:
+        wall_metric, cpu_metric = f"{name}_p50_ms", f"{name}_cpu_p50_ms"
+        # CPU time is the judge whenever both results have it: the wall clock grows with machine
+        # load. Results recorded before CPU time existed can only be judged on the wall clock.
+        judged_metric = cpu_metric if (cpu_metric in base_sum and cpu_metric in curr_sum) else wall_metric
+        for metric in (wall_metric, cpu_metric):
+            if metric not in base_sum or metric not in curr_sum:
+                continue
+            b_val = float(base_sum[metric])
+            c_val = float(curr_sum[metric])
+            delta_ms = round(c_val - b_val, 3)
+            pct = round((delta_ms / b_val) * 100.0, 2) if b_val > 0 else 0.0
+            over = (delta_ms > latency_tol_ms) and (pct > latency_tol_pct)
+            judged = metric == judged_metric
+            if over:
+                status = "regression" if judged else "slower"  # slower on the wall clock alone is not a verdict
+            else:
+                status = "improved" if delta_ms < -latency_tol_ms else "ok"
+            clock = "cpu" if metric == cpu_metric else "wall"
+            deltas[metric] = {
                 "baseline_ms": b_val,
                 "current_ms": c_val,
                 "delta_ms": delta_ms,
                 "delta_pct": pct,
-                "suspect_modules": SUSPECT_MODULES.get(metric, ["goa/agent.py"]),
-                "reproduce": "python3 scripts/benchmark.py --suite scenarios --iterations 5",
-            })
+                "clock": clock,
+                "judged": judged,
+                "status": status,
+            }
+            if over and judged:
+                regressions.append({
+                    "metric": metric,
+                    "kind": "latency",
+                    "clock": clock,
+                    "baseline_ms": b_val,
+                    "current_ms": c_val,
+                    "delta_ms": delta_ms,
+                    "delta_pct": pct,
+                    "suspect_modules": SUSPECT_MODULES.get(metric, ["goa/agent.py"]),
+                    "reproduce": "python3 scripts/benchmark.py --suite scenarios --iterations 5",
+                })
 
     return {
         "passed": not regressions,
@@ -832,6 +894,11 @@ def _format_run_summary(report: Dict[str, Any]) -> str:
             f"tick={s['tick_p50_ms']:.2f} scenario={s['scenario_total_p50_ms']:.2f} "
             f"serve={s['serve_roundtrip_p50_ms']:.2f}"
         )
+        lines.append(
+            f"  CPU time p50 (ms)       : submit_ack={s['submit_ack_cpu_p50_ms']:.2f} "
+            f"tick={s['tick_cpu_p50_ms']:.2f} scenario={s['scenario_total_cpu_p50_ms']:.2f} "
+            f"serve={s['serve_roundtrip_cpu_p50_ms']:.2f}"
+        )
     return "\n".join(lines)
 
 
@@ -843,9 +910,10 @@ def _format_comparison(cmp: Dict[str, Any]) -> str:
     ]
     for metric, info in cmp["deltas"].items():
         if "baseline_ms" in info:
+            note = "" if info.get("judged", True) else ", wall clock: not judged"
             lines.append(
                 f"  {metric:<24}: {info['baseline_ms']:.2f}ms -> {info['current_ms']:.2f}ms "
-                f"({info['delta_ms']:+.2f}ms / {info['delta_pct']:+.1f}%) [{info['status']}]"
+                f"({info['delta_ms']:+.2f}ms / {info['delta_pct']:+.1f}%) [{info['status']}{note}]"
             )
         else:
             lines.append(
@@ -905,13 +973,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--latency-tol-pct",
         type=float,
         default=50.0,
-        help="allowed relative p50 latency increase in percent (default: 50.0)",
+        help="allowed relative p50 latency increase in percent, judged on CPU time (default: 50.0)",
     )
     parser.add_argument(
         "--latency-tol-ms",
         type=float,
         default=50.0,
-        help="allowed absolute p50 latency increase in ms (default: 50.0)",
+        help="allowed absolute p50 latency increase in ms, judged on CPU time (default: 50.0)",
     )
     args = parser.parse_args(argv)
 

@@ -8,6 +8,7 @@ and never touch this checkout. Run one group with, for example:
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -147,7 +149,7 @@ class AccuracyRegressionTest(RealHarness):
 
 
 FAKE_HARNESS = """
-import argparse, json, sys
+import argparse, json, os, sys
 from pathlib import Path
 sys.path.insert(0, {real!r})
 from benchmark import compare_results  # noqa: F401  (bench_watch loads it from here)
@@ -157,8 +159,20 @@ if __name__ == "__main__":
     p.add_argument("--suite"); p.add_argument("--iterations"); p.add_argument("--output")
     a = p.parse_args()
     ms = float(Path("latency.txt").read_text())
+    # Machine load for this one run: [wall-clock factor, CPU-time factor], taken off a queue file.
+    wall_x, cpu_x = 1.0, 1.0
+    queue_path = os.environ.get("GOA_FAKE_LOAD")
+    if queue_path:
+        queue = json.loads(Path(queue_path).read_text())
+        if queue:
+            wall_x, cpu_x = queue.pop(0)
+            Path(queue_path).write_text(json.dumps(queue))
     s = {{"overall_accuracy": 1.0, "total_cases": 1, "passed_cases": 1, "scenario_pass_rate": 1.0,
-          "submit_ack_p50_ms": ms, "tick_p50_ms": 10.0, "scenario_total_p50_ms": 100.0, "serve_roundtrip_p50_ms": 100.0}}
+          "submit_ack_p50_ms": ms * wall_x, "tick_p50_ms": 10.0, "scenario_total_p50_ms": 100.0,
+          "serve_roundtrip_p50_ms": 100.0}}
+    if Path("cpu.txt").exists():  # a commit whose harness also reads CPU time
+        s["submit_ack_cpu_p50_ms"] = float(Path("cpu.txt").read_text()) * cpu_x
+        s.update({{"tick_cpu_p50_ms": 8.0, "scenario_total_cpu_p50_ms": 80.0, "serve_roundtrip_cpu_p50_ms": 80.0}})
     Path(a.output).write_text(json.dumps({{"summary": s, "suites": {{}}, "git": {{}}}}))
 """
 
@@ -212,6 +226,112 @@ class LatencyPairedTest(unittest.TestCase):
         samples = {("previous", 0): 300.0, ("current", 0): 120.0, ("previous", 1): 110.0, ("current", 1): 500.0}
         best = bench_watch.paired_latency(lambda side, i: {"tick_p50_ms": samples[(side, i)], "other": 1.0}, 2)
         self.assertEqual(best, {"previous": {"tick_p50_ms": 110.0}, "current": {"tick_p50_ms": 120.0}})
+
+
+class CpuJudgedTest(unittest.TestCase):
+    """A fake harness reports wall-clock latency.txt and CPU-time cpu.txt, scaled by a queue of machine loads."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="goa-bench-test.")
+        self.repo = Path(self.tmp.name) / "repo"
+        self.state = Path(self.tmp.name) / "state"
+        self.load = Path(self.tmp.name) / "load.json"
+        (self.repo / "scripts").mkdir(parents=True)
+        (self.repo / "benchmarks").mkdir()
+        (self.repo / "scripts" / "benchmark.py").write_text(FAKE_HARNESS.format(real=str(ROOT / "scripts")))
+        (self.repo / "benchmarks" / "tasks.json").write_text("{}")
+        (self.repo / "benchmarks" / "baseline.json").write_text(
+            json.dumps({"summary": {"submit_ack_p50_ms": 100.0, "submit_ack_cpu_p50_ms": 80.0}}))
+        (self.repo / "latency.txt").write_text("100")
+        (self.repo / "cpu.txt").write_text("80")
+        init_repo(self.repo)
+        env = mock.patch.dict(os.environ, {"GOA_FAKE_LOAD": str(self.load)})
+        env.start()
+        self.addCleanup(env.stop)
+        self._loads()
+        self.assertEqual(run(self.repo, self.state)[0], 0)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _loads(self, *factors):
+        """Machine load for the next harness runs, in order: (wall-clock factor, CPU-time factor)."""
+        self.load.write_text(json.dumps([list(f) for f in factors]))
+
+    def _last(self):
+        return json.loads((self.state / "last.json").read_text())["summary"]
+
+    def _record(self):
+        head = sh(self.repo, "git", "rev-parse", "--short=7", "HEAD")
+        return json.loads((self.state / "runs" / f"{head}.json").read_text())
+
+    def test_busy_machine_does_not_flag_when_cpu_time_holds(self):
+        # The machine is busy: the wall clock triples, CPU time moves 10%.
+        self._loads((3.0, 1.1))
+        merge_change(self.repo, "GOA-95", lambda r: (r / "note.txt").write_text("x"))
+        code, out = run(self.repo, self.state)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("re-measuring", out)  # no flag, so no side-by-side run either
+        self.assertIn("machine load", out)
+        self.assertFalse((self.state / "regression.md").exists(), out)
+        rec = self._record()
+        self.assertTrue(rec["passed"])
+        self.assertIsNone(rec["paired_latency"])
+        deltas = rec["comparison"]["deltas"]
+        self.assertEqual((deltas["submit_ack_p50_ms"]["status"], deltas["submit_ack_p50_ms"]["judged"]), ("slower", False))
+        self.assertEqual((deltas["submit_ack_cpu_p50_ms"]["status"], deltas["submit_ack_cpu_p50_ms"]["judged"]), ("ok", True))
+        # Judged on the wall clock, as before this change, the same run is flagged.
+        wall_only = lambda summary: {k: v for k, v in summary.items() if "_cpu_" not in k}  # noqa: E731
+        compare = bench_watch.load_compare(ROOT)
+        before = compare({"summary": wall_only({"submit_ack_p50_ms": 100.0})}, {"summary": wall_only(rec["summary"])})
+        self.assertEqual([r["metric"] for r in before["regressions"]], ["submit_ack_p50_ms"])
+
+    def test_dismissed_sample_does_not_become_the_next_baseline(self):
+        # Load heavy enough to move CPU time too flags the first sample; side by side it is dismissed.
+        self._loads((4.0, 3.0), (1.2, 1.2), (1.5, 1.5), (1.0, 1.0), (1.1, 1.05))
+        merge_change(self.repo, "GOA-94", lambda r: (r / "note.txt").write_text("x"))
+        code, out = run(self.repo, self.state)
+        self.assertEqual(code, 0, out)
+        self.assertIn("re-measuring", out)
+        self.assertFalse((self.state / "regression.md").exists(), out)
+        rec = self._record()
+        self.assertEqual(rec["paired_latency"]["confirmed"], [])
+        self.assertEqual(rec["summary"]["submit_ack_cpu_p50_ms"], 240.0)  # the record keeps what was measured first
+        # last.json keeps the lowest measurement of this commit, not the dismissed 400 ms / 240 ms sample.
+        self.assertAlmostEqual(self._last()["submit_ack_cpu_p50_ms"], 84.0)
+        self.assertAlmostEqual(self._last()["submit_ack_p50_ms"], 110.0)
+        self.assertAlmostEqual(rec["kept_latency"]["submit_ack_cpu_p50_ms"], 84.0)
+        self.assertIn("side-by-side", json.loads((self.state / "last.json").read_text())["latency_source"])
+
+        # So the next merge, twice as slow, is caught. Against the dismissed 240 ms it would have passed.
+        self._loads()
+        merge_change(self.repo, "GOA-93", lambda r: ((r / "cpu.txt").write_text("160"), (r / "latency.txt").write_text("200")))
+        code, out = run(self.repo, self.state)
+        self.assertEqual(code, 0, out)
+        report = (self.state / "regression.md").read_text()
+        self.assertIn("submit_ack_cpu_p50_ms: 80.0ms -> 160.0ms", report)
+        self.assertIn("GOA-93", report)
+        self.assertEqual(self._last()["submit_ack_cpu_p50_ms"], 160.0)  # a confirmed slowdown is the new baseline
+
+    def test_result_without_cpu_time_is_rechecked_on_cpu_time(self):
+        # last.json written before CPU time existed: flagged on the wall clock, confirmed on CPU time.
+        last = json.loads((self.state / "last.json").read_text())
+        last["summary"] = {k: v for k, v in last["summary"].items() if "_cpu_" not in k}
+        (self.state / "last.json").write_text(json.dumps(last))
+        merge_change(self.repo, "GOA-92", lambda r: ((r / "cpu.txt").write_text("320"), (r / "latency.txt").write_text("400")))
+        code, out = run(self.repo, self.state)
+        self.assertEqual(code, 0, out)
+        rec = self._record()
+        self.assertEqual(rec["paired_latency"]["flagged"], ["submit_ack_p50_ms"])
+        self.assertEqual(rec["paired_latency"]["confirmed"], ["submit_ack_cpu_p50_ms"])
+        self.assertIn("submit_ack_cpu_p50_ms: 80.0ms -> 320.0ms", (self.state / "regression.md").read_text())
+
+    def test_kept_summary_takes_the_lowest_latency(self):
+        kept = bench_watch.kept_summary(
+            {"overall_accuracy": 1.0, "tick_p50_ms": 192.3, "tick_cpu_p50_ms": 60.0},
+            {"tick_p50_ms": 82.4, "tick_cpu_p50_ms": 71.0})
+        self.assertEqual(kept, {"overall_accuracy": 1.0, "tick_p50_ms": 82.4, "tick_cpu_p50_ms": 60.0})
+        self.assertEqual(bench_watch.kept_summary({"tick_p50_ms": 5.0}, None), {"tick_p50_ms": 5.0})
 
 
 if __name__ == "__main__":

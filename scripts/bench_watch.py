@@ -12,13 +12,18 @@ What one run does:
      the index and the worktree list stay untouched) and runs scripts/benchmark.py there
      headless: network blocked, mock models only, no window, no focus.
   3. Compares the scores with the previous result (the last run, or the commit's
-     benchmarks/baseline.json on the first run).
+     benchmarks/baseline.json on the first run). Latency is judged on CPU time, which a busy
+     machine barely moves; the wall clock is recorded next to it and judged only when the
+     previous result has no CPU time.
   4. A latency regression is re-measured side by side: the previous commit's tree and the
      current one run the same harness alternately, and only a slowdown that persists counts.
      This keeps machine load from filing false regressions.
   5. Records runs/<commit>.json and history.jsonl in the state folder
      (<git common dir>/goa-bench by default), and on a regression writes regression.md
      with the metrics, suspect modules, reproduce commands and the merges in range.
+     last.json, which the next merge is compared with, keeps the lowest latency measured for
+     the commit in this run, so a sample that the side-by-side run dismissed as load never
+     becomes the next baseline.
 
 Exit status: 0 when the run finished (regression or not; regression.md is the signal),
 1 on a regression with --fail-on-regression, 2 when the benchmark itself could not run.
@@ -37,7 +42,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-LATENCY_METRICS = ("submit_ack_p50_ms", "tick_p50_ms", "scenario_total_p50_ms", "serve_roundtrip_p50_ms")
+_LATENCY_NAMES = ("submit_ack", "tick", "scenario_total", "serve_roundtrip")
+LATENCY_METRICS = tuple(f"{n}_p50_ms" for n in _LATENCY_NAMES) + tuple(f"{n}_cpu_p50_ms" for n in _LATENCY_NAMES)
 HARNESS = ("scripts/benchmark.py", "benchmarks/tasks.json")
 
 
@@ -108,6 +114,24 @@ def paired_latency(
                     prev = best[side].get(metric)
                     best[side][metric] = value if prev is None else min(prev, value)
     return best
+
+
+def same_latency(metric: str) -> str:
+    """The latency a metric measures, whichever clock it was read on."""
+    return metric.replace("_cpu_p50_ms", "_p50_ms")
+
+
+def kept_summary(summary: Dict[str, Any], best: Optional[Dict[str, float]]) -> Dict[str, Any]:
+    """The scores the next merge is compared with.
+
+    Each latency keeps the lowest value measured for this commit in this run: the first sample
+    or a side-by-side round, whichever the machine disturbed least. Without it, a sample the
+    side-by-side run dismissed as load would become the next baseline and hide a real slowdown.
+    """
+    kept = dict(summary)
+    for metric, value in (best or {}).items():
+        kept[metric] = min(kept.get(metric, value), value)
+    return kept
 
 
 def merges_between(repo: Path, old: str, new: str) -> List[str]:
@@ -229,6 +253,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             regressions = [r for r in cmp["regressions"] if r["kind"] == "accuracy"]
             flagged = [r["metric"] for r in cmp["regressions"] if r["kind"] == "latency"]
             paired: Optional[Dict[str, Any]] = None
+            best_current: Optional[Dict[str, float]] = None
+            load_only = [m for m, d in cmp["deltas"].items() if d.get("status") == "slower"]
+            if load_only:
+                log(f"wall clock slower on {', '.join(load_only)} while CPU time held: read as machine load, not judged")
 
             if flagged and prev_commit:
                 log(f"latency flagged ({', '.join(flagged)}); re-measuring {prev_commit[:7]} side by side")
@@ -249,8 +277,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     {"summary": best["current"], "git": {"short_commit": commit[:7]}},
                     baseline_path=f"{prev_commit[:7]} re-measured",
                 )
-                confirmed = [r for r in pcmp["regressions"] if r["kind"] == "latency" and r["metric"] in flagged]
+                # The first comparison may have been judged on the wall clock (an older previous
+                # result) and this one on CPU time, so match by latency, not by clock.
+                suspects = {same_latency(m) for m in flagged}
+                confirmed = [r for r in pcmp["regressions"]
+                             if r["kind"] == "latency" and same_latency(r["metric"]) in suspects]
                 regressions += confirmed
+                best_current = best["current"]
                 paired = {"previous_commit": prev_commit, "rounds": args.rounds, "best_p50_ms": best,
                           "flagged": flagged, "confirmed": [r["metric"] for r in confirmed]}
                 log(f"side by side: confirmed {paired['confirmed'] or 'none'} of {flagged}")
@@ -270,13 +303,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "paired_latency": paired,
             "regressions": regressions,
         }
+        kept = dict(result, summary=kept_summary(result["summary"], best_current),
+                    latency_source="lowest of the first sample and the side-by-side rounds" if paired else "first sample")
+        record["kept_latency"] = {m: kept["summary"][m] for m in LATENCY_METRICS if m in kept["summary"]}
         (state / "runs").mkdir(parents=True, exist_ok=True)
         (state / "runs" / f"{commit[:7]}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         with open(state / "history.jsonl", "a", encoding="utf-8") as fh:
             line = {k: record[k] for k in ("ref", "commit", "recorded_at", "previous_commit", "passed")}
             line["regressed"] = [r["metric"] for r in regressions]
             fh.write(json.dumps(line) + "\n")
-        last_path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        last_path.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
         s = result["summary"]
         log(f"{commit[:7]}: accuracy {s['overall_accuracy']:.4f} ({s['passed_cases']}/{s['total_cases']}), "
