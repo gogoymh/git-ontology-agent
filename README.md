@@ -419,9 +419,9 @@ python3 scripts/benchmark.py --compare-files old.json new.json   # compare two s
 python3 scripts/benchmark.py --suite merge --case <id> --json    # reproduce one case
 ```
 
-A regression prints the metric, suspect modules and the exact command to reproduce it. Defaults allow no accuracy drop and up to +50% and +50 ms on p50 latency.
+A regression prints the metric, suspect modules and the exact command to reproduce it. Latency is recorded on both the wall clock and CPU time (process plus git children), and judged on CPU time when both results have it (defaults allow no accuracy drop and up to +50% and +50 ms on p50).
 
-Every merge into `preconquer-gogoymh` is benchmarked by [`scripts/bench_watch.py`](scripts/bench_watch.py): it exports the merged commit with `git archive`, runs the suite headless and compares with the previous run. A latency flag is re-measured side by side against the previous commit, so machine load alone never files a regression. Results live in `.git/goa-bench/`; a confirmed drop writes `regression.md`, which a Preconquer workflow turns into an issue.
+Every merge into `preconquer-gogoymh` is benchmarked by [`scripts/bench_watch.py`](scripts/bench_watch.py): it exports the merged commit with `git archive`, runs the suite headless and compares with the previous run. A latency flag is re-measured side by side against the previous commit, and `last.json` keeps the lowest latency measured for the commit so machine load neither files a false regression nor inflates the next baseline. Results live in `.git/goa-bench/`; a confirmed drop writes `regression.md`, which a Preconquer workflow turns into an issue.
 
 ```bash
 git show preconquer-gogoymh:scripts/bench_watch.py | python3 - --ref preconquer-gogoymh

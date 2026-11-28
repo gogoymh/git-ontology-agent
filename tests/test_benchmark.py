@@ -5,9 +5,11 @@ import copy
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -36,6 +38,13 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess:
         env=env,
         check=False,
     )
+
+
+def _wall_only(result: dict) -> dict:
+    """The same result as a harness without CPU time recorded it."""
+    out = copy.deepcopy(result)
+    out["summary"] = {k: v for k, v in out["summary"].items() if "_cpu_" not in k}
+    return out
 
 
 class TaskSuiteTest(unittest.TestCase):
@@ -118,12 +127,45 @@ class HeadlessRunnerTest(unittest.TestCase):
             self.assertGreater(summary[k], 0.0)
         self.assertIn("serve_roundtrip_p50_ms", summary)
         self.assertGreaterEqual(summary["serve_roundtrip_p50_ms"], 0.0)
+        # Every latency is also recorded in CPU time (this process plus its git children).
+        for k in ("submit_ack_cpu_p50_ms", "tick_cpu_p50_ms", "scenario_total_cpu_p50_ms"):
+            self.assertIn(k, summary)
+            self.assertGreater(summary[k], 0.0)
+        self.assertIn("serve_roundtrip_cpu_p50_ms", summary)
+        self.assertGreater(data["latency"]["scenario_total_cpu_ms"]["p50"], 0.0)
+        self.assertIn("e2e_cancel_en_offline", data["latency"]["by_scenario_cpu_ms"])
+        self.assertGreater(data["suites"]["scenarios"]["cases"][0]["cpu_p50_ms"], 0.0)
 
         self.assertEqual(list(data["suites"].keys()), ["scenarios"])
         self.assertEqual(data["suites"]["scenarios"]["total"], 1)
         self.assertEqual(data["suites"]["scenarios"]["cases"][0]["id"], "e2e_cancel_en_offline")
         self.assertEqual(data["latency"]["iterations"], 1)
         self.assertIn("e2e_cancel_en_offline", data["latency"]["by_scenario_ms"])
+
+    def test_headless_serve_records_both_clocks(self) -> None:
+        res = _run_cli(
+            "--suite",
+            "scenarios",
+            "--case",
+            "e2e_serve_jsonlines_offline",
+            "--iterations",
+            "1",
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        summary = data["summary"]
+        self.assertEqual(summary["scenario_pass_rate"], 1.0)
+        self.assertGreater(summary["serve_roundtrip_p50_ms"], 0.0)
+        self.assertGreater(summary["serve_roundtrip_cpu_p50_ms"], 0.0)
+        self.assertGreater(data["latency"]["serve_roundtrip_ms"]["p50"], 0.0)
+        self.assertGreater(data["latency"]["serve_roundtrip_cpu_ms"]["p50"], 0.0)
+        self.assertGreater(data["latency"]["by_scenario_ms"]["e2e_serve_jsonlines_offline"]["p50"], 0.0)
+        self.assertGreater(data["latency"]["by_scenario_cpu_ms"]["e2e_serve_jsonlines_offline"]["p50"], 0.0)
+        case_rep = data["suites"]["scenarios"]["cases"][0]
+        self.assertEqual(case_rep["id"], "e2e_serve_jsonlines_offline")
+        self.assertGreater(case_rep["p50_ms"], 0.0)
+        self.assertGreater(case_rep["cpu_p50_ms"], 0.0)
 
     def test_single_case_reproduction_filter(self) -> None:
         res = _run_cli("--suite", "relation", "--case", "rel_k1_budget_en", "--json")
@@ -164,6 +206,9 @@ class BaselineRecordTest(unittest.TestCase):
         self.assertEqual(baseline["suites"]["invalidation"]["total"], len(tasks["invalidation_cases"]))
         self.assertEqual(baseline["suites"]["merge"]["total"], len(tasks["merge_cases"]))
         self.assertEqual(baseline["suites"]["scenarios"]["total"], len(tasks["scenario_cases"]))
+        # The baseline carries CPU time, so --compare judges latency on it out of the box.
+        for name in bench.LATENCY_METRICS:
+            self.assertGreater(baseline["summary"][f"{name}_cpu_p50_ms"], 0.0)
 
     def test_compare_against_baseline_passes_without_regression(self) -> None:
         # Full-suite measurement and latency comparison run in the GOA-18 Benchmark on merge
@@ -205,6 +250,7 @@ class ComparisonTest(unittest.TestCase):
     def test_compare_files_passes_when_equal_or_within_jitter(self) -> None:
         curr = copy.deepcopy(self.base)
         curr["summary"]["scenario_total_p50_ms"] += 5.0  # tiny jitter within tolerance
+        curr["summary"]["scenario_total_cpu_p50_ms"] += 5.0
         p_base = self._write("base.json", self.base)
         p_curr = self._write("curr.json", curr)
 
@@ -243,7 +289,7 @@ class ComparisonTest(unittest.TestCase):
 
     def test_compare_files_detects_latency_regression(self) -> None:
         curr = copy.deepcopy(self.base)
-        curr["summary"]["scenario_total_p50_ms"] = round(curr["summary"]["scenario_total_p50_ms"] * 3.0 + 120.0, 3)
+        curr["summary"]["scenario_total_cpu_p50_ms"] = round(curr["summary"]["scenario_total_cpu_p50_ms"] * 3.0 + 120.0, 3)
 
         p_base = self._write("base.json", self.base)
         p_curr = self._write("curr.json", curr)
@@ -252,14 +298,42 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         cmp = json.loads(res.stdout)
         self.assertFalse(cmp["passed"])
-        lat_reg = next(r for r in cmp["regressions"] if r["metric"] == "scenario_total_p50_ms")
-        self.assertEqual(lat_reg["kind"], "latency")
+        lat_reg = next(r for r in cmp["regressions"] if r["metric"] == "scenario_total_cpu_p50_ms")
+        self.assertEqual((lat_reg["kind"], lat_reg["clock"]), ("latency", "cpu"))
         self.assertIn("goa/gitstore.py", lat_reg["suspect_modules"])
         self.assertIn("--suite scenarios", lat_reg["reproduce"])
 
+    def test_compare_files_passes_when_only_the_wall_clock_is_slower(self) -> None:
+        # What a busy machine does: every wall-clock latency triples, CPU time stays put.
+        curr = copy.deepcopy(self.base)
+        for name in bench.LATENCY_METRICS:
+            curr["summary"][f"{name}_p50_ms"] = round(curr["summary"][f"{name}_p50_ms"] * 3.0 + 120.0, 3)
+
+        p_base = self._write("base.json", self.base)
+        p_curr = self._write("curr.json", curr)
+
+        res = _run_cli("--compare-files", str(p_base), str(p_curr), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        cmp = json.loads(res.stdout)
+        self.assertEqual(cmp["regressions"], [])
+        for name in bench.LATENCY_METRICS:
+            wall, cpu = cmp["deltas"][f"{name}_p50_ms"], cmp["deltas"][f"{name}_cpu_p50_ms"]
+            self.assertEqual((wall["status"], wall["judged"], wall["clock"]), ("slower", False, "wall"))
+            self.assertEqual((cpu["status"], cpu["judged"], cpu["clock"]), ("ok", True, "cpu"))
+        self.assertIn("wall clock: not judged", _run_cli("--compare-files", str(p_base), str(p_curr)).stdout)
+
+    def test_results_without_cpu_time_are_judged_on_the_wall_clock(self) -> None:
+        # A result recorded before CPU time existed has only the wall clock to go by.
+        old = _wall_only(self.base)
+        curr = copy.deepcopy(self.base)
+        curr["summary"]["tick_p50_ms"] = round(curr["summary"]["tick_p50_ms"] * 3.0 + 120.0, 3)
+        cmp = bench.compare_results(old, curr)
+        self.assertEqual([(r["metric"], r["clock"]) for r in cmp["regressions"]], [("tick_p50_ms", "wall")])
+        self.assertNotIn("tick_cpu_p50_ms", cmp["deltas"])
+
     def test_live_compare_fails_on_synthetic_strict_baseline(self) -> None:
         fake_base = copy.deepcopy(self.base)
-        fake_base["summary"]["scenario_total_p50_ms"] = 0.01
+        fake_base["summary"]["scenario_total_cpu_p50_ms"] = 0.01
         p_fake = self._write("strict_base.json", fake_base)
 
         res = _run_cli(
@@ -274,6 +348,82 @@ class ComparisonTest(unittest.TestCase):
         self.assertIn("REGRESSION", res.stdout)
         self.assertIn("suspect_modules", res.stdout)
         self.assertIn("reproduce", res.stdout)
+
+
+@unittest.skipUnless(hasattr(os, "killpg") and hasattr(signal, "SIGSTOP"), "needs POSIX job control")
+class BusyMachineTest(unittest.TestCase):
+    """The real harness on a machine that gives it the CPU only part of the time.
+
+    A busy machine makes a process wait for its turn. The test does the same to the harness and
+    its git children: it stops and resumes their process group in a duty cycle (as cpulimit
+    does), which costs no CPU and does not slow the rest of the machine.
+    """
+
+    CASE = "e2e_cancel_en_offline"
+    RUN_S, STOP_S = 0.010, 0.030  # the harness runs about a quarter of the time
+    ROUNDS = 3
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="goa-test-bench-busy-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _measure(self, name: str, starve: bool) -> dict:
+        out, err = self.tmp / f"{name}.json", self.tmp / f"{name}.err"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
+        env.update(GOA_ENV_FILE=os.devnull, NO_COLOR="1")
+        with open(err, "w") as err_fh:
+            proc = subprocess.Popen(
+                [sys.executable, str(SCRIPT_PATH), "--suite", "scenarios", "--case", self.CASE,
+                 "--iterations", "1", "--output", str(out)],
+                cwd=str(ROOT), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_fh,
+                start_new_session=True,  # its own process group: the harness and its git children
+            )
+            try:
+                while starve and proc.poll() is None:
+                    time.sleep(self.RUN_S)
+                    os.killpg(proc.pid, signal.SIGSTOP)
+                    time.sleep(self.STOP_S)
+                    os.killpg(proc.pid, signal.SIGCONT)
+            except OSError:
+                pass  # the group ended between the poll and the signal
+            finally:
+                try:
+                    os.killpg(proc.pid, signal.SIGCONT)  # never leave it stopped
+                except OSError:
+                    pass
+                code = proc.wait()
+        self.assertEqual(code, 0, err.read_text())
+        return json.loads(out.read_text(encoding="utf-8"))
+
+    def test_starved_run_is_flagged_on_the_wall_clock_and_passes_on_cpu_time(self) -> None:
+        metrics = [f"{n}{clock}_p50_ms" for n in bench.LATENCY_METRICS for clock in ("", "_cpu")]
+        best: dict = {"idle": {}, "starved": {}}
+        wall_flags = cpu_flags = None
+        for i in range(self.ROUNDS):
+            # Alternate and keep the lowest of each side, as the merge watch does, so that load
+            # from the rest of the machine during one run does not decide the result.
+            for side in ("idle", "starved"):
+                summary = self._measure(f"{side}-{i}", starve=side == "starved")["summary"]
+                self.assertEqual(summary["scenario_pass_rate"], 1.0)
+                for m in metrics:
+                    best[side][m] = min(best[side].get(m, summary[m]), summary[m])
+            idle, starved = {"summary": best["idle"]}, {"summary": best["starved"]}
+            wall_flags = [r["metric"] for r in bench.compare_results(_wall_only(idle), _wall_only(starved))["regressions"]]
+            cpu_flags = [r["metric"] for r in bench.compare_results(idle, starved)["regressions"]]
+            if (
+                "scenario_total_p50_ms" in wall_flags
+                and best["starved"]["scenario_total_p50_ms"] > 2.0 * best["idle"]["scenario_total_p50_ms"]
+                and not cpu_flags
+            ):
+                break
+        note = f"idle {best['idle']} starved {best['starved']}"
+        # Judged on the wall clock, as before, the starved run looks like a regression.
+        self.assertIn("scenario_total_p50_ms", wall_flags, note)
+        self.assertGreater(best["starved"]["scenario_total_p50_ms"], 2.0 * best["idle"]["scenario_total_p50_ms"], note)
+        # Judged on CPU time, the same two runs pass: the false flags are gone.
+        self.assertEqual(cpu_flags, [], note)
 
 
 if __name__ == "__main__":
