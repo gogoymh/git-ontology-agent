@@ -287,6 +287,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 paired = {"previous_commit": prev_commit, "rounds": args.rounds, "best_p50_ms": best,
                           "flagged": flagged, "confirmed": [r["metric"] for r in confirmed]}
                 log(f"side by side: confirmed {paired['confirmed'] or 'none'} of {flagged}")
+                confirmed_latencies = {same_latency(r["metric"]) for r in confirmed}
+                cmp["regressions"] = [
+                    r for r in cmp["regressions"]
+                    if r["kind"] != "latency" or same_latency(r["metric"]) in confirmed_latencies
+                ]
+                cmp["passed"] = not regressions
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
