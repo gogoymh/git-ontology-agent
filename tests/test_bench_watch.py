@@ -173,6 +173,8 @@ if __name__ == "__main__":
     if Path("cpu.txt").exists():  # a commit whose harness also reads CPU time
         s["submit_ack_cpu_p50_ms"] = float(Path("cpu.txt").read_text()) * cpu_x
         s.update({{"tick_cpu_p50_ms": 8.0, "scenario_total_cpu_p50_ms": 80.0, "serve_roundtrip_cpu_p50_ms": 80.0}})
+    if Path("extra.json").exists():
+        s.update(json.loads(Path("extra.json").read_text()))
     Path(a.output).write_text(json.dumps({{"summary": s, "suites": {{}}, "git": {{}}}}))
 """
 
@@ -210,8 +212,44 @@ class LatencyPairedTest(unittest.TestCase):
         self.assertIn("re-measuring", out)
         self.assertFalse((self.state / "regression.md").exists(), out)
         rec = json.loads((self.state / "runs" / f"{sh(self.repo, 'git', 'rev-parse', '--short=7', 'HEAD')}.json").read_text())
+        self.assertEqual(rec["paired_latency"]["flagged"], ["submit_ack_p50_ms"])
         self.assertEqual(rec["paired_latency"]["confirmed"], [])
+        self.assertEqual(rec["comparison"]["regressions"], [])
+        self.assertTrue(rec["comparison"]["passed"])
         self.assertTrue(rec["passed"])
+
+    def test_confirmed_and_dismissed_latencies_sync_comparison(self):
+        # Flag two latencies against last.json, confirm only submit_ack_p50_ms side by side.
+        last = json.loads((self.state / "last.json").read_text())
+        last["summary"]["scenario_total_p50_ms"] = 20.0
+        (self.state / "last.json").write_text(json.dumps(last))
+        merge_change(self.repo, "GOA-96a", lambda r: (r / "latency.txt").write_text("400"))
+        code, out = run(self.repo, self.state)
+        self.assertEqual(code, 0, out)
+        rec = json.loads((self.state / "runs" / f"{sh(self.repo, 'git', 'rev-parse', '--short=7', 'HEAD')}.json").read_text())
+        self.assertEqual(rec["paired_latency"]["flagged"], ["submit_ack_p50_ms", "scenario_total_p50_ms"])
+        self.assertEqual(rec["paired_latency"]["confirmed"], ["submit_ack_p50_ms"])
+        self.assertEqual([r["metric"] for r in rec["comparison"]["regressions"]], ["submit_ack_p50_ms"])
+        self.assertFalse(rec["comparison"]["passed"])
+        self.assertFalse(rec["passed"])
+
+        # Accuracy drops while a flagged latency is dismissed side by side: accuracy stays, latency leaves.
+        last = json.loads((self.state / "last.json").read_text())
+        last["summary"]["scenario_total_p50_ms"] = 20.0
+        (self.state / "last.json").write_text(json.dumps(last))
+        merge_change(self.repo, "GOA-96b", lambda r: (
+            (r / "latency.txt").write_text("400"),
+            (r / "extra.json").write_text(json.dumps({"overall_accuracy": 0.5, "scenario_pass_rate": 0.5})),
+        ))
+        code, out = run(self.repo, self.state)
+        self.assertEqual(code, 0, out)
+        rec = json.loads((self.state / "runs" / f"{sh(self.repo, 'git', 'rev-parse', '--short=7', 'HEAD')}.json").read_text())
+        self.assertEqual(rec["paired_latency"]["flagged"], ["scenario_total_p50_ms"])
+        self.assertEqual(rec["paired_latency"]["confirmed"], [])
+        self.assertTrue(rec["comparison"]["regressions"])
+        self.assertTrue(all(r["kind"] == "accuracy" for r in rec["comparison"]["regressions"]))
+        self.assertFalse(rec["comparison"]["passed"])
+        self.assertFalse(rec["passed"])
 
     def test_real_slowdown_is_confirmed_side_by_side(self):
         merge_change(self.repo, "GOA-96", lambda r: (r / "latency.txt").write_text("400"))
@@ -295,7 +333,10 @@ class CpuJudgedTest(unittest.TestCase):
         self.assertIn("re-measuring", out)
         self.assertFalse((self.state / "regression.md").exists(), out)
         rec = self._record()
+        self.assertEqual(rec["paired_latency"]["flagged"], ["submit_ack_cpu_p50_ms"])
         self.assertEqual(rec["paired_latency"]["confirmed"], [])
+        self.assertEqual(rec["comparison"]["regressions"], [])
+        self.assertTrue(rec["comparison"]["passed"])
         self.assertEqual(rec["summary"]["submit_ack_cpu_p50_ms"], 240.0)  # the record keeps what was measured first
         # last.json keeps the lowest measurement of this commit, not the dismissed 400 ms / 240 ms sample.
         self.assertAlmostEqual(self._last()["submit_ack_cpu_p50_ms"], 84.0)
@@ -324,6 +365,9 @@ class CpuJudgedTest(unittest.TestCase):
         rec = self._record()
         self.assertEqual(rec["paired_latency"]["flagged"], ["submit_ack_p50_ms"])
         self.assertEqual(rec["paired_latency"]["confirmed"], ["submit_ack_cpu_p50_ms"])
+        self.assertEqual([r["metric"] for r in rec["comparison"]["regressions"]], ["submit_ack_p50_ms"])
+        self.assertFalse(rec["comparison"]["passed"])
+        self.assertFalse(rec["passed"])
         self.assertIn("submit_ack_cpu_p50_ms: 80.0ms -> 320.0ms", (self.state / "regression.md").read_text())
 
     def test_kept_summary_takes_the_lowest_latency(self):

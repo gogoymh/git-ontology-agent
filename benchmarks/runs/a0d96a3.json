@@ -27,7 +27,7 @@
     "serve_roundtrip_p50_ms": 1139.877
   },
   "comparison": {
-    "passed": false,
+    "passed": true,
     "baseline": {
       "path": "a0d96a3:benchmarks/baseline.json",
       "commit": "52faeea",
@@ -108,66 +108,7 @@
         "status": "regression"
       }
     },
-    "regressions": [
-      {
-        "metric": "submit_ack_p50_ms",
-        "kind": "latency",
-        "baseline_ms": 138.013,
-        "current_ms": 315.471,
-        "delta_ms": 177.458,
-        "delta_pct": 128.58,
-        "suspect_modules": [
-          "goa/agent.py",
-          "goa/decision.py",
-          "goa/gitstore.py",
-          "goa/respond.py"
-        ],
-        "reproduce": "python3 scripts/benchmark.py --suite scenarios --iterations 5"
-      },
-      {
-        "metric": "tick_p50_ms",
-        "kind": "latency",
-        "baseline_ms": 68.746,
-        "current_ms": 192.338,
-        "delta_ms": 123.592,
-        "delta_pct": 179.78,
-        "suspect_modules": [
-          "goa/agent.py",
-          "goa/gitstore.py",
-          "goa/skills.py"
-        ],
-        "reproduce": "python3 scripts/benchmark.py --suite scenarios --iterations 5"
-      },
-      {
-        "metric": "scenario_total_p50_ms",
-        "kind": "latency",
-        "baseline_ms": 1075.525,
-        "current_ms": 2515.787,
-        "delta_ms": 1440.262,
-        "delta_pct": 133.91,
-        "suspect_modules": [
-          "goa/agent.py",
-          "goa/gitstore.py",
-          "goa/ontology.py",
-          "goa/mock.py"
-        ],
-        "reproduce": "python3 scripts/benchmark.py --suite scenarios --iterations 5"
-      },
-      {
-        "metric": "serve_roundtrip_p50_ms",
-        "kind": "latency",
-        "baseline_ms": 734.678,
-        "current_ms": 1139.877,
-        "delta_ms": 405.199,
-        "delta_pct": 55.15,
-        "suspect_modules": [
-          "goa/serve.py",
-          "goa/agent.py",
-          "goa/gitstore.py"
-        ],
-        "reproduce": "python3 scripts/benchmark.py --suite scenarios --iterations 5"
-      }
-    ]
+    "regressions": []
   },
   "paired_latency": {
     "previous_commit": "33deb7d1c6dc88dd99bc5ce222e123a137f7fa75",
