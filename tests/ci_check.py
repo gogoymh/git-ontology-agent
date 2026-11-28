@@ -18,7 +18,8 @@ NEED = ["python tests/readme_check.py", "python tests/readme_links_check.py",
        ["python tests/polish_skill_check.py %s" % m
         for m in ("frontmatter", "start", "list", "particle", "meaning", "middot")] + \
        ["python tests/korean_particle_check.py %s" % m for m in ("rules", "mutations")] + \
-       ["python tests/polish_skill_guard.py %s" % m for m in ("unpaired", "middot")]
+       ["python tests/polish_skill_guard.py %s" % m for m in ("unpaired", "middot")] + \
+       ["python scripts/concept_hook.py verify"]
 
 
 def docs_runs(text):

@@ -36,6 +36,7 @@ MUTANTS = {
                                                     "# - run: python tests/korean_particle_check.py mutations", 1),
     "polish guard moved to ui job": CI.replace("      - run: python tests/polish_skill_guard.py unpaired\n", "", 1)
                                      + "      - run: python tests/polish_skill_guard.py unpaired\n",
+    "concept hook step removed": CI.replace("      - run: python scripts/concept_hook.py verify\n", "", 1),
 }
 assert run(CI) == 0, "real workflow should pass"
 bad = [name for name, ci in MUTANTS.items() if ci == CI or run(ci) == 0]

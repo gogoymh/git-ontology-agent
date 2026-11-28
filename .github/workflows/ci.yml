@@ -47,6 +47,7 @@ jobs:
       - run: python tests/korean_particle_check.py mutations
       - run: python tests/polish_skill_guard.py unpaired
       - run: python tests/polish_skill_guard.py middot
+      - run: python scripts/concept_hook.py verify
   ui:
     runs-on: ubuntu-22.04
     steps:

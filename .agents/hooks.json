@@ -1,0 +1,18 @@
+{
+  "goa-concept-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/concept_hook.py agy-start",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/concept_hook.py agy-stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
