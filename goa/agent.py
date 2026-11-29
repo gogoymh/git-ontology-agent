@@ -324,17 +324,26 @@ class Agent:
             claims = target.skill.interpret(text, req, state, self.clock)
         target.requests.append(req)
         if rel == "k2" and claims:
+            # same commit and same answer whichever claim the request names first: state order, new claims by id
+            pos = {c.id: i for i, c in enumerate(state)}
+            claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
             # one walk for the whole request: a corrected claim is never invalidated by its sibling
             olds, invalid = state.correct_all(claims)
-            changed = [(c.label or c.id, old.value, c.value) for c, old in zip(claims, olds)
-                       if old is not None and old.value != c.value]
-            subject = "; ".join(f"{l}: correct ({o} → {v})" for l, o, v in changed) or f"{req}: correct"
-            subject = f"{claims[0].id}: correct ({changed[0][1]} → {changed[0][2]})" if changed else subject
-            self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
+            fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and old.value != c.value]
+            changed = [(c.label or c.id, old.value, c.value) for c, old in fixed]
+            # the subject names every claim this commit changed, each with its own values
+            parts = [f"{c.id}: add ({_short(c.value)})" if old is None else f"{c.id}: correct ({old.value} → {c.value})"
+                     for c, old in zip(claims, olds) if old is None or old.value != c.value]
+            self.repo.commit_state(target.branch, state, "; ".join(parts) or f"{req}: correct",
+                                   {**trailers, "Invalidates": ", ".join(invalid)})
             if target.skill.owns(text):
                 target.title = target.skill.title(text)
             dropped = _uniq(state.get(i).label or i for i in invalid if state.get(i).type in (FINDING, DECISION))
-            facts = {"kind": "correction", "changed": changed, "dropped": dropped,
+            # what the dropped work was found for: the corrected claims it was built on, not the first one named
+            built_on = set(state.bases(invalid, [c.id for c in claims]))
+            basis = [t for (c, _), t in zip(fixed, changed) if c.id in built_on] or changed
+            _log.debug("correction on %s: %s, redo built on %s", target.branch, parts, sorted(built_on))
+            facts = {"kind": "correction", "changed": changed, "basis": basis, "dropped": dropped,
                      "redoing": target.skill.pending(state)}
             return [self._say("interim", facts, target, req, rel, conf)]
         # k1 (and k2 that names no claim): add the claims, redo only what depends on them
