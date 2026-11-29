@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,6 +50,7 @@ jobs:
       - run: python tests/polish_skill_guard.py unpaired
       - run: python tests/polish_skill_guard.py middot
       - run: python scripts/concept_hook.py verify
+      - run: python tests/bench_first_run_check.py
   ui:
     runs-on: ubuntu-22.04
     steps:
