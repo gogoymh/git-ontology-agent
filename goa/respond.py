@@ -7,6 +7,7 @@ An online LLM writes the prose; offline (or on LLM failure) the templates below 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List
 
 from . import i18n, log
@@ -29,6 +30,24 @@ RULES = (
 
 # Room for reasoning tokens, which count against the limit; the LLM retries with more on truncation.
 ANSWER_TOKENS = 1024
+
+# A name that starts with a determiner or a possessive ("tomorrow's", "users'") takes no "the" before it.
+_DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|each|every|all|both|"
+                         r"some|any|another)\s|\S*(?:['’]s|s['’])(?:\s|$))", re.IGNORECASE)
+
+
+def _the(*names: str) -> str:
+    """English names joined, with "the" where one needs it; one "the" covers the plain names that follow it."""
+    out, covered = [], False
+    for name in map(str, names):
+        determined = bool(_DETERMINED.match(name))
+        out.append(name if determined or covered else f"the {name}")
+        covered = not determined
+    return i18n.join(out, "en")
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 class Responder:
@@ -79,23 +98,23 @@ class Responder:
 
     def _supplement(self, f, ko):
         got = f.get("new") or []
-        new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in got), self.t)
+        new = i18n.join((f"{l} {v}" for l, v in got), self.t) if ko else _the(*(f"{l} of {v}" for l, v in got))
         notes = self._notes(f, ko)
-        redo = i18n.join(f.get("redoing") or [], self.t)
-        work = i18n.join(f.get("working_on") or [], self.t)
+        redo = i18n.join(f.get("redoing") or [], self.t) if ko else _the(*f.get("redoing") or [])
+        work = i18n.join(f.get("working_on") or [], self.t) if ko else _the(*f.get("working_on") or [])
         # a condition said again with the value it already has: nothing is applied or redone for it
         parts = [self._decided_sentence(f, ko)] + [
-            f"{i18n.josa(l, '은/는')} 이미 {v}입니다." if ko else f"The {l} is already {v}."
+            f"{i18n.josa(l, '은/는')} 이미 {v}입니다." if ko else _cap(f"{_the(l)} is already {v}.")
             for l, v in f.get("unchanged") or []]
         if new and ko:
             parts.append(f"말씀하신 {new} 조건을 반영해 {i18n.josa(redo, '을/를')} 다시 고르는 중입니다." if redo
                          else f"말씀하신 {new} 조건을 반영했습니다.")
         elif new:
-            parts.append(f"Applying the {new} you mentioned, I'm redoing the {redo}." if redo else f"Noted the {new}.")
+            parts.append(f"Applying {new} you mentioned, I'm redoing {redo}." if redo else f"Noted {new}.")
         if notes:
             parts.append(f"말씀하신 {notes} 요청은 메모해 두었습니다." if ko else f"Noted {notes}.")
         if work:
-            parts.append(f"지금 {i18n.josa(work, '을/를')} 진행하는 중입니다." if ko else f"Still working on the {work}.")
+            parts.append(f"지금 {i18n.josa(work, '을/를')} 진행하는 중입니다." if ko else f"Still working on {work}.")
         return " ".join(p for p in parts if p)
 
     def _correction(self, f, ko):
@@ -118,13 +137,15 @@ class Responder:
             if work:
                 s += f" 지금 {i18n.josa(work, '을/를')} 진행하는 중입니다."
             return s.strip()
-        s = " ".join([f"Changed the {l} to {n}." for l, o, n in ch] + [f"The {l} is already {v}." for l, v in same])
+        s = " ".join([f"Changed {_the(l)} to {n}." for l, o, n in ch]
+                     + [_cap(f"{_the(l)} is already {v}.") for l, v in same])
+        redo = _the(*f.get("redoing") or [])
         if redo and basis:
-            s += f" Dropping the {old or redo} found for {was} and redoing them for {now}."
+            s += f" Dropping {_the(*f.get('dropped') or f['redoing'])} found for {was} and redoing them for {now}."
         elif redo:
-            s += f" Redoing the {redo}."
+            s += f" Redoing {redo}."
         if work:
-            s += f" Still working on the {work}."
+            s += f" Still working on {_the(*f['working_on'])}."
         return s.strip()
 
     def _independent(self, f, ko):
@@ -132,7 +153,7 @@ class Responder:
         ans = (ans + self._unapplied(f, ko)).strip()  # nothing found leaves only the note
         still = i18n.join(f.get("still_working") or [], self.t)
         if still:
-            ans += f" {i18n.josa(still, '은/는')} 계속 짜고 있습니다." if ko else f" Still working on the {still}."
+            ans += f" {i18n.josa(still, '은/는')} 계속 짜고 있습니다." if ko else f" Still working on {_the(*f['still_working'])}."
         return ans
 
     def _start(self, f, ko):
@@ -159,7 +180,7 @@ class Responder:
         else:
             parts = [head] + [f"Found {l}: {v}." for l, v in found]
             if work:
-                parts.append(f"Now working on the {work}.")
+                parts.append(f"Now working on {_the(*f['working_on'])}.")
         return " ".join(p for p in parts if p).strip()
 
     def _cancel(self, f, ko):
@@ -167,12 +188,12 @@ class Responder:
         if ko:
             s = f"{i18n.josa(f['stopped'], '을/를')} 멈췄습니다."
             return s + (f" 지금까지 찾은 {i18n.josa(kept, '은/는')} 기록으로만 남겨 두었습니다." if kept else "")
-        return f"Stopped the {f['stopped']}." + (f" What I found so far ({kept}) stays in history only." if kept else "")
+        return f"Stopped {_the(f['stopped'])}." + (f" What I found so far ({kept}) stays in history only." if kept else "")
 
     def _clarify(self, f, ko):
         if ko:
             return f"지금 하던 {f['target']}에 반영할까요, 별도로 처리할까요?"
-        return f"Should I apply this to the {f['target']} in progress, or handle it separately?"
+        return f"Should I apply this to {_the(f['target'])} in progress, or handle it separately?"
 
     def _final(self, f, ko):
         unapplied = self._unapplied(f, ko)
@@ -189,10 +210,10 @@ class Responder:
                 out += (f" {i18n.josa(label, '은/는')} {nth} 요청에서 {value}로 바꿨습니다." if how == "changed"
                         else f" {label} 조건은 {nth} 요청에서 반영했습니다.")
             else:
-                out += (f" The {label} was changed to {value} in your {nth} request." if how == "changed"
-                        else f" The {label} ({value}) came from your {nth} request.")
+                out += " " + _cap(f"{_the(label)} was changed to {value} in your {nth} request." if how == "changed"
+                                  else f"{_the(label)} ({value}) came from your {nth} request.")
         out += unapplied
         for label, a, b in f.get("conflicts") or []:
             out += (f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {a}와 {b} 중 어느 쪽으로 할까요?" if ko
-                    else f" Your requests disagree on the {label}: {a} or {b}?")
+                    else f" Your requests disagree on {_the(label)}: {a} or {b}?")
         return out
