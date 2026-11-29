@@ -100,7 +100,11 @@ class State:
 
     # --- dependency graph -------------------------------------------------
     def dependents(self, changed: Iterable[str]) -> List[str]:
-        """Every claim that transitively depends on any changed id, in state order."""
+        """Every claim that transitively depends on any changed id, in state order.
+
+        The changed ids are never returned, even when a dependency cycle leads back to them:
+        a claim that was just set is the new value to build on, not something to recompute.
+        """
         origins = set(changed)
         frontier, hit = list(origins), set()
         while frontier:
