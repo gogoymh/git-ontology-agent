@@ -362,11 +362,16 @@ class Agent:
             _log.info("supplement on %s restated with the same value, not added: %s", target.branch, sorted(kept))
         head = added[0] if added else None
         subject = f"{head.id}: add ({_short(head.value)})" if head else f"{req}: note"
+        # no claim read from the request: the state keeps it as noted, so the final answer can still say so
+        unread = not added and not same
+        if unread:
+            state.get(req).noted = True
+            _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
-        # no claim read from the request: its own words go under `noted`, and the reply only quotes them
+        # its own words go under `noted`, and the reply only quotes them
         facts = {"kind": "supplement", "decided": self._decided(state),
                  "new": [(c.label or c.id, c.value) for c in added],
-                 "noted": [] if added or same else [_short(text)],
+                 "noted": [_short(text)] if unread else [],
                  "unchanged": [(o.label or o.id, o.value) for o in same]}
         # only work this request invalidated is redone; the rest of the open work was not started yet
         lost = {state.get(i).label or i for i in invalid}
@@ -416,8 +421,12 @@ class Agent:
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
                 prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
         conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1]) for c in merged if c.status == CONFLICT]
+        # requests the merged state holds as noted were never applied: the result quotes them and says so
+        noted = [_short(c.value) for c in merged if c.type == REQUEST and c.id in reqs and c.noted]
+        if noted:
+            _log.info("final for %s: noted but not applied: %s", ", ".join(sorted(reqs)), noted)
         facts = {"kind": "final", "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
-                 "is_plan": any(t.skill.name == "trip" for t in roots),
+                 "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
                  "requests": [t.text for t in roots]}
         for t in roots:
             t.finalized = True

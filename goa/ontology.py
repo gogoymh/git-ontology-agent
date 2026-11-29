@@ -39,6 +39,7 @@ class Claim:
     corrects: str = ""               # request whose value this claim corrected
     prev: object = None              # value before the correction
     alternatives: List[object] = field(default_factory=list)
+    noted: bool = False              # a Request no claim was read from: its words were only written down
 
     def __post_init__(self) -> None:
         if self.type not in TYPES:

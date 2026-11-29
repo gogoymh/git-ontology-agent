@@ -65,11 +65,14 @@ class Responder:
             return " ".join(f"{i18n.josa(l, '은/는')} {v}로 정했습니다." for l, v in d)
         return " ".join(f"{l} is set: {v}." for l, v in d)
 
+    def _notes(self, f, ko) -> str:
+        # no claim was read from these requests, so their words are quoted as noted, never as applied
+        return i18n.join((f"‘{v}’" if ko else f"“{v}”" for v in f.get("noted") or []), self.t)
+
     def _supplement(self, f, ko):
         got = f.get("new") or []
         new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in got), self.t)
-        # no claim was read from the request, so its words are quoted as noted, never as applied
-        notes = i18n.join((f"‘{v}’" if ko else f"“{v}”" for v in f.get("noted") or []), self.t)
+        notes = self._notes(f, ko)
         redo = i18n.join(f.get("redoing") or [], self.t)
         work = i18n.join(f.get("working_on") or [], self.t)
         # a condition said again with the value it already has: nothing is applied or redone for it
@@ -163,9 +166,14 @@ class Responder:
         return f"Should I apply this to the {f['target']} in progress, or handle it separately?"
 
     def _final(self, f, ko):
+        # the result must not pass over words that were only noted: one sentence says they were not applied
+        notes, many = self._notes(f, ko), len(f.get("noted") or []) > 1
+        unapplied = "" if not notes else (
+            f" 말씀하신 {notes} 요청은 메모만 해 두었고 반영하지 못했습니다." if ko
+            else f" I noted {notes} but could not apply {'them' if many else 'it'}.")
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
-            return f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
+            return (f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}.") + unapplied
         plan = " → ".join(v for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
@@ -178,6 +186,7 @@ class Responder:
             else:
                 out += (f" The {label} was changed to {value} in your {nth} request." if how == "changed"
                         else f" The {label} ({value}) came from your {nth} request.")
+        out += unapplied
         for label, a, b in f.get("conflicts") or []:
             out += (f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {a}와 {b} 중 어느 쪽으로 할까요?" if ko
                     else f" Your requests disagree on the {label}: {a} or {b}?")
