@@ -99,18 +99,20 @@ class State:
         return State(Claim.from_dict(c.to_dict()) for c in self)
 
     # --- dependency graph -------------------------------------------------
-    def dependents(self, changed: Iterable[str]) -> List[str]:
+    def dependents(self, changed: Iterable[str], keep: Iterable[str] = ()) -> List[str]:
         """Every claim that transitively depends on any changed id, in state order.
 
         The changed ids are never returned, even when a dependency cycle leads back to them:
         a claim that was just set is the new value to build on, not something to recompute.
+        `keep` ids are claims the user just confirmed as they are: never returned, and nothing
+        is reached through them.
         """
-        origins = set(changed)
+        origins, keep = set(changed), set(keep)
         frontier, hit = list(origins), set()
         while frontier:
             cur = frontier.pop()
             for c in self:
-                if c.id in hit or c.id in origins or c.id == cur:
+                if c.id in hit or c.id in origins or c.id in keep or c.id == cur:
                     continue
                 if any(_matches(p, cur) for p in c.depends_on):
                     hit.add(c.id)
@@ -138,8 +140,8 @@ class State:
                         frontier.append(c.id)
         return [c.id for c in self if c.id in hit]
 
-    def invalidate(self, changed: Iterable[str]) -> List[str]:
-        ids = [i for i in self.dependents(changed) if self.claims[i].type not in (REQUEST, PROGRESS)]
+    def invalidate(self, changed: Iterable[str], keep: Iterable[str] = ()) -> List[str]:
+        ids = [i for i in self.dependents(changed, keep) if self.claims[i].type not in (REQUEST, PROGRESS)]
         for i in ids:
             self.claims[i].status = INVALID
         _log.info("invalidated %s after change to %s", ids, list(changed))
@@ -155,11 +157,22 @@ class State:
 
         All of them are origins of that walk, so a corrected claim that depends on another
         corrected claim keeps its new value whichever of the two comes first.
+
+        A confirmed claim said again with the same value is not a correction: it stays as it is
+        (same `from`, no history entry) and invalidates nothing. An invalid or conflicting one
+        is still corrected, so the value the user said comes back.
         """
         claims = list(claims)
         olds: List[Optional[Claim]] = []
+        changed: List[str] = []
+        unchanged: List[str] = []
         for claim in claims:
             old = self.get(claim.id)
+            if old is not None and old.status == CONFIRMED and old.value == claim.value:
+                unchanged.append(claim.id)
+                olds.append(old)
+                continue
+            changed.append(claim.id)
             if old is not None:
                 hist = Claim.from_dict(old.to_dict())
                 hist.id = f"{old.id}#{old.from_ or 'base'}"
@@ -170,7 +183,9 @@ class State:
                 claim.corrects = old.from_
             self.put(claim)
             olds.append(old)
-        return olds, self.invalidate([c.id for c in claims])
+        if unchanged:
+            _log.info("restated with the same value, not corrected: %s", unchanged)
+        return olds, self.invalidate(changed, keep=unchanged)
 
     # --- serialization ----------------------------------------------------
     def to_yaml(self) -> str:
