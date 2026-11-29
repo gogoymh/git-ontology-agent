@@ -1,15 +1,14 @@
 {
   "ref": "a0d96a3",
   "commit": "a0d96a391eee249868093dc4c8dbd574ad9970a8",
-  "recorded_at": "2026-11-26T16:00:46Z",
-  "previous_commit": "33deb7d1c6dc88dd99bc5ce222e123a137f7fa75",
+  "recorded_at": "2026-11-29T02:17:21Z",
+  "previous_commit": "52faeea2954998238106b5b9d264b42fb1e43d5d",
   "previous_source": "a0d96a3:benchmarks/baseline.json",
   "merges": [
     "a0d96a3 [GOA-20] Merge mission 16: verify README, its link targets and the intro deck in CI",
     "6d937a6 [GOA-11] Merge mission 15: link Korean intro deck and rebuild command in README",
     "837240b [GOA-17] Merge mission 14: replay git conversation history on serve start and restore in UI",
-    "14e6b25 [GOA-15] Merge mission 13: add headless core benchmark with baseline and regression compare",
-    "52faeea [GOA-14] Merge mission 12: restore open req branches and resume work across restarts"
+    "14e6b25 [GOA-15] Merge mission 13: add headless core benchmark with baseline and regression compare"
   ],
   "passed": true,
   "summary": {
@@ -21,10 +20,10 @@
     "invalidation_f1": 1.0,
     "merge_accuracy": 1.0,
     "scenario_pass_rate": 1.0,
-    "submit_ack_p50_ms": 315.471,
-    "tick_p50_ms": 192.338,
-    "scenario_total_p50_ms": 2515.787,
-    "serve_roundtrip_p50_ms": 1139.877
+    "submit_ack_p50_ms": 153.587,
+    "tick_p50_ms": 118.286,
+    "scenario_total_p50_ms": 1353.855,
+    "serve_roundtrip_p50_ms": 13774.889
   },
   "comparison": {
     "passed": true,
@@ -35,7 +34,7 @@
     },
     "current": {
       "commit": "a0d96a3",
-      "recorded_at": "2026-11-26T15:58:16Z"
+      "recorded_at": "2026-11-29T02:12:22Z"
     },
     "tolerances": {
       "accuracy_tol": 0.0,
@@ -81,59 +80,62 @@
       },
       "submit_ack_p50_ms": {
         "baseline_ms": 138.013,
-        "current_ms": 315.471,
-        "delta_ms": 177.458,
-        "delta_pct": 128.58,
-        "status": "regression"
+        "current_ms": 153.587,
+        "delta_ms": 15.574,
+        "delta_pct": 11.28,
+        "status": "ok"
       },
       "tick_p50_ms": {
         "baseline_ms": 68.746,
-        "current_ms": 192.338,
-        "delta_ms": 123.592,
-        "delta_pct": 179.78,
-        "status": "regression"
+        "current_ms": 118.286,
+        "delta_ms": 49.54,
+        "delta_pct": 72.06,
+        "status": "ok"
       },
       "scenario_total_p50_ms": {
         "baseline_ms": 1075.525,
-        "current_ms": 2515.787,
-        "delta_ms": 1440.262,
-        "delta_pct": 133.91,
-        "status": "regression"
+        "current_ms": 1353.855,
+        "delta_ms": 278.33,
+        "delta_pct": 25.88,
+        "status": "ok"
       },
       "serve_roundtrip_p50_ms": {
         "baseline_ms": 734.678,
-        "current_ms": 1139.877,
-        "delta_ms": 405.199,
-        "delta_pct": 55.15,
+        "current_ms": 13774.889,
+        "delta_ms": 13040.211,
+        "delta_pct": 1774.96,
         "status": "regression"
       }
     },
     "regressions": []
   },
   "paired_latency": {
-    "previous_commit": "33deb7d1c6dc88dd99bc5ce222e123a137f7fa75",
+    "previous_commit": "52faeea2954998238106b5b9d264b42fb1e43d5d",
     "rounds": 2,
     "best_p50_ms": {
       "previous": {
-        "submit_ack_p50_ms": 151.921,
-        "tick_p50_ms": 73.617,
-        "scenario_total_p50_ms": 1151.757,
-        "serve_roundtrip_p50_ms": 971.196
+        "submit_ack_p50_ms": 177.43,
+        "tick_p50_ms": 81.517,
+        "scenario_total_p50_ms": 1241.99,
+        "serve_roundtrip_p50_ms": 794.96
       },
       "current": {
-        "submit_ack_p50_ms": 181.913,
-        "tick_p50_ms": 82.437,
-        "scenario_total_p50_ms": 1350.996,
-        "serve_roundtrip_p50_ms": 893.607
+        "submit_ack_p50_ms": 134.671,
+        "tick_p50_ms": 62.143,
+        "scenario_total_p50_ms": 1099.298,
+        "serve_roundtrip_p50_ms": 804.722
       }
     },
     "flagged": [
-      "submit_ack_p50_ms",
-      "tick_p50_ms",
-      "scenario_total_p50_ms",
       "serve_roundtrip_p50_ms"
     ],
     "confirmed": []
   },
-  "regressions": []
+  "regressions": [],
+  "kept_latency": {
+    "submit_ack_p50_ms": 134.671,
+    "tick_p50_ms": 62.143,
+    "scenario_total_p50_ms": 1099.298,
+    "serve_roundtrip_p50_ms": 804.722
+  }
 }
