@@ -81,8 +81,8 @@ _VALUE = ("|".join(n for c in CITIES.values() for n in c["names"])
 # "can we keep it under 500,000 won?", "부산 말고 대구는 어때?", "예산은 50만원으로 할까?"). Each one is a whole
 # word: "도로" is not "도" and "로", and no bare "how" or "is" is here, so "how far is Busan?" proposes nothing.
 # No bare "알려줘" either: only after a verb that changes the value ("대구로 바꿔서 알려줘") is it part of a change.
-_PROPOSAL = (
-    r"(?:\W*(?:(?:how|what) about|what if|instead of|rather than|next week|this time|up to|at most"
+_WORDS = (
+    r"(?:how|what) about|what if|instead of|rather than|next week|this time|up to|at most"
     r"|let['’]?s|can|could|shall|should|would|may|we|you|i|it|us|or|and|but|not|no|maybe|perhaps|please|just"
     r"|then|too|instead|rather|actually|ok|okay|so|well|go|going|switch|switching|change|changing|move|moving"
     r"|make|making|try|trying|travel|set|keep|cap|limit|spend|pick|choose|to|in|the|a|an|for|with|under|below"
@@ -93,8 +93,23 @@ _PROPOSAL = (
     r"|(?:할|갈|바꿀|정할|잡을|맞출|줄일|늘릴)까요?|(?:하|가|바꾸|정하)(?:자|죠)"
     r"|(?:해|가|바꿔|정해|잡아|맞춰|줄여|늘려)"
     r"(?:도|서(?: (?:다시 )?(?:알려|말해|보여) ?(?:줘요?|줄래요?|주세요))?|줘요?|줄래요?|주세요)?"
-    r"|줘요?|줄래요?|주세요|돼요?|될까요?|되나요?"
-    r")\b)*\W*")
+    r"|줘요?|줄래요?|주세요|돼요?|될까요?|되나요?")
+
+
+def _only(words: str) -> str:
+    """A pattern for text made of `words` and nothing else, each a whole word."""
+    return rf"(?:\W*(?:{words})\b)*\W*"
+
+
+_PROPOSAL = _only(_WORDS)
+# A request to be told something sets the value too when it marks it as the one to use instead ("show me Daegu
+# instead", "대구로 알려줘", "부산 말고 대구 알려줘") and says nothing else. "Tell me about Daegu" asks about it.
+_TOLD = _only(_WORDS + r"|tell me|show me|let me know|check|look up|find out"
+              r"|i(?: want| need|['’]?d like| would like) to know"
+              r"|(?:다시 )?(?:알려|말해|보여|확인해|알아봐) ?(?:줘요?|줄래요?|주세요)")
+_SWAP = (r"\b(?:instead|rather|not)\b|말고|아니라|아니고|대신|차라리"
+         rf"|(?:{_VALUE}|출장지?|여행지?|예산|도시|이하|이내|정도|안) ?(?:으로|로)(?![가-힣])")
+_ABOUT = r"(?:tell me|show me|let me know|check|look up|find out|to know) about\b"
 
 
 def _asks(t: str) -> bool:
@@ -102,11 +117,16 @@ def _asks(t: str) -> bool:
     "how far is Busan from Seoul?", "tell me the weather in Daegu", "대구 날씨 알려줘").
 
     Planning is all the trip skill does, so the only ones that are its work ask for the plan ("can you plan my
-    Busan trip?", "부산 출장 일정 알려줘") or set a value on it and say nothing else ("how about Daegu?")."""
+    Busan trip?", "부산 출장 일정 알려줘") or set a value on it and say nothing else ("how about Daegu?",
+    "대구로 알려줘")."""
     if not (re.search(_QUESTION, t) or re.search(_TELL, t)) or re.search(_PLANS, t):
         return False
     rest, named = re.subn(_VALUE, " ", t)
-    return not (named and re.fullmatch(_PROPOSAL, rest))
+    if not named:
+        return True
+    if re.fullmatch(_PROPOSAL, rest):
+        return False
+    return not (re.search(_SWAP, t) and not re.search(_ABOUT, t) and re.fullmatch(_TOLD, rest))
 
 
 def parse_money(text: str) -> Optional[int]:
