@@ -137,7 +137,7 @@ class Idle(Base):
         for text in (TRIP, KO_TRIP, AGAIN, KO_AGAIN, "Plan trip", "Can you plan my business trip next week?",
                      "What is my travel itinerary?", "I need to travel next week", "출장 일정 짜줄래?",
                      "출장 계획은 어떻게 돼?", "출장 좀 짜줄래?", "Are you planning my trip?", "출장 가야 해",
-                     # a message that names a city is the planner's as before, question or not
+                     # a message that proposes or corrects the city is the planner's as before
                      "How about Daegu?", "부산 말고 대구는 어때?", "not Busan, Daegu", "대구 출장으로 바꿔줘"):
             with self.subTest(text=text):
                 self.assertTrue(skill.owns(text))

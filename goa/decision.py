@@ -316,7 +316,9 @@ _ASKS = (r"어디까지|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|
          r"|다 (?:됐|했)(?:어|나|니|습니까)|아직 멀었"
          r"|how(?:['’]?s| is| are) (?:it|that|this|things|everything)(?: all)? (?:going|coming along|looking)\b(?! to\b)"
          r"|\bany updates?\b|\b(?:done|finished|ready) yet\b|\b(?:are you|is it) (?:almost |nearly )?(?:done|finished)\b")
-_PROGRESS = _ASKS + r"|진행 ?상황|얼마나 됐|how far|progress|status|where are you|how much longer"
+# "how far is Busan from Seoul?" measures something else: only "how far is it/are you ..." is about the work.
+_PROGRESS = _ASKS + (r"|진행 ?상황|얼마나 됐|how far(?! (?:is|are|was|were) (?!(?:it|you|we|this|that|things|everything)\b))"
+                     r"|progress|status|where are you|how much longer")
 # With nothing in progress a loose word ("write a status report") is a new request: it must be the whole question.
 _IDLE_PROGRESS = _ASKS + (
     r"|진행 ?상황(?:은|이)?(?: 좀)?(?: ?(?:어때|어떤가요|알려 ?(?:줘|주세요)))?[?.! ]*$|^얼마나 됐"
