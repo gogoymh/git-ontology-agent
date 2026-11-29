@@ -424,8 +424,9 @@ class Agent:
         task.status = "merged"
         out: List[Answer] = []
         if task.independent:
+            own = self._own([task], merged)
             ans = [(c.label or c.id, c.value) for c in merged
-                   if c.from_ == task.req and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
+                   if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
             # an independent request gets no final answer of its own: this reply says what was only noted
             facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
                      "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
@@ -440,12 +441,13 @@ class Agent:
         reqs = {r for t in roots for r in t.requests}
         first = {t.req for t in roots}
         base = self.repo.read_state(roots[0].base)
+        own = self._own(roots, merged)
         plan = [(c.label or c.id, c.value if c.status != CONFLICT else " / ".join(map(str, c.alternatives)))
-                for c in merged if c.from_ in reqs and c.type == DECISION and c.status in (CONFIRMED, CONFLICT)]
+                for c in merged if c.id in own and c.type == DECISION and c.status in (CONFIRMED, CONFLICT)]
         lookup = not plan  # a lookup ends in findings, not decisions ("what time is the meeting?")
         if lookup:
             plan = [(c.label or c.id, c.value) for c in merged
-                    if c.from_ in reqs and c.type == FINDING and c.status == CONFIRMED]
+                    if c.id in own and c.type == FINDING and c.status == CONFIRMED]
         prov = []
         for c in merged:
             if c.from_ in reqs and c.from_ not in first and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
@@ -462,6 +464,22 @@ class Agent:
         return self._say("final", facts, roots[0], ", ".join(sorted(reqs)), "", 1.0, source_ref="main", sha=sha)
 
     # --- helpers ------------------------------------------------------------------
+    def _own(self, tasks: List[Task], merged: State) -> set:
+        """Ids of the claims on main that answer these tasks: the ones their requests made, and the ones their
+        branches confirmed with the value main already held from another request that reached it too."""
+        own = {c.id for c in merged if any(c.from_ in t.requests for t in tasks)}
+        agreed = set()
+        for t in tasks:
+            for c in self.repo.read_state(t.branch):
+                m = merged.get(c.id)
+                if c.id not in own and c.from_ in t.requests and c.status == CONFIRMED \
+                        and m is not None and m.value == c.value:
+                    agreed.add(c.id)
+        if agreed:
+            _log.info("answer for %s: main holds the same value from another request: %s",
+                      ", ".join(t.req for t in tasks), sorted(agreed))
+        return own | agreed
+
     def _noted(self, state: State, reqs: set) -> List[str]:
         """Requests the state holds as noted were never applied: the answer quotes them and says so."""
         noted = [_short(c.value) for c in state if c.type == REQUEST and c.id in reqs and c.noted]

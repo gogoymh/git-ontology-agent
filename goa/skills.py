@@ -61,6 +61,11 @@ CITIES = {
               "hotels": [("B", 160000, 4.7), ("F", 210000, 4.5), ("G", 140000, 4.1)]},
 }
 _NEG = r"(?:(\S+?)\s*(?:말고|아니라|아니고))|(?:\bnot\s+(\w+))|(?:instead of\s+(\w+))"
+_TRIP = r"출장|여행|trip|travel|itinerary"
+# A question, and the words that make it one about the plan itself ("can you plan my trip?", "출장 일정 짜줄래?").
+_QUESTION = (r"[?？]\s*$|^\W*(?:is|are|was|were|do|does|did|should|how|what|when|where|why|who|which)\b"
+             r"|어떻게|얼마|언제|어디|왜|뭐|무엇|무슨|누가|몇")
+_PLANS = r"\bplan(?:s|ned|ning)?\b|itinerar|schedul|일정|계획|(?<![가-힣])짜"   # not "plane", not "진짜"
 
 
 def parse_money(text: str) -> Optional[int]:
@@ -80,7 +85,16 @@ class TripSkill(Skill):
 
     def owns(self, text):
         t = text.lower()
-        return bool(re.search(r"출장|여행|trip|travel|itinerary", t)) or self._city(t) is not None
+        if self._city(t) is not None:
+            return True
+        if not re.search(_TRIP, t):
+            return False
+        # all this skill does for a trip is plan it: a question about anything else ("is the trip refundable?",
+        # "출장 환불 돼?") is not its work, and planning the trip once more would not answer it
+        asks = bool(re.search(_QUESTION, t)) and not re.search(_PLANS, t)
+        if asks:
+            _log.debug("trip: a question the plan does not answer, not owned: %s", text)
+        return not asks
 
     def title(self, text):
         city = self._city(text.lower()) or "busan"

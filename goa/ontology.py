@@ -239,7 +239,8 @@ def merge3(base: State, ours: State, theirs: State, judge: Optional[Judge] = Non
     One side changed, or both changed alike: take it. Both changed differently:
     apply the merge rule of the claim type. What no rule settles is decided by
     the judge; below the threshold both values stay and the claim is marked
-    `conflict` so the final answer asks the user.
+    `conflict` so the final answer asks the user. Two requests that confirmed
+    the same value changed alike, whoever said it: main keeps the claim it has.
     """
     out = State()
     conflicts: List[Conflict] = []
@@ -287,6 +288,10 @@ def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge],
         return t if t.corrects else o                  # the correcting side wins
     if kind == DECISION and (o.status == INVALID or t.status == INVALID):
         return t if o.status == INVALID else o         # recomputed side wins
+    if o.value == t.value and o.status == t.status == CONFIRMED:
+        # two requests reached the same value: nothing competes, so nobody is asked and main's claim stays
+        _log.debug("%s: %s and %s agree on %r, kept as it is", t.id, o.from_, t.from_, t.value)
+        return o
     # Independent requests changed the same Assumption/Decision differently.
     later, earlier = (t, o) if t.at >= o.at else (o, t)
     c = Conflict(t.id, o, t)
