@@ -69,6 +69,14 @@ class Responder:
         # no claim was read from these requests, so their words are quoted as noted, never as applied
         return i18n.join((f"‘{v}’" if ko else f"“{v}”" for v in f.get("noted") or []), self.t)
 
+    def _unapplied(self, f, ko) -> str:
+        # an answer must not pass over words that were only noted: one sentence says they were not applied
+        notes, many = self._notes(f, ko), len(f.get("noted") or []) > 1
+        if not notes:
+            return ""
+        return (f" 말씀하신 {notes} 요청은 메모만 해 두었고 반영하지 못했습니다." if ko
+                else f" I noted {notes} but could not apply {'them' if many else 'it'}.")
+
     def _supplement(self, f, ko):
         got = f.get("new") or []
         new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in got), self.t)
@@ -121,6 +129,7 @@ class Responder:
 
     def _independent(self, f, ko):
         ans = " ".join(f"{i18n.josa(l, '은/는')} {v}입니다." if ko else f"{l} is {v}." for l, v in f["answer"])
+        ans = (ans + self._unapplied(f, ko)).strip()  # nothing found leaves only the note
         still = i18n.join(f.get("still_working") or [], self.t)
         if still:
             ans += f" {i18n.josa(still, '은/는')} 계속 짜고 있습니다." if ko else f" Still working on the {still}."
@@ -166,11 +175,7 @@ class Responder:
         return f"Should I apply this to the {f['target']} in progress, or handle it separately?"
 
     def _final(self, f, ko):
-        # the result must not pass over words that were only noted: one sentence says they were not applied
-        notes, many = self._notes(f, ko), len(f.get("noted") or []) > 1
-        unapplied = "" if not notes else (
-            f" 말씀하신 {notes} 요청은 메모만 해 두었고 반영하지 못했습니다." if ko
-            else f" I noted {notes} but could not apply {'them' if many else 'it'}.")
+        unapplied = self._unapplied(f, ko)
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             return (f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}.") + unapplied

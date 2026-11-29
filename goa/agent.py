@@ -395,7 +395,8 @@ class Agent:
         if task.independent:
             ans = [(c.label or c.id, c.value) for c in merged
                    if c.from_ == task.req and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
-            facts = {"kind": "independent", "answer": ans,
+            # an independent request gets no final answer of its own: this reply says what was only noted
+            facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
                      "still_working": [t.title for t in self.open_tasks()]}
             out.append(self._say("interim", facts, task, task.req, "k3", 1.0, source_ref="main"))
         if not self.open_tasks():
@@ -421,10 +422,7 @@ class Agent:
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
                 prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
         conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1]) for c in merged if c.status == CONFLICT]
-        # requests the merged state holds as noted were never applied: the result quotes them and says so
-        noted = [_short(c.value) for c in merged if c.type == REQUEST and c.id in reqs and c.noted]
-        if noted:
-            _log.info("final for %s: noted but not applied: %s", ", ".join(sorted(reqs)), noted)
+        noted = self._noted(merged, reqs)
         facts = {"kind": "final", "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
                  "requests": [t.text for t in roots]}
@@ -433,6 +431,13 @@ class Agent:
         return self._say("final", facts, roots[0], ", ".join(sorted(reqs)), "", 1.0, source_ref="main", sha=sha)
 
     # --- helpers ------------------------------------------------------------------
+    def _noted(self, state: State, reqs: set) -> List[str]:
+        """Requests the state holds as noted were never applied: the answer quotes them and says so."""
+        noted = [_short(c.value) for c in state if c.type == REQUEST and c.id in reqs and c.noted]
+        if noted:
+            _log.info("answer for %s: noted but not applied: %s", ", ".join(sorted(reqs)), noted)
+        return noted
+
     def _decided(self, state: State) -> List[Tuple[str, Any]]:
         return [(c.label or c.id, c.value) for c in state if c.type == DECISION and c.status == CONFIRMED]
 
