@@ -74,8 +74,9 @@ def harness_leak():
         tree = tmp / "current"
         bench_watch.export_tree(ROOT, "HEAD", tree)
         bench_watch.load_compare(tree)
-        goa_file = Path(os.path.realpath(sys.modules["goa"].__file__))
-        leaked = str(os.path.realpath(tmp)) in str(goa_file)
+        goa = sys.modules.get("goa")  # absent once load_compare unloads what it imported
+        goa_file = Path(os.path.realpath(goa.__file__)) if goa else None
+        leaked = goa_file is not None and str(os.path.realpath(tmp)) in str(goa_file)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     cli_fails = False

@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import importlib.util
 import json
 import os
 import shutil
@@ -40,7 +41,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 _LATENCY_NAMES = ("submit_ack", "tick", "scenario_total", "serve_roundtrip")
 LATENCY_METRICS = tuple(f"{n}_p50_ms" for n in _LATENCY_NAMES) + tuple(f"{n}_cpu_p50_ms" for n in _LATENCY_NAMES)
@@ -85,8 +86,12 @@ def run_harness(tree: Path, out: Path, suite: str, iterations: int) -> Dict[str,
 
 
 def load_compare(tree: Path) -> Callable[..., Dict[str, Any]]:
-    """Use compare_results from the harness of the commit under test."""
-    import importlib.util
+    """Use compare_results from the harness of the commit under test.
+
+    The harness imports goa from the tree, which is deleted after the run, so sys.path and
+    sys.modules go back to how they were. compare_results keeps its own references.
+    """
+    path, modules = list(sys.path), set(sys.modules)
     sys.path.insert(0, str(tree))
     try:
         spec = importlib.util.spec_from_file_location("goa_bench_harness", tree / "scripts" / "benchmark.py")
@@ -94,7 +99,21 @@ def load_compare(tree: Path) -> Callable[..., Dict[str, Any]]:
         spec.loader.exec_module(mod)  # type: ignore[union-attr]
         return mod.compare_results
     finally:
-        sys.path.remove(str(tree))
+        sys.path[:] = path  # the harness also inserts the resolved tree path itself
+        new = set(sys.modules) - modules
+        forget_modules(new)
+        log(f"unloaded {len(new)} modules imported by the harness")
+
+
+def forget_modules(names: Set[str]) -> None:
+    """Drop modules from sys.modules, and from the packages that stay loaded."""
+    for name in names:
+        mod = sys.modules.pop(name, None)
+        parent, _, child = name.rpartition(".")
+        pkg = None if parent in names else sys.modules.get(parent)
+        # Otherwise `from package import child` would still return the dropped module.
+        if pkg is not None and child in vars(pkg) and vars(pkg)[child] is mod:
+            delattr(pkg, child)
 
 
 def paired_latency(

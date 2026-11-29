@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -376,6 +377,70 @@ class CpuJudgedTest(unittest.TestCase):
             {"tick_p50_ms": 82.4, "tick_cpu_p50_ms": 71.0})
         self.assertEqual(kept, {"overall_accuracy": 1.0, "tick_p50_ms": 82.4, "tick_cpu_p50_ms": 60.0})
         self.assertEqual(bench_watch.kept_summary({"tick_p50_ms": 5.0}, None), {"tick_p50_ms": 5.0})
+
+
+# Runs in a fresh interpreter, so goa is only loaded if the probe or the harness loads it.
+LEAK_PROBE = """
+import json, shutil, sys
+from pathlib import Path
+sys.path.insert(1, "scripts")
+import bench_watch
+tree, preload = Path(sys.argv[1]), sys.argv[2] == "preload"
+if preload:
+    import goa
+path, modules = list(sys.path), dict(sys.modules)
+compare = bench_watch.load_compare(tree)
+out = {
+    "new_modules": sorted(set(sys.modules) - set(modules)),
+    "replaced_modules": sorted(n for n, m in modules.items() if sys.modules.get(n) is not m),
+    "path_unchanged": sys.path == path,
+    # Submodules dropped from sys.modules but still reachable through a package that stayed.
+    "stale_attrs": sorted(
+        f"{n}.{k}" for n, m in modules.items() for k, v in list(getattr(m, "__dict__", {}).items())
+        if type(v) is type(sys) and v.__name__ == f"{n}.{k}" and v.__name__ not in sys.modules),
+}
+harness_goa = compare.__globals__["Agent"].__init__.__code__.co_filename
+out["harness_goa_from_tree"] = tree.resolve() in Path(harness_goa).resolve().parents
+shutil.rmtree(tree)
+verdict = compare({"summary": {"overall_accuracy": 1.0}}, {"summary": {"overall_accuracy": 0.5}})
+out["regressed"] = [r["metric"] for r in verdict["regressions"]]
+import goa.cli
+out["cli_file"] = str(Path(goa.cli.__file__).resolve())
+print("RESULT " + json.dumps(out))
+"""
+
+
+class HarnessLeakTest(unittest.TestCase):
+    """load_compare imports goa from an exported tree that is deleted right after."""
+
+    def _probe(self, preload=False):
+        with tempfile.TemporaryDirectory(prefix="goa-bench-test.") as tmp:
+            tree = Path(tmp) / "current"
+            shutil.copytree(ROOT / "goa", tree / "goa", ignore=shutil.ignore_patterns("__pycache__"))
+            (tree / "scripts").mkdir()
+            shutil.copy2(ROOT / "scripts" / "benchmark.py", tree / "scripts" / "benchmark.py")
+            res = subprocess.run(
+                [sys.executable, "-c", LEAK_PROBE, str(tree), "preload" if preload else "fresh"],
+                cwd=ROOT, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout.split("RESULT ", 1)[1])
+
+    def test_goa_cli_imports_after_the_tree_is_deleted(self):
+        self.assertEqual(self._probe()["cli_file"], str(ROOT / "goa" / "cli.py"))
+
+    def test_call_leaves_modules_and_path_as_they_were(self):
+        for preload in (False, True):
+            with self.subTest(preload=preload):
+                out = self._probe(preload)
+                self.assertEqual(out["new_modules"], [])
+                self.assertEqual(out["replaced_modules"], [])
+                self.assertEqual(out["stale_attrs"], [])
+                self.assertTrue(out["path_unchanged"])
+
+    def test_compare_still_judges_after_the_tree_is_deleted(self):
+        out = self._probe()
+        self.assertTrue(out["harness_goa_from_tree"])
+        self.assertEqual(out["regressed"], ["overall_accuracy"])
 
 
 if __name__ == "__main__":
