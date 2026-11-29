@@ -22,6 +22,7 @@ RULES = (
     "Values listed as unchanged were already so: say that, never that they changed. "
     "Only work listed as redoing is done again; work listed as working_on is ongoing, never redone. "
     "Words listed as noted were only written down: quote them and say you noted them, never that they were applied. "
+    "For kind idle, say only that nothing is in progress. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "No headings, no bullet lists, at most three sentences."
@@ -55,8 +56,8 @@ class Responder:
         self.llm, self.lang, self.t = llm, lang, i18n.template_lang(lang)
 
     def write(self, facts: Dict[str, Any]) -> str:
-        # "started" must be instant: templates cover it, so no LLM round trip unless the language needs one
-        instant = facts.get("kind") == "start" and self.t == self.lang
+        # "started" and "nothing in progress" must be instant: templates cover them, so no LLM round trip unless the language needs one
+        instant = facts.get("kind") in ("start", "idle") and self.t == self.lang
         if not self.llm.offline and not instant:
             try:
                 text = self.llm.complete(RULES.format(lang=self.lang), json.dumps(facts, ensure_ascii=False), None,
@@ -166,6 +167,9 @@ class Responder:
         if still:
             return f"Got it. I'll check {title} separately and keep working on {still}."
         return f"Got it, I've started on {title}. I'll keep you posted as it goes."
+
+    def _idle(self, f, ko):
+        return "지금 진행 중인 요청이 없습니다." if ko else "Nothing is in progress right now."
 
     def _progress(self, f, ko):
         head = self._decided_sentence(f, ko)

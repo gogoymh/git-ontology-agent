@@ -1,7 +1,7 @@
 """The engine: requests become branches, follow-ups are judged by a decision model,
 interim answers read the branch, the final answer reads the merge commit.
 
-    1 open request?   (git)       no -> branch req/<n> from main, go to 4
+    1 open request?   (git)       no -> a progress check (k5) is answered from main; else branch req/<n>, go to 4
     2 relation        (decision)  supplement k1 / correction k2 / independent k3 / cancel k4 / progress k5
     3 interim answer  (LLM)       from the branch head as it is right now
     4 process         (LLM+ontology) one claim commit per step; only dependents of a change are redone
@@ -87,7 +87,8 @@ class Agent:
         self._restore()
         main = self.repo.read_state("main")
         states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
-        self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] +
+        # answered numbers count too: a progress check with nothing open leaves no claim and no branch
+        self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] + [self._max_answered("answers")] +
                      [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
         self.clock = max((st.clock() for st in states), default=0)
         self.pending: Optional[Dict[str, Any]] = None
@@ -112,6 +113,9 @@ class Agent:
             open_ = self.open_tasks()
             _log.info("submit %s (%d open): %s", req, len(open_), text)
             if not open_:
+                conf = self._asks_progress(text)
+                if conf >= self.policy["relation_confidence"]:  # nothing to report on, so nothing is opened
+                    return [self._say("interim", {"kind": "idle"}, None, req, "k5", conf, source_ref="main")]
                 return self._start(text, self.n, independent=False)[1]
             target, rel, conf, probed = self._judge(text, open_)
             if conf < self.policy["relation_confidence"]:
@@ -175,7 +179,7 @@ class Agent:
                 return []
             if not commits:
                 return []
-            max_n = self._max_request_before(commits[0][0])
+            max_n = self._max_answered(f"{commits[0][0]}^")
             specs = [f"{sha}:{name}" for sha, _ in commits for name in ("answer.txt", "user.txt")]
             blobs = self.repo.read_blobs(specs)
             states: Dict[str, State] = {}
@@ -249,6 +253,19 @@ class Agent:
         self._step(task.branch, f"{task.req}: open")
         self.tasks.append(task)
         return task, [ack]
+
+    def _asks_progress(self, text: str) -> float:
+        """Confidence that a message sent with nothing open is a progress check; 0 when it is a new request.
+
+        The offline heuristic screens first, so an ordinary request is acknowledged without a model call."""
+        state = {"in_progress": "", "new": text}
+        question = {"type": "choice", "instructions": "Nothing is in progress. What is the new message?",
+                    "criteria": {k: RELATIONS[k] for k in ("k3", "k5")}}
+        if LocalDecision().decide(state, {"relation": dict(question)})["relation"]["choice"] != "k5":
+            return 0.0
+        ans = self.decision.decide(state, {"relation": question})["relation"]
+        _log.info("idle relation %s (%s) confidence %.2f", ans["choice"], NAMES[ans["choice"]], ans["confidence"])
+        return ans["confidence"] if ans["choice"] == "k5" else 0.0
 
     def _judge(self, text: str, open_: List[Task]) -> Tuple[Task, str, float, Dict[str, List[Claim]]]:
         touches: List[str] = []
@@ -451,7 +468,7 @@ class Agent:
                                     "later": f"{later.from_}: {later.id} = {later.value}"},
                     "Does the later request change the intent of the earlier one?")
 
-    def _say(self, kind: str, facts: Dict[str, Any], task: Task, req: str, rel: str, conf: float,
+    def _say(self, kind: str, facts: Dict[str, Any], task: Optional[Task], req: str, rel: str, conf: float,
              source_ref: str = "", sha: str = "", user_text: str = "") -> Answer:
         ref = source_ref or task.branch
         sha = sha or self.repo.rev(ref) or ""
@@ -564,11 +581,11 @@ class Agent:
                         done.add(r.strip())
         return done
 
-    def _max_request_before(self, sha: str) -> int:
-        """The highest request number answered before `sha`: one `git log` of trailers, no blobs, no states."""
+    def _max_answered(self, rev: str) -> int:
+        """The highest request number answered up to `rev`: one `git log` of trailers, no blobs, no states."""
         try:
-            out = self.repo.git("log", "--format=%(trailers:key=Request,valueonly,separator=%x2C)", f"{sha}^")
-        except RuntimeError:  # first answer: nothing before it
+            out = self.repo.git("log", "--format=%(trailers:key=Request,valueonly,separator=%x2C)", rev)
+        except RuntimeError:  # no such commit: nothing answered
             return 0
         return max((_req_num(r.strip()) for r in out.replace("\n", ",").split(",")), default=0)
 

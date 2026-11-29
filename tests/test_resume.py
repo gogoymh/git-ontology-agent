@@ -136,7 +136,10 @@ class BranchStates(Base):
         self.assertEqual(after_cancel.open_tasks(), [])
         self.assertFalse(after_cancel.busy())
         self.assertEqual(after_cancel.run(), [])
-        self.assertEqual(after_cancel.n, 1)
+        self.assertEqual(after_cancel.n, 2)  # the cancel message was answered as req.2: that number is used up
+        [ack] = after_cancel.submit("What time is tomorrow's meeting?")
+        self.assertEqual(ack.request, "req.3")
+        self.assertEqual(after_cancel.history()[-2]["text"], "What time is tomorrow's meeting?")
 
     def test_resumes_parallel_root_and_k3_independent_branches(self):
         first = Agent(self.repo_path, lang="en")
