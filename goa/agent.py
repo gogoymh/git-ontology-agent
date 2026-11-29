@@ -1,7 +1,7 @@
 """The engine: requests become branches, follow-ups are judged by a decision model,
 interim answers read the branch, the final answer reads the merge commit.
 
-    1 open request?   (git)       no -> a progress check (k5) is answered from main; else branch req/<n>, go to 4
+    1 open request?   (git)       no -> a cancel (k4) or progress check (k5) is answered from main; else branch req/<n>, go to 4
     2 relation        (decision)  supplement k1 / correction k2 / independent k3 / cancel k4 / progress k5
     3 interim answer  (LLM)       from the branch head as it is right now
     4 process         (LLM+ontology) one claim commit per step; only dependents of a change are redone
@@ -113,9 +113,10 @@ class Agent:
             open_ = self.open_tasks()
             _log.info("submit %s (%d open): %s", req, len(open_), text)
             if not open_:
-                conf = self._asks_progress(text)
-                if conf >= self.policy["relation_confidence"]:  # nothing to report on, so nothing is opened
-                    return [self._say("interim", {"kind": "idle"}, None, req, "k5", conf, source_ref="main")]
+                rel, conf = self._idle_relation(text)
+                if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
+                    return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
+                                      source_ref="main")]
                 return self._start(text, self.n, independent=False)[1]
             target, rel, conf, probed = self._judge(text, open_)
             if conf < self.policy["relation_confidence"]:
@@ -254,18 +255,19 @@ class Agent:
         self.tasks.append(task)
         return task, [ack]
 
-    def _asks_progress(self, text: str) -> float:
-        """Confidence that a message sent with nothing open is a progress check; 0 when it is a new request.
+    def _idle_relation(self, text: str) -> Tuple[str, float]:
+        """What a message sent with nothing open asks for: a stop (k4) or a progress check (k5) with its
+        confidence, or ("", 0.0) when it is a new request.
 
         The offline heuristic screens first, so an ordinary request is acknowledged without a model call."""
         state = {"in_progress": "", "new": text}
         question = {"type": "choice", "instructions": "Nothing is in progress. What is the new message?",
-                    "criteria": {k: RELATIONS[k] for k in ("k3", "k5")}}
-        if LocalDecision().decide(state, {"relation": dict(question)})["relation"]["choice"] != "k5":
-            return 0.0
+                    "criteria": {k: RELATIONS[k] for k in ("k3", "k4", "k5")}}
+        if LocalDecision().decide(state, {"relation": dict(question)})["relation"]["choice"] == "k3":
+            return "", 0.0
         ans = self.decision.decide(state, {"relation": question})["relation"]
         _log.info("idle relation %s (%s) confidence %.2f", ans["choice"], NAMES[ans["choice"]], ans["confidence"])
-        return ans["confidence"] if ans["choice"] == "k5" else 0.0
+        return (ans["choice"], ans["confidence"]) if ans["choice"] != "k3" else ("", 0.0)
 
     def _judge(self, text: str, open_: List[Task]) -> Tuple[Task, str, float, Dict[str, List[Claim]]]:
         touches: List[str] = []
