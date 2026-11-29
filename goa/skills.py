@@ -86,9 +86,11 @@ _LEAD = r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\
 _MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\s*에서"
           rf"(?=.*?(?:{_MONEY})(?:\s*(?:원|이하|이내|정도|안|사이))*\s*(?:으로|로|까지))"
           rf"|\bfrom\s+{_LEAD}(?:{_MONEY})(?:\s*(?:won|krw|원))?(?=.*?\bto\s+{_LEAD}(?:{_MONEY}))")
-# A city the message moves the trip away from, with the word that says so, when another city comes after and is
-# marked as where it moves to ("부산에서 대구로", "from Busan to Daegu"). With no such city after it the first one
-# stands: "부산에서 하는 출장" is a trip in Busan.
+# A city the message moves the trip away from, with the word that says so: one another city takes the place of
+# ("change Busan to Daegu", "replace Busan with Daegu"), one "대신" sets aside ("부산 대신", not the 대신동 in
+# Busan), or one left when another city comes after and is marked as where it moves to ("부산에서 대구로",
+# "from Busan to Daegu"). With no such word the first one stands: "부산에서 하는 출장" is a trip in Busan.
+_CITY_NOUNS = r"(?:(?:business|trip|travel|city|destination|itinerary)\b\s*)*"
 _OF_CITY = r"(?:\s*(?:출장지?|여행지?|일정|역))*\s*"
 _DET = r"(?:(?:a|an|the|my|our)\s+)*"
 
@@ -97,8 +99,14 @@ def _left_for(key: str) -> str:
     """A pattern for the city `key` where the message leaves it for another one."""
     here = "|".join(CITIES[key]["names"])
     there = "|".join(n for k, c in CITIES.items() if k != key for n in c["names"])
+    # what follows the city left behind in English, up to the one that takes its place
+    then = rf"\b(?=\s*{_CITY_NOUNS}"
+    new_city = rf"\s+{_DET}(?:{there}))"
     return (rf"(?:{here}){_OF_CITY}에서(?=.*?(?:{there}){_OF_CITY}(?:으로|로|까지))"
-            rf"|\bfrom\s+{_DET}(?:{here})\b(?=.*?\bto\s+{_DET}(?:{there}))")
+            rf"|(?:{here}){_OF_CITY}대신(?:에|으로)?(?![가-힣])"
+            rf"|\bfrom\s+{_DET}(?:{here})\b(?=.*?\bto\s+{_DET}(?:{there}))"
+            rf"|\b(?:change|changing|switch|switching)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}to{new_city}"
+            rf"|\b(?:replace|replacing|swap|swapping)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}(?:with|for){new_city}")
 
 
 _LEFT = "|".join(_left_for(key) for key in CITIES)
