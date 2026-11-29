@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, Optional, Set
 
 from . import http, log
 from .llm import LLM, _is_local_url, gemini_schema, make_llm, parse_json
-from .skills import _QUESTION
+from .skills import _QUESTION, _TELL
 
 _log = log.get("decision")
 
@@ -320,19 +320,22 @@ _ASKS = (r"어디까지|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|
 # "how far is Busan from Seoul?" measures something else: only "how far is it/are you ..." is about the work.
 _PROGRESS = _ASKS + (r"|진행 ?상황|얼마나 됐|how far(?! (?:is|are|was|were) (?!(?:it|you|we|this|that|things|everything)\b))"
                      r"|progress|status|where are you|how much longer")
-# A question with such a loose word is about the work only when it says nothing but these and the open requests'
-# own words: "what's the status of the trip?" is, "what is the flight status to Busan?" asks about something else.
+# A question with such a loose word, or a request to be told something, is about the work only when it says nothing
+# but these and the open requests' own words: "what's the status of the trip?" and "check the status" are, "what is
+# the flight status to Busan?" and "check the flight status to Busan" ask about something else.
 _ABOUT_WORK = frozenset(
     "a an the any your our my of on with for to and so then now just please ok okay hey can could will would"
-    " tell me give what s whats how hows is are was where much longer far along have has you we it this that"
+    " tell me give check show let know what s whats how hows is are was where much longer far along have has you we"
+    " it this that"
     " take been got going progress status update current currently request task work job plan trip report"
     " hotel hotels ktx total".split())
 _ABOUT_WORK_KO = (r"(?:(?:진행|상황|얼마나|지금|현재|요청|작업|일|일정|계획|출장|숙소|합계|좀)(?:은|는|이|가|을|를|도|의)?"
-                  r"|됐\w*|어때요?|어떤가요?|어떻게|돼|알려|줘요?|줄래요?|주세요)")
+                  r"|됐\w*|어때요?|어떤가요?|어떻게|돼|(?:알려|말해|보여|확인해)(?:줘요?|줄래요?|주세요)?|줘요?|줄래요?|주세요)")
 
 
 def _about_work(text: str, names: Iterable[str]) -> bool:
-    """Whether a question that uses a progress word asks how the work itself is doing."""
+    """Whether a question or a request to be told something, one that uses a progress word, is about how the work
+    itself is doing."""
     if re.search(_ASKS, text):
         return True
     own = set(re.findall(r"[^\W_]+", " ".join(names).lower()))
@@ -357,7 +360,8 @@ class LocalDecision(DecisionModel):
         touches = st.get("touches", [])
         names = st.get("names") or ()
         stopped = _stopped(text, names)
-        question = "?" in text or bool(re.search(_QUESTION, text))
+        # a question, or a request to be told something ("tell me the weather in Daegu", "대구 날씨 알려줘")
+        asks = "?" in text or bool(re.search(_QUESTION, text) or re.search(_TELL, text))
         out: Answers = {}
         for name, q in questions.items():
             keys = list(q.get("criteria", {}))
@@ -366,9 +370,9 @@ class LocalDecision(DecisionModel):
                 if stopped is not None:
                     k, c = "k4", 0.95
                 elif re.search(_IDLE_PROGRESS if idle else _PROGRESS, text) and (
-                        idle or not question or _about_work(text, names)):
+                        idle or not asks or _about_work(text, names)):
                     k, c = "k5", 0.96
-                elif question and not touches:
+                elif asks and not touches:
                     k, c = "k3", 0.9  # it changes nothing the open request holds: answered on its own
                 elif re.search(_CORRECT, text) or "Assumption" in touches:
                     k, c = "k2", 0.91
@@ -378,7 +382,7 @@ class LocalDecision(DecisionModel):
                     k, c = "k1", 0.82
                 else:
                     k, c = "k3", 0.6
-                _log.debug("local relation %s: stop=%s question=%s touches=%s", k, stopped, question, touches)
+                _log.debug("local relation %s: stop=%s asks=%s touches=%s", k, stopped, asks, touches)
                 out[name] = {"choice": k, "confidence": c}
             elif name == "clarify":
                 out[name] = {"choice": keys[0] if re.search(_YES, text) else keys[-1], "confidence": 0.9}
