@@ -74,17 +74,25 @@ class Responder:
 
     def _correction(self, f, ko):
         ch = f["changed"]
+        # the corrected values the dropped work was built on; every changed value when nothing says which
+        basis = f.get("basis") or ch
         redo = i18n.join(f.get("redoing") or [], self.t)
         old = i18n.join(f.get("dropped") or [], self.t)
+        was = i18n.join((str(o) for _, o, _ in basis), self.t)
+        now = i18n.join((str(n) for _, _, n in basis), self.t)
         if ko:
             s = " ".join(f"{i18n.josa(l, '을/를')} {n}로 바꿨습니다." for l, o, n in ch)
-            if redo:
-                s += f" {ch[0][1]} 기준으로 찾던 {i18n.josa(old or redo, '은/는')} 버리고 {ch[0][2]} 기준으로 다시 찾고 있습니다."
-            return s
+            if redo and basis:
+                s += f" {was} 기준으로 찾던 {i18n.josa(old or redo, '은/는')} 버리고 {now} 기준으로 다시 찾고 있습니다."
+            elif redo:  # nothing changed value, yet work is still open
+                s += f" {i18n.josa(redo, '을/를')} 다시 찾고 있습니다."
+            return s.strip()
         s = " ".join(f"Changed the {l} to {n}." for l, o, n in ch)
-        if redo:
-            s += f" Dropping the {old or redo} found for {ch[0][1]} and redoing them for {ch[0][2]}."
-        return s
+        if redo and basis:
+            s += f" Dropping the {old or redo} found for {was} and redoing them for {now}."
+        elif redo:
+            s += f" Redoing the {redo}."
+        return s.strip()
 
     def _independent(self, f, ko):
         ans = " ".join(f"{i18n.josa(l, '은/는')} {v}입니다." if ko else f"{l} is {v}." for l, v in f["answer"])

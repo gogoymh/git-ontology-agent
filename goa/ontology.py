@@ -117,6 +117,27 @@ class State:
                     frontier.append(c.id)
         return [c.id for c in self if c.id in hit]
 
+    def bases(self, ids: Iterable[str], origins: Iterable[str]) -> List[str]:
+        """The origins the given claims were built on, in state order.
+
+        Each dependency path is followed up to the first origin on it: a corrected claim hides
+        the corrected claims above it, because its dependents are redone from its own value.
+        """
+        origins = set(origins)
+        frontier, seen, hit = list(ids), set(), set()
+        while frontier:
+            cur = self.claims.get(frontier.pop())
+            for pattern in cur.depends_on if cur else ():
+                for c in self:
+                    if c.id in seen or not _matches(pattern, c.id):
+                        continue
+                    seen.add(c.id)
+                    if c.id in origins:
+                        hit.add(c.id)
+                    else:
+                        frontier.append(c.id)
+        return [c.id for c in self if c.id in hit]
+
     def invalidate(self, changed: Iterable[str]) -> List[str]:
         ids = [i for i in self.dependents(changed) if self.claims[i].type not in (REQUEST, PROGRESS)]
         for i in ids:
