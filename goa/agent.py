@@ -366,8 +366,12 @@ class Agent:
         facts = {"kind": "supplement", "decided": self._decided(state),
                  "new": [(c.label or c.id, c.value) for c in added] or ([] if same else [("", _short(text))]),
                  "unchanged": [(o.label or o.id, o.value) for o in same]}
-        # with nothing added, the open work is simply going on, not being redone
-        facts["redoing" if added or not same else "working_on"] = target.skill.pending(state)
+        # only work this request invalidated is redone; the rest of the open work was not started yet
+        lost = {state.get(i).label or i for i in invalid}
+        pending = target.skill.pending(state)
+        facts["redoing"] = [w for w in pending if w in lost]
+        facts["working_on"] = [w for w in pending if w not in lost]
+        _log.debug("supplement on %s: redoing %s, working on %s", target.branch, facts["redoing"], facts["working_on"])
         return [self._say("interim", facts, target, req, rel, conf)]
 
     def _merge(self, task: Task) -> List[Answer]:
