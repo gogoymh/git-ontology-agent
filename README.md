@@ -179,7 +179,7 @@ Every message goes through the same six steps.
 
 | # | Step | Engine | What happens |
 | --- | --- | --- | --- |
-| 1 | Open request? | git | No `req/*` branch open → branch from `main`, go to 4 |
+| 1 | Open request? | git | No `req/*` branch open → a progress check is told nothing is in progress; anything else branches from `main`, go to 4 |
 | 2 | Relation | decision model | supplement, correction, independent, cancel or progress ([below](#relation-judgment)) |
 | 3 | Interim answer | LLM | written from what the branch holds at this moment, plus the judgment; for an independent request, from its result |
 | 4 | Process | LLM + ontology | one claim commit per step, any working style (ReAct or other); only dependents of a change are redone (①) |
