@@ -90,11 +90,14 @@ _MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\
 # ("change Busan to Daegu", "replace Busan with Daegu"), one "대신" sets aside ("부산 대신", not the 대신동 in
 # Busan), or one left when another city comes after and is marked as where it moves to ("부산에서 대구로",
 # "from Busan to Daegu"). The same goes for one changed into the city right after it ("부산을 대구로") or turned
-# down for it, a noun in between or not ("부산 출장 말고 대구"). With no such word the first one stands: "부산에서
-# 하는 출장" is a trip in Busan, and so is "부산 여행 말고 출장".
+# down for it, a noun in between or not ("부산 출장 말고 대구", "not the Busan trip, the Daegu trip"), or made into it
+# ("change the Busan trip into a Daegu trip", "make the Busan trip a Daegu one"). With no such word the first one
+# stands: "부산에서 하는 출장" is a trip in Busan, and so is "부산 여행 말고 출장".
 _CITY_NOUNS = r"(?:(?:business|trip|travel|city|destination|itinerary)\b\s*)*"
 _OF_CITY = r"(?:\s*(?:출장지?|여행지?|일정|역))*\s*"
 _DET = r"(?:(?:a|an|the|my|our)\s+)*"
+# What may stand between a city turned down after "not" and the one meant instead.
+_BUT = r"[\s,;:.—–-]*(?:(?:but|rather|it['’]?s)\b[\s,]*)*"
 
 
 def _left_for(key: str) -> str:
@@ -110,7 +113,10 @@ def _left_for(key: str) -> str:
             rf"|(?:{here}){_OF_CITY}(?:[은는이가도]\s*)?(?:말고|아니라|아니고)(?=\W*(?:{there}))"
             rf"|\bfrom\s+{_DET}(?:{here})\b(?=.*?\bto\s+{_DET}(?:{there}))"
             rf"|\b(?:change|changing|switch|switching)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}to{new_city}"
-            rf"|\b(?:replace|replacing|swap|swapping)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}(?:with|for){new_city}")
+            rf"|\b(?:replace|replacing|swap|swapping)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}(?:with|for){new_city}"
+            rf"|\bnot\s+{_DET}{_CITY_NOUNS}(?:{here}){then}{_BUT}{_DET}(?:{there}))"
+            rf"|(?:{here}){then}into{new_city}"
+            rf"|\b(?:make|making)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}(?:a|an|the)\s+(?:{there}))")
 
 
 _LEFT = "|".join(_left_for(key) for key in CITIES)
@@ -122,7 +128,8 @@ _WORDS = (
     r"(?:how|what) about|what if|instead of|rather than|next week|this time|up to|at most"
     r"|let['’]?s|can|could|shall|should|would|may|we|you|i|it|us|or|and|but|not|no|maybe|perhaps|please|just"
     r"|then|too|instead|rather|actually|ok|okay|so|well|go|going|switch|switching|change|changing|move|moving"
-    r"|make|making|try|trying|travel|set|keep|cap|limit|spend|pick|choose|to|in|the|a|an|for|with|under|below"
+    r"|make|making|turn|turning|into|one|try|trying|travel|set|keep|cap|limit|spend|pick|choose|to|in|the|a|an"
+    r"|for|with|under|below"
     r"|within|around|about|at|of|my|our|this|that|budget|business|trip|city|destination"
     r"|(?:출장지?|여행지?|예산|도시)(?:은|는|이|가|을|를|도|로|으로)?|(?:은|는|이|가|을|를|도|로|으로|이?면|이?라면)요?"
     r"|말고|아니라|아니고|대신|차라리|그럼|그러면|혹시|그냥|좀|이번엔?|다음 ?주에?|(?:이하|이내|정도|안)(?:로|으로)?"
