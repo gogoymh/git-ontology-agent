@@ -19,6 +19,7 @@ RULES = (
     "Say confirmed facts plainly. Say in-progress work as ongoing; never present it as settled. "
     "Never mention invalid claims. For changes, say what changed and which request (by ordinal) changed it. "
     "Values listed as unchanged were already so: say that, never that they changed. "
+    "Only work listed as redoing is done again; work listed as working_on is ongoing, never redone. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "No headings, no bullet lists, at most three sentences."

@@ -79,7 +79,7 @@ class EveryProvider(MockBase):
         self.assertEqual([(a.kind, a.relation) for a in answers],
                          [("interim", ""), ("interim", "k1"), ("interim", "k3"), ("interim", "k3"), ("final", "")])
         answers = [a for a in answers if "started on" not in a.text and "separately" not in a.text]
-        self.assertIn("redoing the hotel candidates, hotel and total", answers[0].text)
+        self.assertIn("redoing the hotel candidates. Still working on the hotel and total.", answers[0].text)
         self.assertIn("Still working on the Busan trip plan", answers[1].text)
         self.assertTrue(answers[0].source.startswith("req/1@"))
         self.assertTrue(answers[2].source.startswith("main@"))
