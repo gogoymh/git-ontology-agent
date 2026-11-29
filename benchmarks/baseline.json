@@ -18,8 +18,8 @@
   },
   "summary": {
     "overall_accuracy": 1.0,
-    "total_cases": 55,
-    "passed_cases": 55,
+    "total_cases": 57,
+    "passed_cases": 57,
     "relation_accuracy": 1.0,
     "invalidation_exact_match": 1.0,
     "invalidation_f1": 1.0,
@@ -235,8 +235,8 @@
       ]
     },
     "invalidation": {
-      "total": 10,
-      "passed": 10,
+      "total": 12,
+      "passed": 12,
       "exact_match_rate": 1.0,
       "precision": 1.0,
       "recall": 1.0,
@@ -273,6 +273,40 @@
           "actual_invalid": [
             "hotel.candidates",
             "plan.hotel",
+            "plan.total",
+            "plan.train"
+          ],
+          "errors": []
+        },
+        {
+          "id": "inv_multi_correction_parent_first",
+          "mode": "state_correct",
+          "passed": true,
+          "elapsed_ms": 0.121,
+          "expected_invalid": [
+            "hotel.candidates",
+            "plan.total",
+            "plan.train"
+          ],
+          "actual_invalid": [
+            "hotel.candidates",
+            "plan.total",
+            "plan.train"
+          ],
+          "errors": []
+        },
+        {
+          "id": "inv_multi_correction_child_first",
+          "mode": "state_correct",
+          "passed": true,
+          "elapsed_ms": 0.14,
+          "expected_invalid": [
+            "hotel.candidates",
+            "plan.total",
+            "plan.train"
+          ],
+          "actual_invalid": [
+            "hotel.candidates",
             "plan.total",
             "plan.train"
           ],

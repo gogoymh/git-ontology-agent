@@ -410,7 +410,7 @@ GOA_LOG=debug goa demo                          # English logs for every step
 
 ### Benchmark
 
-55 fixed cases in [`benchmarks/tasks.json`](benchmarks/tasks.json) score relation judgment, invalidation, 3-way merge and end-to-end scenarios, plus p50 latency for submit, tick, a full scenario and a `goa serve` round-trip. No network, no window focus.
+57 fixed cases in [`benchmarks/tasks.json`](benchmarks/tasks.json) score relation judgment, invalidation, 3-way merge and end-to-end scenarios, plus p50 latency for submit, tick, a full scenario and a `goa serve` round-trip. No network, no window focus.
 
 ```bash
 python3 scripts/benchmark.py --compare            # run and compare with benchmarks/baseline.json; exit 1 on regression
