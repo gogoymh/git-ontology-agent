@@ -22,7 +22,7 @@ RULES = (
     "Values listed as unchanged were already so: say that, never that they changed. "
     "Only work listed as redoing is done again; work listed as working_on is ongoing, never redone. "
     "Words listed as noted were only written down: quote them and say you noted them, never that they were applied. "
-    "For kind idle, say only that nothing is in progress. "
+    "For kind idle, say only that nothing is in progress; when asked is cancel, add that there is nothing to stop. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "No headings, no bullet lists, at most three sentences."
@@ -169,6 +169,8 @@ class Responder:
         return f"Got it, I've started on {title}. I'll keep you posted as it goes."
 
     def _idle(self, f, ko):
+        if f.get("asked") == "cancel":
+            return "진행 중인 요청이 없어 멈출 것이 없습니다." if ko else "Nothing is in progress, so there is nothing to stop."
         return "지금 진행 중인 요청이 없습니다." if ko else "Nothing is in progress right now."
 
     def _progress(self, f, ko):

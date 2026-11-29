@@ -246,6 +246,19 @@ class LLMDecision(DecisionModel):
 
 # --- Offline heuristic -------------------------------------------------------
 _CANCEL = r"그만|취소|멈춰|중단|\bstop\b|\bcancel|never ?mind|forget it|drop it"
+# With nothing in progress "cancel my hotel booking" is a new request: the last clause must be the stop itself,
+# naming nothing but the work ("it", "the request", "하던 거").
+_STOP = (r"(?:never ?mind|forget (?:it|that|about (?:it|that))|drop it"
+         r"|(?:stop|cancel|abort)(?: (?:it|that|this|everything|all(?: of (?:it|that))?"
+         r"|(?:the|that|this|my) (?:request|task|work|job)|working(?: on (?:it|that|this))?))?"
+         r"|(?:(?:그거|그건|이거|이건|그냥|이제|전부|모두|다|방금|지금|아까|하던|하는|거|것|일|작업|요청) ?)*"
+         r"(?:그만|취소|중단|멈춰|멈추)(?:(?:해|하|할|합|둬|두|둘|줘|주|줄|세|도|라|자|요)[가-힣]{0,4})?"
+         r"(?: ?(?:줘|줘요|주세요|줄래|줄래요|돼|돼요|됩니다))?)")
+_IDLE_CANCEL = (r"(?:^|[,.!;] ?)(?:(?:oh|ok|okay|well|actually|sorry|please|just|no|nah|so|and|then|you (?:can|may)"
+                r"|(?:can|could|would) you|아니야?|아냐|됐어요?|음|아)[, ]+)*" + _STOP +
+                r"(?:,? (?:please|now|for now|thanks|thank you))*"
+                r"(?:[,.!;]? (?:it['’]?s off|i changed my mind|i (?:don['’]?t|no longer) need (?:it|that)(?: any ?more)?"
+                r"|필요 ?없어요?|이제 됐어요?))?[.!?~ ]*$")
 # Only wordings that ask about the work itself: "how is it going to rain?" and "how long is the flight?" stay requests.
 _ASKS = (r"어디까지|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|잘 ?(?:돼|되어|되) ?가|잘 되고 ?있"
          r"|다 (?:됐|했)(?:어|나|니|습니까)|아직 멀었"
@@ -273,9 +286,10 @@ class LocalDecision(DecisionModel):
         for name, q in questions.items():
             keys = list(q.get("criteria", {}))
             if name == "relation":
-                if re.search(_CANCEL, text):
+                idle = st.get("in_progress") == ""
+                if re.search(_IDLE_CANCEL if idle else _CANCEL, text):
                     k, c = "k4", 0.95
-                elif re.search(_IDLE_PROGRESS if st.get("in_progress") == "" else _PROGRESS, text):
+                elif re.search(_IDLE_PROGRESS if idle else _PROGRESS, text):
                     k, c = "k5", 0.96
                 elif re.search(_CORRECT, text) or "Assumption" in touches:
                     k, c = "k2", 0.91
