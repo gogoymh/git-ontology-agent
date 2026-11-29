@@ -154,6 +154,32 @@ class NotedSupplement(MockBase):
                 self.assertIn("Words listed as noted were only written down", system)
                 self.assertIn(self.FINALS[lang], text)
 
+    def test_independent_prompt_carries_the_words(self):
+        asides = {"en": "By the way, what time is tomorrow's meeting?", "ko": "그런데 내일 회의 몇 시야?"}
+        for lang, (first, again, yes, _) in self.CASES.items():
+            with self.subTest(lang=lang):
+                d = tempfile.mkdtemp(prefix="goa-mock-")
+                self.dirs.append(d)
+                seen = []
+                with mock.session() as sim:
+                    think = sim.think
+                    sim.think = lambda system, prompt: seen.append((system, prompt)) or think(system, prompt)
+                    agent = Agent(d, llm="anthropic", decision="typesafe", lang=lang)
+                    agent.submit(first)
+                    agent.tick()
+                    agent.submit(asides[lang])          # independent: its own branch
+                    agent.submit(again)
+                    [got] = agent.submit(yes)
+                    self.assertEqual((got.relation, got.source.split("@")[0]), ("k1", "req/2"))
+                    seen.clear()
+                    reply = agent.run()[0]
+                    self.assertEqual((reply.kind, reply.relation), ("interim", "k3"))
+                answers = [(s, json.loads(p)) for s, p in seen if s.startswith("Write a short chat answer")]
+                [(system, facts)] = [(s, f) for s, f in answers if f["kind"] == "independent"]
+                self.assertEqual(facts["noted"], [again])
+                self.assertEqual(system, RULES.format(lang=lang))
+                self.assertIn(self.FINALS[lang], reply.text)
+
     def test_reply_only_notes(self):
         for lang, (_, _, _, note) in self.CASES.items():
             with self.subTest(lang=lang):
