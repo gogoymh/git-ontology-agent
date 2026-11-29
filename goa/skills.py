@@ -91,11 +91,15 @@ _MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\
 # Busan), or one left when another city comes after and is marked as where it moves to ("부산에서 대구로",
 # "from Busan to Daegu"). The same goes for one changed into the city right after it ("부산을 대구로") or turned
 # down for it, a noun in between or not ("부산 출장 말고 대구", "not the Busan trip, the Daegu trip"), or made into it
-# ("change the Busan trip into a Daegu trip", "make the Busan trip a Daegu one"). With no such word the first one
-# stands: "부산에서 하는 출장" is a trip in Busan, and so is "부산 여행 말고 출장".
+# ("change the Busan trip into a Daegu trip", "make the Busan trip a Daegu one"). And so does one after "instead
+# of" or "rather than" when another city follows it ("rather than Busan, Daegu"), or one the next city is put
+# "instead" of ("make the Busan trip Daegu instead"). With no such word the first one stands: "부산에서 하는 출장"
+# is a trip in Busan, and so is "부산 여행 말고 출장".
 _CITY_NOUNS = r"(?:(?:business|trip|travel|city|destination|itinerary)\b\s*)*"
 _OF_CITY = r"(?:\s*(?:출장지?|여행지?|일정|역))*\s*"
 _DET = r"(?:(?:a|an|the|my|our)\s+)*"
+# What may stand between "instead of" or "rather than" and the city it turns down ("instead of going to Busan").
+_GOING = r"(?:(?:going|travell?ing|heading|planning|visiting|doing|taking|booking|to)\s+)*"
 # What may stand between a city turned down after "not" and the one meant instead.
 _BUT = r"[\s,;:.—–-]*(?:(?:but|rather|it['’]?s)\b[\s,]*)*"
 
@@ -116,6 +120,8 @@ def _left_for(key: str) -> str:
             rf"|\b(?:replace|replacing|swap|swapping)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}(?:with|for){new_city}"
             rf"|\bnot\s+{_DET}{_CITY_NOUNS}(?:{here}){then}{_BUT}{_DET}(?:{there}))"
             rf"|(?:{here}){then}into{new_city}"
+            rf"|\b(?:instead of|rather than)\s+{_GOING}{_DET}{_CITY_NOUNS}(?:{here}){then}.*?(?:{there}))"
+            rf"|(?:{here}){then}{_BUT}{_DET}(?:{there})\b\s*{_CITY_NOUNS}instead\b)"
             rf"|\b(?:make|making)\s+{_DET}{_CITY_NOUNS}(?:{here}){then}(?:a|an|the)\s+(?:{there}))")
 
 
