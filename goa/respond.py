@@ -37,6 +37,13 @@ _DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|
                          r"some|any|another)\s|“|\S*(?:['’]s|s['’])(?:\s|$))", re.IGNORECASE)
 
 
+def _to(value) -> str:
+    """`value` with 으로 or 로. Only a value that ends in a word takes 으로 ("60만원으로"): one that ends in a time or
+    a parenthesis keeps 로, as what it is read by is not its last character ("KTX(서울→부산)로")."""
+    v = str(value)
+    return i18n.josa(v, "으로/로") if "가" <= v[-1:] <= "힣" else f"{v}로"
+
+
 def _the(*names: str) -> str:
     """English names joined, with "the" where one needs it; one "the" covers the plain names that follow it."""
     out, covered = [], False
@@ -82,7 +89,7 @@ class Responder:
         if not d:
             return ""
         if ko:
-            return " ".join(f"{i18n.josa(l, '은/는')} {v}로 정했습니다." for l, v in d)
+            return " ".join(f"{i18n.josa(l, '은/는')} {_to(v)} 정했습니다." for l, v in d)
         return " ".join(f"{l} is set: {v}." for l, v in d)
 
     def _notes(self, f, ko) -> str:
@@ -146,7 +153,7 @@ class Responder:
         new = self._new(f, ko)
         added = [self._applied(new, ko)] if new else []
         if ko:
-            s = " ".join([f"{i18n.josa(l, '을/를')} {n}로 바꿨습니다." for l, o, n in ch] + added
+            s = " ".join([f"{i18n.josa(l, '을/를')} {_to(n)} 바꿨습니다." for l, o, n in ch] + added
                          + [f"{i18n.josa(l, '은/는')} 이미 {v}입니다." for l, v in same])
             if redo and basis:
                 s += f" {was} 기준으로 찾던 {i18n.josa(old or redo, '은/는')} 버리고 {now} 기준으로 다시 찾고 있습니다."
@@ -234,7 +241,7 @@ class Responder:
             out = f"Here is your plan: {plan}."
         for label, value, nth, how in f.get("provenance") or []:
             if ko:
-                out += (f" {i18n.josa(label, '은/는')} {nth} 요청에서 {value}로 바꿨습니다." if how == "changed"
+                out += (f" {i18n.josa(label, '은/는')} {nth} 요청에서 {_to(value)} 바꿨습니다." if how == "changed"
                         else f" {label} 조건은 {nth} 요청에서 반영했습니다.")
             else:
                 out += " " + _cap(f"{_the(label)} was changed to {value} in your {nth} request." if how == "changed"

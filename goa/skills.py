@@ -129,14 +129,23 @@ def _asks(t: str) -> bool:
     return not (re.search(_SWAP, t) and not re.search(_ABOUT, t) and re.fullmatch(_TOLD, rest))
 
 
+# An amount the message turns down, by what follows it ("50만원 말고", "50만원이 아니라") or what leads to it ("not
+# 500,000 won", "instead of 500,000 won"). "Not more than 500,000 won" caps the budget and "why not" proposes one.
+_DROPPED_AFTER = r"(?:\s*(?:원|예산|이하|이내|정도|안|짜리|으로|로|은|는|이|가|을|를))*\s*(?:말고|아니라|아니고)"
+_DROPPED_BEFORE = (r"(?:(?<!why )\bnot|\binstead of)\s+"
+                   r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\s+)*$")
+
+
 def parse_money(text: str) -> Optional[int]:
+    """The first amount of money the text names and does not turn down."""
     t = text.lower().replace(",", "")
-    m = re.search(r"(\d+(?:\.\d+)?)\s*만\s*원?", t)
-    if m:
-        return int(float(m.group(1)) * 10000)
-    m = re.search(r"(?:₩|krw\s*)(\d+)|(\d+)\s*(?:won|krw|원)", t)
-    if m:
-        return int(m.group(1) or m.group(2))
+    for pattern, unit in ((r"(\d+(?:\.\d+)?)\s*만\s*원?", 10000),
+                          (r"(?:₩|krw\s*)(\d+)(?:\s*(?:won|krw|원))?|(\d+)\s*(?:won|krw|원)", 1)):
+        for m in re.finditer(pattern, t):
+            if re.match(_DROPPED_AFTER, t[m.end():]) or re.search(_DROPPED_BEFORE, t[:m.start()]):
+                _log.debug("money: turned down, not read: %s", m.group(0))
+                continue
+            return int(float(next(g for g in m.groups() if g)) * unit)
     return None
 
 
