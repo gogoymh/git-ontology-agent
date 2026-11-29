@@ -363,6 +363,7 @@ class Agent:
         head = added[0] if added else None
         subject = f"{head.id}: add ({_short(head.value)})" if head else f"{req}: note"
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
+        # no claim read from the request: its own words go in without a label, and the reply only quotes them
         facts = {"kind": "supplement", "decided": self._decided(state),
                  "new": [(c.label or c.id, c.value) for c in added] or ([] if same else [("", _short(text))]),
                  "unchanged": [(o.label or o.id, o.value) for o in same]}
