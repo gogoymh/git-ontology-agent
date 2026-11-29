@@ -66,6 +66,35 @@ _TRIP = r"출장|여행|trip|travel|itinerary"
 _QUESTION = (r"[?？]\s*$|^\W*(?:is|are|was|were|do|does|did|should|how|what|when|where|why|who|which)\b"
              r"|어떻게|얼마|언제|어디|왜|뭐|무엇|무슨|누가|몇")
 _PLANS = r"\bplan(?:s|ned|ning)?\b|itinerar|schedul|일정|계획|(?<![가-힣])짜"   # not "plane", not "진짜"
+# What a message can set on the plan: a city, or an amount of money.
+_VALUE = ("|".join(n for c in CITIES.values() for n in c["names"])
+          + r"|(?:₩|krw\s*)\d[\d,]*|\d[\d,.]*\s*(?:만\s*원?|won|krw|원)")
+# A question proposes such a value when, the value aside, it is made of these words only ("how about Daegu?",
+# "can we keep it under 500,000 won?", "부산 말고 대구는 어때?", "예산은 50만원으로 할까?"). Each one is a whole
+# word: "도로" is not "도" and "로", and no bare "how" or "is" is here, so "how far is Busan?" proposes nothing.
+_PROPOSAL = (
+    r"(?:\W*(?:(?:how|what) about|what if|instead of|rather than|next week|this time|up to|at most"
+    r"|let['’]?s|can|could|shall|should|would|may|we|you|i|it|us|or|and|but|not|no|maybe|perhaps|please|just"
+    r"|then|too|instead|rather|actually|ok|okay|so|well|go|going|switch|switching|change|changing|move|moving"
+    r"|make|making|try|trying|travel|set|keep|cap|limit|spend|pick|choose|to|in|the|a|an|for|with|under|below"
+    r"|within|around|about|at|of|my|our|this|that|budget|business|trip|city|destination"
+    r"|(?:출장지?|여행지?|예산|도시)(?:은|는|이|가|을|를|도|로|으로)?|(?:은|는|이|가|을|를|도|로|으로|이?면|이?라면)요?"
+    r"|말고|아니라|아니고|대신|차라리|그럼|그러면|혹시|그냥|좀|이번엔?|다음 ?주에?|(?:이하|이내|정도|안)(?:로|으로)?"
+    r"|어때요?|어떨까요?|어떤가요?|어떠세요|(?:하|가|바꾸|정하|잡으|맞추|줄이|늘리)면"
+    r"|(?:할|갈|바꿀|정할|잡을|맞출|줄일|늘릴)까요?|(?:하|가|바꾸|정하)(?:자|죠)"
+    r"|(?:해|가|바꿔|정해|잡아|맞춰|줄여|늘려)(?:도|줘요?|줄래요?|주세요)?|줘요?|줄래요?|주세요|돼요?|될까요?|되나요?"
+    r")\b)*\W*")
+
+
+def _asks(t: str) -> bool:
+    """A question the plan does not answer ("is the trip refundable?", "how far is Busan from Seoul?").
+
+    Planning is all the trip skill does, so the only questions that are its work ask for the plan ("can you
+    plan my Busan trip?") or propose a value for it and say nothing else ("how about Daegu?")."""
+    if not re.search(_QUESTION, t) or re.search(_PLANS, t):
+        return False
+    rest, named = re.subn(_VALUE, " ", t)
+    return not (named and re.fullmatch(_PROPOSAL, rest))
 
 
 def parse_money(text: str) -> Optional[int]:
@@ -85,13 +114,11 @@ class TripSkill(Skill):
 
     def owns(self, text):
         t = text.lower()
-        if self._city(t) is not None:
-            return True
-        if not re.search(_TRIP, t):
+        if self._city(t) is None and not re.search(_TRIP, t):
             return False
-        # all this skill does for a trip is plan it: a question about anything else ("is the trip refundable?",
-        # "출장 환불 돼?") is not its work, and planning the trip once more would not answer it
-        asks = bool(re.search(_QUESTION, t)) and not re.search(_PLANS, t)
+        # a question about anything else ("is the trip refundable?", "how far is Busan from Seoul?") is not
+        # this skill's work, city or not: planning the trip once more would not answer it
+        asks = _asks(t)
         if asks:
             _log.debug("trip: a question the plan does not answer, not owned: %s", text)
         return not asks
@@ -119,6 +146,10 @@ class TripSkill(Skill):
 
     def interpret(self, text, req, state, at):
         t, out = text.lower(), []
+        if _asks(t):
+            # the city or amount such a question names is what it asks about, not a change to the plan
+            _log.debug("trip: a question the plan does not answer, nothing read from it: %s", text)
+            return out
         city = self._city(t)
         if city:
             out.append(Claim("trip.city", ASSUMPTION, CITIES[city][self.lang], req,
