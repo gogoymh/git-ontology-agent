@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional, Set
 
 from . import http, log
 from .llm import LLM, _is_local_url, gemini_schema, make_llm, parse_json
@@ -245,20 +245,72 @@ class LLMDecision(DecisionModel):
 
 
 # --- Offline heuristic -------------------------------------------------------
-_CANCEL = r"그만|취소|멈춰|중단|\bstop\b|\bcancel|never ?mind|forget it|drop it"
-# With nothing in progress "cancel my hotel booking" is a new request: the last clause must be the stop itself,
-# naming nothing but the work ("it", "the request", "하던 거").
-_STOP = (r"(?:never ?mind|forget (?:it|that|about (?:it|that))|drop it"
-         r"|(?:stop|cancel|abort)(?: (?:it|that|this|everything|all(?: of (?:it|that))?"
-         r"|(?:the|that|this|my) (?:request|task|work|job)|working(?: on (?:it|that|this))?))?"
-         r"|(?:(?:그거|그건|이거|이건|그냥|이제|전부|모두|다|방금|지금|아까|하던|하는|거|것|일|작업|요청) ?)*"
-         r"(?:그만|취소|중단|멈춰|멈추)(?:(?:해|하|할|합|둬|두|둘|줘|주|줄|세|도|라|자|요)[가-힣]{0,4})?"
-         r"(?: ?(?:줘|줘요|주세요|줄래|줄래요|돼|돼요|됩니다))?)")
-_IDLE_CANCEL = (r"(?:^|[,.!;] ?)(?:(?:oh|ok|okay|well|actually|sorry|please|just|no|nah|so|and|then|you (?:can|may)"
-                r"|(?:can|could|would) you|아니야?|아냐|됐어요?|음|아)[, ]+)*" + _STOP +
-                r"(?:,? (?:please|now|for now|thanks|thank you))*"
-                r"(?:[,.!;]? (?:it['’]?s off|i changed my mind|i (?:don['’]?t|no longer) need (?:it|that)(?: any ?more)?"
-                r"|필요 ?없어요?|이제 됐어요?))?[.!?~ ]*$")
+_STOP_WORD = r"그만|취소|멈춰|멈추|중단|\bstop|\bcancel|\babort|never ?mind|\bforget\b|\bdrop\b"
+_IT = r"(?:it|that|this|everything|all(?: of (?:it|that))?|(?:the|that|this|my) (?:request|task|work|job))"
+_KO_ASK = r"(?: ?(?:줘|줘요|주세요|줄래|줄래요|돼|돼요|됩니다))?"
+# A stop is the last clause of a message and names nothing but the work ("it", "the request", "하던 거").
+# "cancel my hotel booking" and "how do I stop a nosebleed?" name something else or ask about it: they are
+# requests of their own, whether or not something is in progress.
+# Every alternative of a repeated group starts differently and the lead-in words are counted, so a long
+# message is still read in one pass.
+_STOP_CLAUSE = (
+    r"(?:^|[,.!?;] ?)(?:(?:oh|ok|okay|well|actually|sorry|please|just|no|nah|so|and|then|let['’]?s"
+    r"|(?:you|we) (?:can|may|should)|(?:can|could|would) you|i (?:want|need|['’]?d like|would like) to"
+    r"|아니야?|아냐|됐어요?|음|아|그럼|그러면)[, ]+){0,8}"
+    rf"(?:never ?mind(?: {_IT})?|forget (?:about )?{_IT}|drop {_IT}"
+    rf"|(?:stop|cancel|abort)(?: (?:{_IT}|(?:working|planning|looking|searching|checking)(?: (?:on |for |into )?{_IT})?))?"
+    # "짜는 거 그만해": the work may be called by what is being done to it
+    r"|(?:(?:그거|그건|이거|이건|그냥|이제|전부|모두|다|방금|지금|아까|거|것|건|걸|일|작업|요청"
+    r"|(?<![가-힣])[가-힣]{1,5}(?:는|던)(?= ?(?:거|것|건|걸|일|작업|요청))) ?)*"
+    r"(?:(?:그만|취소|중단|멈춰|멈추)(?:(?:해|하|할|합|둬|두|둘|줘|주|줄|세|도|라|자|요)[가-힣]{0,4})?" + _KO_ASK +
+    r"|그만 (?:좀 )?[가-힣]{1,5}" + _KO_ASK + "))"
+    r"(?:,? (?:please|now|for now|thanks|thank you))*"
+    r"(?:[,.!;]? (?:it['’]?s off|i changed my mind|i (?:don['’]?t|no longer) need (?:it|that)(?: any ?more)?"
+    r"|필요 ?없어요?|이제 됐어요?))?[.!?~ ]*$")
+# What an English stop verb takes as its object, up to the next punctuation mark.
+_STOP_OBJECT = (r"\b((?:stop|cancel|abort|drop|forget(?: about)?|never ?mind)"
+                r"(?: (?:working on|planning|looking for|searching for|checking))?)((?: [^\s,.!?;~]+)+)")
+_JOINS = frozenset("the a an my our your that this to in for of on".split())
+
+
+def _as_it(text: str, own: Set[str]) -> str:
+    """`text` with the words of an open request said as "it" where a stop would name them: after an
+    English stop verb ("cancel the busan trip" -> "cancel it"), and around a Korean one ("부산 출장 취소해줘")."""
+    def known(word: str) -> bool:
+        word = re.sub(r"['’]s$", "", word)
+        return word in own or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", word) in own
+
+    def obj(m) -> str:
+        words, n = m.group(2).split(), 0
+        for i, w in enumerate(words):  # the leading words that name the request, with the small words joining them
+            if known(w):
+                n = i + 1
+            elif w not in _JOINS:
+                break
+        return " ".join([m.group(1), "it", *words[n:]]) if n else m.group()
+
+    text = re.sub(_STOP_OBJECT, obj, text)
+    if re.search(r"그만|취소|중단|멈춰|멈추", text):
+        text = re.sub(r"[^\W_]+", lambda m: "그거" if known(m.group()) else m.group(), text)
+    return text
+
+
+def _stopped(text: str, names: Iterable[str] = ()) -> Optional[int]:
+    """What a message stops: -1 for the work in general ("stop it"), the index of the open request it names
+    ("cancel the Busan trip"), or None when it is no stop at all.
+
+    `names` are the open requests in their own words. One that is itself about stopping something
+    ("cancel my hotel booking") is not named by saying those words again."""
+    if re.search(_STOP_CLAUSE, text):
+        return -1
+    for i, name in enumerate(names):
+        name = str(name).lower()
+        own = set() if re.search(_STOP_WORD, name) else set(re.findall(r"[^\W_]{2,}", name))
+        if own and re.search(_STOP_CLAUSE, _as_it(text, own)):
+            return i
+    return None
+
+
 # Only wordings that ask about the work itself: "how is it going to rain?" and "how long is the flight?" stay requests.
 _ASKS = (r"어디까지|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|잘 ?(?:돼|되어|되) ?가|잘 되고 ?있"
          r"|다 (?:됐|했)(?:어|나|니|습니까)|아직 멀었"
@@ -282,12 +334,13 @@ class LocalDecision(DecisionModel):
         st = state if isinstance(state, dict) else {"new": str(state)}
         text = str(st.get("new", "")).lower()
         touches = st.get("touches", [])
+        stopped = _stopped(text, st.get("names") or ())
         out: Answers = {}
         for name, q in questions.items():
             keys = list(q.get("criteria", {}))
             if name == "relation":
                 idle = st.get("in_progress") == ""
-                if re.search(_IDLE_CANCEL if idle else _CANCEL, text):
+                if stopped is not None:
                     k, c = "k4", 0.95
                 elif re.search(_IDLE_PROGRESS if idle else _PROGRESS, text):
                     k, c = "k5", 0.96
@@ -299,11 +352,14 @@ class LocalDecision(DecisionModel):
                     k, c = "k1", 0.82
                 else:
                     k, c = "k3", 0.9 if text.rstrip().endswith("?") or "?" in text else 0.6
+                _log.debug("local relation %s: stop=%s touches=%s", k, stopped, touches)
                 out[name] = {"choice": k, "confidence": c}
             elif name == "clarify":
                 out[name] = {"choice": keys[0] if re.search(_YES, text) else keys[-1], "confidence": 0.9}
             elif q["type"] == "choice":
-                out[name] = {"choice": st.get("target_hint") or keys[0], "confidence": 0.85}
+                # a stop that names one of the open requests is about that one
+                named = keys[stopped] if stopped is not None and 0 <= stopped < len(keys) else ""
+                out[name] = {"choice": named or st.get("target_hint") or keys[0], "confidence": 0.85}
             else:
                 out[name] = {"noul": 0.5}
         return out

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from . import i18n, log
 from .llm import LLM
@@ -21,6 +21,9 @@ _log = log.get("skills")
 
 class Skill:
     name = "skill"
+    # ids of the claims its work ends in. A new request does that work itself: what an earlier request
+    # left under these ids is marked invalid when the request opens, never passed off as its answer.
+    produces: Tuple[str, ...] = ()
 
     def __init__(self, lang: str = "en"):
         self.lang = i18n.template_lang(lang)
@@ -73,7 +76,7 @@ def parse_money(text: str) -> Optional[int]:
 
 class TripSkill(Skill):
     name = "trip"
-    PIPELINE = ("plan.train", "hotel.candidates", "plan.hotel", "plan.total")
+    PIPELINE = produces = ("plan.train", "hotel.candidates", "plan.hotel", "plan.total")
 
     def owns(self, text):
         t = text.lower()
@@ -182,6 +185,7 @@ class TripSkill(Skill):
 # --- Calendar (offline demo data) ---------------------------------------------
 class CalendarSkill(Skill):
     name = "calendar"
+    produces = ("meeting.tomorrow",)
 
     def owns(self, text):
         return bool(re.search(r"회의|미팅|meeting|calendar|캘린더", text.lower()))
@@ -189,14 +193,18 @@ class CalendarSkill(Skill):
     def title(self, text):
         return _t(self.lang, "tomorrow's meeting", "내일 회의")
 
+    def _found(self, state: State) -> bool:
+        c = state.get("meeting.tomorrow")
+        return c is not None and c.status != INVALID
+
     def next_step(self, state, req, at):
-        if state.get("meeting.tomorrow"):
+        if self._found(state):
             return None
         return [Claim("meeting.tomorrow", FINDING, _t(self.lang, "at 2:00 PM", "오후 2시"), req,
                       label=_t(self.lang, "Tomorrow's meeting", "내일 회의"), at=at)]
 
     def pending(self, state):
-        return [] if state.get("meeting.tomorrow") else [self.title("")]
+        return [] if self._found(state) else [self.title("")]
 
 
 # --- Offline, a request no skill owns ------------------------------------------

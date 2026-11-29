@@ -5,6 +5,7 @@ interim answers read the branch, the final answer reads the merge commit.
     2 relation        (decision)  supplement k1 / correction k2 / independent k3 / cancel k4 / progress k5
     3 interim answer  (LLM)       from the branch head as it is right now
     4 process         (LLM+ontology) one claim commit per step; only dependents of a change are redone
+                                     (a request asked again redoes what the earlier one left on main)
     5 merge           (git+decision) claim-level 3-way merge, type rules, noul for the rest
     6 final answer    (LLM)       from the merge commit, base..M, with provenance
 """
@@ -246,13 +247,19 @@ class Agent:
         ack = self._say("interim", {"kind": "start", "started": task.title, "still_working": still}, task,
                         task.req, "k3" if independent else "", 1.0)
         state = self.repo.read_state(task.branch)
+        # asked again: the result an earlier request left on main is not this request's answer, so it is redone
+        stale = [c.id for c in state if c.id in skill.produces and c.status != INVALID]
+        for cid in stale:
+            state.get(cid).status = INVALID
+        if stale:
+            _log.info("req.%d: redoing what an earlier request left: %s", n, stale)
         self.clock += 1
         state.put(Claim(task.req, REQUEST, text, task.req, label=task.title, at=self.clock))
         for c in skill.interpret(text, task.req, state, self.clock):
             state.put(c)
         self.repo.commit_state(task.branch, state, f"{task.req}: open ({_short(text)})", {
             "Request": task.req, "Relation": "k3 independent" if independent else "",
-            "Branch": task.branch, "Base": self.repo.short(base)})
+            "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale)})
         self._step(task.branch, f"{task.req}: open")
         self.tasks.append(task)
         return task, [ack]
@@ -287,6 +294,9 @@ class Agent:
             "new": text, "touches": touches}
         questions: Dict[str, Any] = {"relation": {"type": "choice", "criteria": dict(RELATIONS),
             "instructions": "How does the new request relate to the request in progress?"}}
+        if isinstance(self.decision, LocalDecision):
+            # what each open request is called, so "cancel the Busan trip" stops it and "cancel my hotel booking" does not
+            state["names"] = [f"{t.text} {t.title}" for t in open_]
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}
