@@ -49,6 +49,37 @@ class DependencyGraph(unittest.TestCase):
         self.assertEqual(s.get("c1#req.1").status, SUPERSEDED)
         self.assertEqual([s.get(i).status for i in ("c2", "c3", "indep")], [INVALID, INVALID, "confirmed"])
 
+    def test_correcting_several_claims_at_once_ignores_their_order(self):
+        # One request corrects the city and the hotel. The hotel depends on the city through the
+        # candidates, yet both are the user's word: neither may invalidate the other.
+        def fixes():
+            return {"trip.city": Claim("trip.city", ASSUMPTION, "Daegu", "req.2"),
+                    "plan.hotel": Claim("plan.hotel", DECISION, "F", "req.2",
+                                        depends_on=["hotel.candidates", "constraint.*"])}
+        seen = []
+        for order in (("trip.city", "plan.hotel"), ("plan.hotel", "trip.city")):
+            s, new = trip(), fixes()
+            olds, inv = s.correct_all([new[i] for i in order])
+            self.assertEqual([o.value for o in olds], [{"trip.city": "Busan", "plan.hotel": "C"}[i] for i in order])
+            self.assertEqual(inv, ["plan.train", "hotel.candidates", "plan.total"])
+            self.assertEqual((s.get("trip.city").value, s.get("trip.city").status), ("Daegu", "confirmed"))
+            self.assertEqual((s.get("plan.hotel").value, s.get("plan.hotel").status), ("F", "confirmed"))
+            self.assertEqual((s.get("plan.hotel").prev, s.get("plan.hotel").corrects), ("C", "req.1"))
+            self.assertEqual([s.get(i).status for i in ("trip.city#req.1", "plan.hotel#req.1")], [SUPERSEDED] * 2)
+            seen.append((inv, {c.id: (c.value, c.status, c.prev, c.corrects) for c in s}))
+        self.assertEqual(seen[0], seen[1])
+
+    def test_correcting_two_directly_linked_claims_keeps_both(self):
+        for order in ((0, 1), (1, 0)):
+            s = State([Claim("a", ASSUMPTION, "1", "req.1"),
+                       Claim("b", ASSUMPTION, "2", "req.1", depends_on=["a"]),
+                       Claim("c", DECISION, "3", "req.1", depends_on=["b"])])
+            new = [Claim("a", ASSUMPTION, "9", "req.2"), Claim("b", ASSUMPTION, "8", "req.2", depends_on=["a"])]
+            _, inv = s.correct_all([new[i] for i in order])
+            self.assertEqual(inv, ["c"])
+            self.assertEqual([(s.get(i).value, s.get(i).status) for i in "abc"],
+                             [("9", "confirmed"), ("8", "confirmed"), ("3", INVALID)])
+
     def test_yaml_round_trip(self):
         s = trip()
         self.assertEqual(State.from_yaml(s.to_yaml()).to_yaml(), s.to_yaml())

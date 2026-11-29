@@ -324,12 +324,10 @@ class Agent:
             claims = target.skill.interpret(text, req, state, self.clock)
         target.requests.append(req)
         if rel == "k2" and claims:
-            changed, invalid = [], []
-            for c in claims:
-                old, inv = state.correct(c)
-                invalid += inv
-                if old is not None and old.value != c.value:
-                    changed.append((c.label or c.id, old.value, c.value))
+            # one walk for the whole request: a corrected claim is never invalidated by its sibling
+            olds, invalid = state.correct_all(claims)
+            changed = [(c.label or c.id, old.value, c.value) for c, old in zip(claims, olds)
+                       if old is not None and old.value != c.value]
             subject = "; ".join(f"{l}: correct ({o} → {v})" for l, o, v in changed) or f"{req}: correct"
             subject = f"{claims[0].id}: correct ({changed[0][1]} → {changed[0][2]})" if changed else subject
             self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})

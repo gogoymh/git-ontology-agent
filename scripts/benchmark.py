@@ -290,15 +290,24 @@ def run_invalidation_suite(cases: Sequence[Dict[str, Any]], case_filter: Optiona
             actual_confirmed = [c.id for c in state if c.status == "confirmed"]
         elif mode == "state_correct":
             state = _build_state(case["initial_claims"])
-            old, actual_invalid = state.correct(Claim.from_dict(case["correction"]))
+            # `corrections` is one request that corrects several claims, in the order they arrive;
+            # `correction` and the prev/corrects expectations are about the first (or only) one.
+            fixes = [Claim.from_dict(raw) for raw in case.get("corrections") or [case["correction"]]]
+            olds, actual_invalid = state.correct_all(fixes)
+            old = olds[0]
             actual_confirmed = [c.id for c in state if c.status == "confirmed"]
-            sup_id = case.get("expected_superseded_id")
-            if sup_id:
+            sup_ids = case.get("expected_superseded_ids") or [i for i in [case.get("expected_superseded_id")] if i]
+            for sup_id in sup_ids:
                 sup = state.get(sup_id)
                 if sup is None or sup.status != SUPERSEDED:
                     extra_ok = False
                     extra_errors.append(f"expected {sup_id} to be superseded")
-            updated = state.get(case["correction"]["id"])
+            for cid, value in (case.get("expected_values") or {}).items():
+                cl = state.get(cid)
+                if cl is None or cl.value != value:
+                    extra_ok = False
+                    extra_errors.append(f"expected {cid} == {value!r}, got {cl.value if cl else None!r}")
+            updated = state.get(fixes[0].id)
             if "expected_prev" in case and (updated is None or updated.prev != case["expected_prev"]):
                 extra_ok = False
                 extra_errors.append(f"expected prev={case['expected_prev']!r}, got {updated.prev if updated else None!r}")

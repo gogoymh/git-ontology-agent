@@ -126,17 +126,30 @@ class State:
 
     def correct(self, claim: Claim) -> Tuple[Optional[Claim], List[str]]:
         """Retract the old value of claim.id, commit the new one, invalidate dependents."""
-        old = self.get(claim.id)
-        if old is not None:
-            hist = Claim.from_dict(old.to_dict())
-            hist.id = f"{old.id}#{old.from_ or 'base'}"
-            hist.status = SUPERSEDED
-            hist.depends_on = []
-            self.put(hist)
-            claim.prev = old.value
-            claim.corrects = old.from_
-        self.put(claim)
-        return old, self.invalidate([claim.id])
+        olds, invalid = self.correct_all([claim])
+        return olds[0], invalid
+
+    def correct_all(self, claims: Iterable[Claim]) -> Tuple[List[Optional[Claim]], List[str]]:
+        """Correct every claim one request names, then invalidate their dependents in one walk.
+
+        All of them are origins of that walk, so a corrected claim that depends on another
+        corrected claim keeps its new value whichever of the two comes first.
+        """
+        claims = list(claims)
+        olds: List[Optional[Claim]] = []
+        for claim in claims:
+            old = self.get(claim.id)
+            if old is not None:
+                hist = Claim.from_dict(old.to_dict())
+                hist.id = f"{old.id}#{old.from_ or 'base'}"
+                hist.status = SUPERSEDED
+                hist.depends_on = []
+                self.put(hist)
+                claim.prev = old.value
+                claim.corrects = old.from_
+            self.put(claim)
+            olds.append(old)
+        return olds, self.invalidate([c.id for c in claims])
 
     # --- serialization ----------------------------------------------------
     def to_yaml(self) -> str:

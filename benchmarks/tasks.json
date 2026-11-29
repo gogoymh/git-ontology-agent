@@ -269,6 +269,52 @@
       "expected_corrects": "req.1"
     },
     {
+      "id": "inv_multi_correction_parent_first",
+      "mode": "state_correct",
+      "initial_claims": [
+        {"id": "req.1", "type": "Request", "value": "plan a Busan trip", "from": "req.1"},
+        {"id": "trip.city", "type": "Assumption", "value": "Busan", "from": "req.1"},
+        {"id": "constraint.budget", "type": "Constraint", "value": "500k", "from": "req.1"},
+        {"id": "plan.train", "type": "Decision", "value": "Tue 08:00 KTX", "from": "req.1", "depends_on": ["trip.city"]},
+        {"id": "hotel.candidates", "type": "Finding", "value": "A, B, C", "from": "req.1", "depends_on": ["trip.city", "constraint.*"]},
+        {"id": "plan.hotel", "type": "Decision", "value": "A", "from": "req.1", "depends_on": ["hotel.candidates", "constraint.*"]},
+        {"id": "plan.total", "type": "Decision", "value": "460k", "from": "req.1", "depends_on": ["plan.train", "plan.hotel"]}
+      ],
+      "corrections": [
+        {"id": "trip.city", "type": "Assumption", "value": "Daegu", "from": "req.2"},
+        {"id": "plan.hotel", "type": "Decision", "value": "F", "from": "req.2", "depends_on": ["hotel.candidates", "constraint.*"]}
+      ],
+      "expected_invalid": ["plan.train", "hotel.candidates", "plan.total"],
+      "expected_confirmed": ["constraint.budget", "trip.city", "plan.hotel"],
+      "expected_values": {"trip.city": "Daegu", "plan.hotel": "F"},
+      "expected_superseded_ids": ["trip.city#req.1", "plan.hotel#req.1"],
+      "expected_prev": "Busan",
+      "expected_corrects": "req.1"
+    },
+    {
+      "id": "inv_multi_correction_child_first",
+      "mode": "state_correct",
+      "initial_claims": [
+        {"id": "req.1", "type": "Request", "value": "plan a Busan trip", "from": "req.1"},
+        {"id": "trip.city", "type": "Assumption", "value": "Busan", "from": "req.1"},
+        {"id": "constraint.budget", "type": "Constraint", "value": "500k", "from": "req.1"},
+        {"id": "plan.train", "type": "Decision", "value": "Tue 08:00 KTX", "from": "req.1", "depends_on": ["trip.city"]},
+        {"id": "hotel.candidates", "type": "Finding", "value": "A, B, C", "from": "req.1", "depends_on": ["trip.city", "constraint.*"]},
+        {"id": "plan.hotel", "type": "Decision", "value": "A", "from": "req.1", "depends_on": ["hotel.candidates", "constraint.*"]},
+        {"id": "plan.total", "type": "Decision", "value": "460k", "from": "req.1", "depends_on": ["plan.train", "plan.hotel"]}
+      ],
+      "corrections": [
+        {"id": "plan.hotel", "type": "Decision", "value": "F", "from": "req.2", "depends_on": ["hotel.candidates", "constraint.*"]},
+        {"id": "trip.city", "type": "Assumption", "value": "Daegu", "from": "req.2"}
+      ],
+      "expected_invalid": ["plan.train", "hotel.candidates", "plan.total"],
+      "expected_confirmed": ["constraint.budget", "trip.city", "plan.hotel"],
+      "expected_values": {"trip.city": "Daegu", "plan.hotel": "F"},
+      "expected_superseded_ids": ["trip.city#req.1", "plan.hotel#req.1"],
+      "expected_prev": "A",
+      "expected_corrects": "req.1"
+    },
+    {
       "id": "inv_no_dependents",
       "mode": "state_invalidate",
       "initial_claims": [
