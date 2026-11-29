@@ -75,8 +75,17 @@ _TELL = (r"^\W*(?:(?:please|hey|ok|okay|oh|so|and|also|then|now|just|actually|(?
          r"|(?<!면 )(?:알려|말해|보여|확인해) ?[줘주줄달봐]|알아봐")
 _PLANS = r"\bplan(?:s|ned|ning)?\b|itinerar|schedul|일정|계획|(?<![가-힣])짜"   # not "plane", not "진짜"
 # What a message can set on the plan: a city, or an amount of money.
-_VALUE = ("|".join(n for c in CITIES.values() for n in c["names"])
-          + r"|(?:₩|krw\s*)\d[\d,]*|\d[\d,.]*\s*(?:만\s*원?|won|krw|원)")
+_MONEY = r"(?:₩|krw\s*)\d[\d,]*|\d[\d,.]*\s*(?:만\s*원?|won|krw|원)"
+_VALUE = "|".join(n for c in CITIES.values() for n in c["names"]) + "|" + _MONEY
+# Words that may stand between "not", "from" or "to" and the amount they lead to ("from a budget of 500,000 won").
+_LEAD = r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\s+)*"
+# An amount the message moves the budget away from, with the word that says so, when the amount it moves to comes
+# after and is marked as that ("50만원에서 60만원으로", "from 500,000 won to 600,000 won"). With no such amount
+# after it the first one stands: "50만원 안에서 잡아줘" caps the budget, and "50만원에서 10만원 더" names a
+# difference, not a new budget.
+_MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\s*에서"
+          rf"(?=.*?(?:{_MONEY})(?:\s*(?:원|이하|이내|정도|안|사이))*\s*(?:으로|로|까지))"
+          rf"|\bfrom\s+{_LEAD}(?:{_MONEY})(?:\s*(?:won|krw|원))?(?=.*?\bto\s+{_LEAD}(?:{_MONEY}))")
 # A question proposes such a value when, the value aside, it is made of these words only ("how about Daegu?",
 # "can we keep it under 500,000 won?", "부산 말고 대구는 어때?", "예산은 50만원으로 할까?"). Each one is a whole
 # word: "도로" is not "도" and "로", and no bare "how" or "is" is here, so "how far is Busan?" proposes nothing.
@@ -121,7 +130,8 @@ def _asks(t: str) -> bool:
     "대구로 알려줘")."""
     if not (re.search(_QUESTION, t) or re.search(_TELL, t)) or re.search(_PLANS, t):
         return False
-    rest, named = re.subn(_VALUE, " ", t)
+    # an amount the message moves away from is no part of what it sets ("50만원에서 60만원으로 바꿔줄래?")
+    rest, named = re.subn(_VALUE, " ", re.sub(_MOVED, " ", t))
     if not named:
         return True
     if re.fullmatch(_PROPOSAL, rest):
@@ -132,13 +142,14 @@ def _asks(t: str) -> bool:
 # An amount the message turns down, by what follows it ("50만원 말고", "50만원이 아니라") or what leads to it ("not
 # 500,000 won", "instead of 500,000 won"). "Not more than 500,000 won" caps the budget and "why not" proposes one.
 _DROPPED_AFTER = r"(?:\s*(?:원|예산|이하|이내|정도|안|짜리|으로|로|은|는|이|가|을|를))*\s*(?:말고|아니라|아니고)"
-_DROPPED_BEFORE = (r"(?:(?<!why )\bnot|\binstead of)\s+"
-                   r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\s+)*$")
+_DROPPED_BEFORE = r"(?:(?<!why )\bnot|\binstead of)\s+" + _LEAD + "$"
 
 
 def parse_money(text: str) -> Optional[int]:
-    """The first amount of money the text names and does not turn down."""
-    t = text.lower().replace(",", "")
+    """The first amount of money the text names and neither turns down nor moves away from."""
+    t, moved = re.subn(_MOVED, " ", text.lower().replace(",", ""))
+    if moved:
+        _log.debug("money: moved away from, not read: %s", text)
     for pattern, unit in ((r"(\d+(?:\.\d+)?)\s*만\s*원?", 10000),
                           (r"(?:₩|krw\s*)(\d+)(?:\s*(?:won|krw|원))?|(\d+)\s*(?:won|krw|원)", 1)):
         for m in re.finditer(pattern, t):
