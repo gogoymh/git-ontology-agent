@@ -32,10 +32,22 @@ def _has_batchim(word: str) -> bool:
     return False
 
 
+def _ends_in_rieul(word: str) -> bool:
+    for ch in reversed(word.strip()):
+        if "가" <= ch <= "힣":
+            return (ord(ch) - 0xAC00) % 28 == 8
+        if ch.isdigit():
+            return ch in "178"
+        if ch.isalpha():
+            return ch.lower() in "lr"
+    return False
+
+
 def josa(word: str, pair: str) -> str:
-    """josa('회의', '은/는') -> '회의는'."""
+    """josa('회의', '은/는') -> '회의는'. 으로/로 takes 로 after ㄹ too: josa('서울', '으로/로') -> '서울로'."""
     a, b = pair.split("/")
-    return word + (a if _has_batchim(word) else b)
+    batchim = _has_batchim(word) and not (pair == "으로/로" and _ends_in_rieul(word))
+    return word + (a if batchim else b)
 
 
 def ordinal(n: int, lang: str) -> str:
