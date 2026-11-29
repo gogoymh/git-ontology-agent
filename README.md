@@ -137,6 +137,7 @@ flowchart LR
 
 - **Supplement (budget).** Only the hotel candidates, the hotel and the total depend on the budget. The KTX does not, so it stays, and the interim answer can say "KTX is set".
 - **Correction (Daegu).** Everything that depends on the city is redone. The budget does not depend on the city, so it is kept.
+- **Asked again.** A request you repeat after it was answered does its own work: the result the earlier request left on `main` is marked `invalid` when the new branch opens, then redone.
 
 ### ② How to merge: rules by type
 
@@ -396,7 +397,7 @@ No key yet? `--mock` answers every provider's real request shape locally, so the
 | `openrouter:google/gemini-2.5-flash`, ... | `OPENROUTER_API_KEY` | any OpenRouter chat model that supports strict JSON schema, temperature 0 |
 | `aimlapi` | `AIMLAPI_API_KEY` | Jev-shape gateway |
 | `llm:anthropic`, `llm:xai`, ... | that LLM's key | JSON-schema judgment |
-| `local` | none | deterministic keyword + ontology heuristic |
+| `local` | none | deterministic keyword + ontology heuristic; a cancel must be a stop of its own ("stop it", "cancel the Busan trip"), so "how do I stop a nosebleed?" stays a request |
 
 Every backend returns the same typed answer (`choice` + `confidence` + `probabilities`, or `noul` in [0, 1]); a refusal becomes confidence 0, which makes the agent ask. Keys and defaults can live in `./.env` (see [`.env.example`](.env.example)); shell variables win. Override models with `GOA_<PROVIDER>_MODEL` (`GOA_CLAUDE_CODE_MODEL`, default `sonnet`; `GOA_CODEX_MODEL`, default your Codex config; `GOA_OPENROUTER_DECISION_MODEL` for the judge) and endpoints with `OPENAI_BASE_URL`, `TYPESAFE_URL`, `OPENAI_DECISIONS_URL`, `OPENROUTER_DECISIONS_URL`. Local loopback endpoints (`127.0.0.1`, `localhost`, `::1`) do not require an API key. `--mock` simulates `claude -p` and `codex exec` too, so the sign-in path runs with neither installed.
 
