@@ -3,7 +3,7 @@
     python3 tests/banner_check.py size         # PNG, width >= 2.2 x height
     python3 tests/banner_check.py light        # white-toned backdrop
     python3 tests/banner_check.py layout       # art on the left, dark title block on the right
-    python3 tests/banner_check.py candidates   # >= 4 distinct, white-toned candidates
+    python3 tests/banner_check.py candidates   # distinct light-backdrop candidates, >= 4 of them white-toned
 """
 import struct
 import sys
@@ -47,25 +47,38 @@ def read_png(path):
     return w, h, rows
 
 
-def light(path):
+def backdrop(path):
+    """Size, grey rows, and the median and dark share of the top, bottom and right edges."""
     w, h, rows = read_png(path)
     edge = [v for r in rows[:h // 20] + rows[-h // 20:] for v in r] + [v for r in rows for v in r[-w // 20:]]
     edge.sort()
-    median, dark = edge[len(edge) // 2], sum(v < 200 for v in edge) / len(edge)
-    assert median >= 225 and dark < 0.01, "%s backdrop is not white-toned (median %d, dark %.3f)" % (path.name, median, dark)
+    return w, h, rows, edge[len(edge) // 2], sum(v < 200 for v in edge) / len(edge)
+
+
+def white(median, dark):
+    return median >= 225 and dark < 0.01
+
+
+def light(path):
+    w, h, rows, median, dark = backdrop(path)
+    assert white(median, dark), "%s backdrop is not white-toned (median %d, dark %.3f)" % (path.name, median, dark)
     return w, h, rows, median
 
 
 def main(mode):
     if mode == "candidates":
         files = sorted((ASSETS / "candidates").glob("*.png"))
-        sigs = set()
+        sigs, whites = set(), 0
         for f in files:
-            w, h, rows, median = light(f)
+            w, h, rows, median, dark = backdrop(f)
             assert w >= 2.2 * h, "%s is %dx%d" % (f.name, w, h)
+            # Material studies (aluminum, paper, ceramic) sit on light grey; dark backdrops are rejected.
+            assert median >= 180, "%s backdrop is dark (median %d)" % (f.name, median)
+            whites += white(median, dark)
             sigs.add(tuple(sum(rows[y][x] for y in range(h // 8, h, h // 8)) // 64 for x in range(0, w // 2, w // 32)))
-        assert len(files) >= 4 and len(sigs) == len(files), "want >= 4 distinct candidates, got %d" % len(files)
-        print("ok candidates %s" % ", ".join(f.stem for f in files))
+        assert len(sigs) == len(files), "candidates are not distinct (%d files, %d looks)" % (len(files), len(sigs))
+        assert whites >= 4, "want >= 4 white-toned candidates, got %d" % whites
+        print("ok candidates %d (%d white): %s" % (len(files), whites, ", ".join(f.stem for f in files)))
         return
     w, h, rows, median = light(PNG)
     if mode == "size":

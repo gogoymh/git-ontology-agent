@@ -193,6 +193,24 @@ class BaselineRecordTest(unittest.TestCase):
         self.assertEqual(git_meta["base_branch"], "preconquer-gogoymh")
         self.assertTrue(git_meta["base_commit"])
 
+        self.assertEqual(baseline["suites"]["relation"]["total"], len(tasks["relation_cases"]))
+        self.assertEqual(baseline["suites"]["invalidation"]["total"], len(tasks["invalidation_cases"]))
+        self.assertEqual(baseline["suites"]["merge"]["total"], len(tasks["merge_cases"]))
+        self.assertEqual(baseline["suites"]["scenarios"]["total"], len(tasks["scenario_cases"]))
+        # The baseline carries CPU time, so --compare judges latency on it out of the box.
+        for name in bench.LATENCY_METRICS:
+            self.assertGreater(baseline["summary"][f"{name}_cpu_p50_ms"], 0.0)
+
+    def test_baseline_base_commit_is_in_history(self) -> None:
+        shallow = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--is-shallow-repository"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if shallow.stdout.strip() == "true":
+            self.skipTest("shallow clone: history needed to resolve base_commit")
+        git_meta = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))["git"]
         # Verify recorded base commit exists in repository history
         chk = subprocess.run(
             ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{git_meta['base_commit']}^{{commit}}"],
@@ -201,14 +219,6 @@ class BaselineRecordTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(chk.returncode, 0, f"recorded base_commit not found: {git_meta['base_commit']}")
-
-        self.assertEqual(baseline["suites"]["relation"]["total"], len(tasks["relation_cases"]))
-        self.assertEqual(baseline["suites"]["invalidation"]["total"], len(tasks["invalidation_cases"]))
-        self.assertEqual(baseline["suites"]["merge"]["total"], len(tasks["merge_cases"]))
-        self.assertEqual(baseline["suites"]["scenarios"]["total"], len(tasks["scenario_cases"]))
-        # The baseline carries CPU time, so --compare judges latency on it out of the box.
-        for name in bench.LATENCY_METRICS:
-            self.assertGreater(baseline["summary"][f"{name}_cpu_p50_ms"], 0.0)
 
     def test_compare_against_baseline_passes_without_regression(self) -> None:
         # Full-suite measurement and latency comparison run in the GOA-18 Benchmark on merge
