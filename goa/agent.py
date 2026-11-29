@@ -371,12 +371,19 @@ class Agent:
                                    {**trailers, "Invalidates": ", ".join(invalid)})
             if target.skill.owns(text):
                 target.title = target.skill.title(text)
+            # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
+            added = [c for c, old in zip(claims, olds) if old is None]
+            if added and not fixed:
+                _log.debug("correction on %s only adds %s", target.branch, [c.id for c in added])
+                facts = self._supplement_facts(target, state, added, same, invalid)
+                return [self._say("interim", facts, target, req, rel, conf)]
             dropped = _uniq(state.get(i).label or i for i in invalid if state.get(i).type in (FINDING, DECISION))
             # what the dropped work was found for: the corrected claims it was built on, not the first one named
             built_on = set(state.bases(invalid, [c.id for c in claims if c.id not in {o.id for o in same}]))
             basis = [t for (c, _), t in zip(fixed, changed) if c.id in built_on] or changed
             _log.debug("correction on %s: %s, redo built on %s", target.branch, parts, sorted(built_on))
             facts = {"kind": "correction", "changed": changed, "basis": basis, "dropped": dropped,
+                     "new": [(c.label or c.id, c.value) for c in added],
                      "unchanged": [(o.label or o.id, o.value) for o in same]}
             # with nothing changed or dropped, the open work is simply going on, not being redone
             facts["redoing" if changed or invalid else "working_on"] = target.skill.pending(state)
@@ -400,9 +407,14 @@ class Agent:
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
         # its own words go under `noted`, and the reply only quotes them
+        facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread else [])
+        return [self._say("interim", facts, target, req, rel, conf)]
+
+    def _supplement_facts(self, target: Task, state: State, added: List[Claim], same: List[Claim],
+                          invalid: List[str], noted: Sequence[str] = ()) -> Dict[str, Any]:
+        """What the interim reply says when a request adds conditions to the open work."""
         facts = {"kind": "supplement", "decided": self._decided(state),
-                 "new": [(c.label or c.id, c.value) for c in added],
-                 "noted": [_short(text)] if unread else [],
+                 "new": [(c.label or c.id, c.value) for c in added], "noted": list(noted),
                  "unchanged": [(o.label or o.id, o.value) for o in same]}
         # only work this request invalidated is redone; the rest of the open work was not started yet
         lost = {state.get(i).label or i for i in invalid}
@@ -410,7 +422,7 @@ class Agent:
         facts["redoing"] = [w for w in pending if w in lost]
         facts["working_on"] = [w for w in pending if w not in lost]
         _log.debug("supplement on %s: redoing %s, working on %s", target.branch, facts["redoing"], facts["working_on"])
-        return [self._say("interim", facts, target, req, rel, conf)]
+        return facts
 
     def _merge(self, task: Task) -> List[Answer]:
         base = self.repo.merge_base("main", task.branch)

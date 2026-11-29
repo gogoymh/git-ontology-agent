@@ -136,7 +136,7 @@ class NewClaimWithCorrection(Flow):
 
     def test_both_orders_agree(self):
         first, second = self.flow(("x", "a")), self.flow(("a", "x"))
-        self.assertEqual(first["reply"], "Changed the alpha to 9. "
+        self.assertEqual(first["reply"], "Changed the alpha to 9. Noted the note of quiet. "
                                          "Dropping the beta and gamma found for 1 and redoing them for 9.")
         for key in ("reply", "invalidates", "final", "state", "branch", "main"):
             self.assertEqual(first[key], second[key], key)
