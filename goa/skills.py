@@ -63,7 +63,7 @@ CITIES = {
 _NEG = r"(?:(\S+?)\s*(?:말고|아니라|아니고))|(?:\bnot\s+(\w+))|(?:instead of\s+(\w+))"
 _TRIP = r"출장|여행|trip|travel|itinerary"
 # A question, and the words that make it one about the plan itself ("can you plan my trip?", "출장 일정 짜줄래?").
-_QUESTION = (r"[?？]\s*$|^\W*(?:is|are|was|were|do|does|did|should|how|what|when|where|why|who|which)\b"
+_QUESTION = (r"[?？]\s*$|^\W*(?:is|are|was|were|do(?!n['’]t)|does|did|should|how|what|when|where|why|who|which)\b"
              r"|어떻게|얼마|언제|어디|왜|뭐|무엇|무슨|누가|몇")
 _PLANS = r"\bplan(?:s|ned|ning)?\b|itinerar|schedul|일정|계획|(?<![가-힣])짜"   # not "plane", not "진짜"
 # What a message can set on the plan: a city, or an amount of money.

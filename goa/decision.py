@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, Optional, Set
 
 from . import http, log
 from .llm import LLM, _is_local_url, gemini_schema, make_llm, parse_json
+from .skills import _QUESTION
 
 _log = log.get("decision")
 
@@ -319,6 +320,24 @@ _ASKS = (r"어디까지|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|
 # "how far is Busan from Seoul?" measures something else: only "how far is it/are you ..." is about the work.
 _PROGRESS = _ASKS + (r"|진행 ?상황|얼마나 됐|how far(?! (?:is|are|was|were) (?!(?:it|you|we|this|that|things|everything)\b))"
                      r"|progress|status|where are you|how much longer")
+# A question with such a loose word is about the work only when it says nothing but these and the open requests'
+# own words: "what's the status of the trip?" is, "what is the flight status to Busan?" asks about something else.
+_ABOUT_WORK = frozenset(
+    "a an the any your our my of on with for to and so then now just please ok okay hey can could will would"
+    " tell me give what s whats how hows is are was where much longer far along have has you we it this that"
+    " take been got going progress status update current currently request task work job plan trip report"
+    " hotel hotels ktx total".split())
+_ABOUT_WORK_KO = (r"(?:(?:진행|상황|얼마나|지금|현재|요청|작업|일|일정|계획|출장|숙소|합계|좀)(?:은|는|이|가|을|를|도|의)?"
+                  r"|됐\w*|어때요?|어떤가요?|어떻게|돼|알려|줘요?|줄래요?|주세요)")
+
+
+def _about_work(text: str, names: Iterable[str]) -> bool:
+    """Whether a question that uses a progress word asks how the work itself is doing."""
+    if re.search(_ASKS, text):
+        return True
+    own = set(re.findall(r"[^\W_]+", " ".join(names).lower()))
+    return all(w in _ABOUT_WORK or w in own or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) in own
+               or re.fullmatch(_ABOUT_WORK_KO, w) for w in re.findall(r"[^\W_]+", text))
 # With nothing in progress a loose word ("write a status report") is a new request: it must be the whole question.
 _IDLE_PROGRESS = _ASKS + (
     r"|진행 ?상황(?:은|이)?(?: 좀)?(?: ?(?:어때|어떤가요|알려 ?(?:줘|주세요)))?[?.! ]*$|^얼마나 됐"
@@ -336,7 +355,9 @@ class LocalDecision(DecisionModel):
         st = state if isinstance(state, dict) else {"new": str(state)}
         text = str(st.get("new", "")).lower()
         touches = st.get("touches", [])
-        stopped = _stopped(text, st.get("names") or ())
+        names = st.get("names") or ()
+        stopped = _stopped(text, names)
+        question = "?" in text or bool(re.search(_QUESTION, text))
         out: Answers = {}
         for name, q in questions.items():
             keys = list(q.get("criteria", {}))
@@ -344,8 +365,11 @@ class LocalDecision(DecisionModel):
                 idle = st.get("in_progress") == ""
                 if stopped is not None:
                     k, c = "k4", 0.95
-                elif re.search(_IDLE_PROGRESS if idle else _PROGRESS, text):
+                elif re.search(_IDLE_PROGRESS if idle else _PROGRESS, text) and (
+                        idle or not question or _about_work(text, names)):
                     k, c = "k5", 0.96
+                elif question and not touches:
+                    k, c = "k3", 0.9  # it changes nothing the open request holds: answered on its own
                 elif re.search(_CORRECT, text) or "Assumption" in touches:
                     k, c = "k2", 0.91
                 elif "Constraint" in touches:
@@ -353,8 +377,8 @@ class LocalDecision(DecisionModel):
                 elif touches:
                     k, c = "k1", 0.82
                 else:
-                    k, c = "k3", 0.9 if text.rstrip().endswith("?") or "?" in text else 0.6
-                _log.debug("local relation %s: stop=%s touches=%s", k, stopped, touches)
+                    k, c = "k3", 0.6
+                _log.debug("local relation %s: stop=%s question=%s touches=%s", k, stopped, question, touches)
                 out[name] = {"choice": k, "confidence": c}
             elif name == "clarify":
                 out[name] = {"choice": keys[0] if re.search(_YES, text) else keys[-1], "confidence": 0.9}
