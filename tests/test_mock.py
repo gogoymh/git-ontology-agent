@@ -105,8 +105,12 @@ class NotedSupplement(MockBase):
     CASES = {"en": ("Plan my Busan business trip next week", "keep it quiet", "yes, apply it", "Noted “keep it quiet”."),
              "ko": ("다음 주 부산 출장 일정 짜줘", "조용한 곳으로", "응 반영해줘", "말씀하신 ‘조용한 곳으로’ 요청은 메모해 두었습니다.")}
 
-    def supplement(self, lang):
-        """Returns the reply to the confirmed follow-up and the (system, facts) the LLM got for it."""
+    FINALS = {"en": "I noted “keep it quiet” but could not apply it.",
+              "ko": "말씀하신 ‘조용한 곳으로’ 요청은 메모만 해 두었고 반영하지 못했습니다."}
+
+    def supplement(self, lang, finish=False):
+        """Returns the reply to the confirmed follow-up and the (system, facts) the LLM got for it;
+        with `finish`, the final answer and what the LLM got for that instead."""
         first, again, yes, _ = self.CASES[lang]
         d = tempfile.mkdtemp(prefix="goa-mock-")
         self.dirs.append(d)
@@ -121,7 +125,11 @@ class NotedSupplement(MockBase):
             agent.submit(again)                 # too unsure to guess: it asks first
             seen.clear()
             [got] = agent.submit(yes)
-        self.assertEqual((got.kind, got.relation), ("interim", "k1"))
+            self.assertEqual((got.kind, got.relation), ("interim", "k1"))
+            if finish:
+                seen.clear()
+                got = agent.run()[-1]
+                self.assertEqual(got.kind, "final")
         [(system, prompt)] = [(s, p) for s, p in seen if s.startswith("Write a short chat answer")]
         return got.text, system, json.loads(prompt)
 
@@ -136,6 +144,15 @@ class NotedSupplement(MockBase):
         self.assertEqual(system, RULES.format(lang="en"))
         self.assertIn("Words listed as noted were only written down: quote them and say you noted them, "
                       "never that they were applied.", system)
+
+    def test_final_prompt_carries_the_words(self):
+        for lang, (_, again, _, _) in self.CASES.items():
+            with self.subTest(lang=lang):
+                text, system, facts = self.supplement(lang, finish=True)
+                self.assertEqual((facts["kind"], facts["noted"]), ("final", [again]))
+                self.assertEqual(system, RULES.format(lang=lang))          # the same rule covers the final answer
+                self.assertIn("Words listed as noted were only written down", system)
+                self.assertIn(self.FINALS[lang], text)
 
     def test_reply_only_notes(self):
         for lang, (_, _, _, note) in self.CASES.items():
