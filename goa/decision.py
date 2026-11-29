@@ -246,7 +246,13 @@ class LLMDecision(DecisionModel):
 
 # --- Offline heuristic -------------------------------------------------------
 _CANCEL = r"그만|취소|멈춰|중단|\bstop\b|\bcancel|never ?mind|forget it|drop it"
-_PROGRESS = r"어디까지|진행 ?상황|얼마나 됐|how far|progress|status|where are you"
+# Only wordings that ask about the work itself: "how is it going to rain?" and "how long is the flight?" stay requests.
+_PROGRESS = (r"어디까지|진행 ?상황|얼마나 됐|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|잘 ?(?:돼|되어|되) ?가|잘 되고 ?있"
+             r"|다 (?:됐|했)(?:어|나|니|습니까)|아직 멀었"
+             r"|how far|progress|status|where are you"
+             r"|how(?:['’]?s| is| are) (?:it|that|this|things|everything)(?: all)? (?:going|coming along|looking)\b(?! to\b)"
+             r"|\bany updates?\b|\b(?:done|finished|ready) yet\b|\b(?:are you|is it) (?:almost |nearly )?(?:done|finished)\b"
+             r"|how much longer")
 _CORRECT = r"말고|아니라|아니고|바꿔|정정|\binstead\b|\bnot\b.*\bbut\b|\bactually\b|change .* to"
 _YES = r"반영|응|네|예|맞아|그래|yes|apply|same|this one|current|진행 중"
 
