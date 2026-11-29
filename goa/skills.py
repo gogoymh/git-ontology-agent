@@ -93,13 +93,19 @@ _MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\
 # down for it, a noun in between or not ("부산 출장 말고 대구", "not the Busan trip, the Daegu trip"), or made into it
 # ("change the Busan trip into a Daegu trip", "make the Busan trip a Daegu one"). And so does one after "instead
 # of" or "rather than" when another city follows it ("rather than Busan, Daegu"), or one the next city is put
-# "instead" of ("make the Busan trip Daegu instead"). With no such word the first one stands: "부산에서 하는 출장"
-# is a trip in Busan, and so is "부산 여행 말고 출장".
+# "instead" of ("make the Busan trip Daegu instead"). One that is left out or called off ("부산 빼고 대구", "부산
+# 취소하고 대구", "drop Busan for Daegu", "cancel the Busan trip and plan a Daegu one") goes too when another city
+# follows, unless the message says not to ("don't skip Busan"). With no such word the first one stands: "부산에서
+# 하는 출장" is a trip in Busan, and so is "부산 여행 말고 출장".
 _CITY_NOUNS = r"(?:(?:business|trip|travel|city|destination|itinerary)\b\s*)*"
 _OF_CITY = r"(?:\s*(?:출장지?|여행지?|일정|역))*\s*"
 _DET = r"(?:(?:a|an|the|my|our)\s+)*"
 # What may stand between "instead of" or "rather than" and the city it turns down ("instead of going to Busan").
 _GOING = r"(?:(?:going|travell?ing|heading|planning|visiting|doing|taking|booking|to)\s+)*"
+# A verb that leaves a city out or calls it off, unless negated, and what may stand between it and the city.
+_DROP_CITY = (r"(?<!n't )(?<!n’t )(?<!not )(?<!never )\b(?:skip|skipping|drop|dropping|forget|forgetting|cancel"
+              r"|cancell?ing)\s+(?:(?:about|going|travell?ing|heading|visiting|doing|to|a|an|the|my|our|business|trip"
+              r"|travel)\s+)*")
 # What may stand between a city turned down after "not" and the one meant instead.
 _BUT = r"[\s,;:.—–-]*(?:(?:but|rather|it['’]?s)\b[\s,]*)*"
 
@@ -112,6 +118,8 @@ def _left_for(key: str) -> str:
     then = rf"\b(?=\s*{_CITY_NOUNS}"
     new_city = rf"\s+{_DET}(?:{there}))"
     return (rf"(?:{here}){_OF_CITY}에서(?=.*?(?:{there}){_OF_CITY}(?:으로|로|까지))"
+            rf"|(?:{here}){_OF_CITY}(?:[은는을를도]\s*)?(?:빼고|취소하고)(?=.*?(?:{there}))"
+            rf"|{_DROP_CITY}(?:{here}){then}.*?(?:{there}))"
             rf"|(?:{here}){_OF_CITY}대신(?:에|으로)?(?![가-힣])"
             rf"|(?:{here}){_OF_CITY}[을를](?![가-힣])(?=\s*(?:{there}){_OF_CITY}(?:으로|로))"
             rf"|(?:{here}){_OF_CITY}(?:[은는이가도]\s*)?(?:말고|아니라|아니고)(?=\W*(?:{there}))"
