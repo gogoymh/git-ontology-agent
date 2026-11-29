@@ -68,6 +68,7 @@ export const STOP_MS = {term: 1500, kill: 1500, giveUp: 3000};
 /**
  * Escalates until the engine is gone, so a stuck engine can never hold /connect in 'starting'.
  * `release` resolves stop()'s promise even if the process ignores every signal. Returns a cancel.
+ * The timers stay ref'd: an awaited stop() must keep Node alive until it settles; cancel clears them.
  */
 export function escalateStop(kill: (sig: NodeJS.Signals) => void, exited: () => boolean, release: () => void, ms = STOP_MS): () => void {
 	const timers: ReturnType<typeof setTimeout>[] = [];
@@ -75,7 +76,6 @@ export function escalateStop(kill: (sig: NodeJS.Signals) => void, exited: () => 
 		const t = setTimeout(() => {
 			if (!exited()) fn();
 		}, delay);
-		t.unref();
 		timers.push(t);
 	};
 	at(ms.term, () => {

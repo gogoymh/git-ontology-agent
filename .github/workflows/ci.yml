@@ -8,6 +8,8 @@ jobs:
         python: ["3.9", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the benchmark baseline test resolves its recorded base_commit
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
