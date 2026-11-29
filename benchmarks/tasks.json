@@ -324,8 +324,8 @@
       ],
       "add_claims": [],
       "changed_ids": ["c1"],
-      "expected_invalid": ["c1", "c2", "c3"],
-      "expected_confirmed": ["indep"]
+      "expected_invalid": ["c2", "c3"],
+      "expected_confirmed": ["c1", "indep"]
     },
     {
       "id": "inv_skip_request_and_progress",

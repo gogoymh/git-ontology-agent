@@ -32,6 +32,23 @@ class DependencyGraph(unittest.TestCase):
         self.assertEqual(s.get("trip.city#req.1").status, SUPERSEDED)
         self.assertEqual((s.get("trip.city").prev, s.get("trip.city").corrects), ("Busan", "req.1"))
 
+    def test_correcting_a_claim_inside_a_cycle_keeps_the_new_value(self):
+        # c1 <-> c2 is a cycle. The correction to c1 is the user's word, so the walk that comes
+        # back to c1 through c2 must not drop it from the answer as invalid.
+        s = State([
+            Claim("c1", ASSUMPTION, "1", "req.1", depends_on=["c2"]),
+            Claim("c2", DECISION, "2", "req.1", depends_on=["c1"]),
+            Claim("c3", DECISION, "3", "req.1", depends_on=["c2"]),
+            Claim("indep", DECISION, "ok", "req.1"),
+        ])
+        old, inv = s.correct(Claim("c1", ASSUMPTION, "9", "req.2", depends_on=["c2"]))
+        self.assertEqual(old.value, "1")
+        self.assertEqual(inv, ["c2", "c3"])
+        self.assertEqual((s.get("c1").value, s.get("c1").status), ("9", "confirmed"))
+        self.assertEqual((s.get("c1").prev, s.get("c1").corrects), ("1", "req.1"))
+        self.assertEqual(s.get("c1#req.1").status, SUPERSEDED)
+        self.assertEqual([s.get(i).status for i in ("c2", "c3", "indep")], [INVALID, INVALID, "confirmed"])
+
     def test_yaml_round_trip(self):
         s = trip()
         self.assertEqual(State.from_yaml(s.to_yaml()).to_yaml(), s.to_yaml())
