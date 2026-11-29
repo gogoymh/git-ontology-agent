@@ -199,6 +199,26 @@ class CalendarSkill(Skill):
         return [] if state.get("meeting.tomorrow") else [self.title("")]
 
 
+# --- Offline, a request no skill owns ------------------------------------------
+def _clip(text: str, n: int = 60) -> str:
+    """A request as a title: cut at a word once it is longer than `n`."""
+    if len(text) <= n:
+        return text
+    cut = text[: n - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut[n // 2:] else cut).rstrip(" ,.") + "…"
+
+
+class UnownedSkill(Skill):
+    """Does no work and makes no claim; the answers say the request cannot be handled offline."""
+    name = "unowned"
+
+    def owns(self, text):
+        return True
+
+    def title(self, text):
+        return _clip(" ".join(text.split()))
+
+
 # --- Any request, with a real LLM ------------------------------------------------
 _CLAIM_SCHEMA = {
     "type": "object", "required": ["id", "type", "value", "label", "depends_on"],
@@ -255,11 +275,8 @@ class LLMSkill(Skill):
                              list(c.get("depends_on") or []), c.get("label", ""), at))
         return out
 
-    def title(self, text, n: int = 60):
-        if len(text) <= n:
-            return text
-        cut = text[: n - 1]
-        return (cut.rsplit(" ", 1)[0] if " " in cut[n // 2:] else cut).rstrip(" ,.") + "…"
+    def title(self, text):
+        return _clip(text)
 
     def interpret(self, text, req, state, at):
         prompt = (f"Current claims:\n{state.to_yaml()}\nNew message: {text}\n"
@@ -316,5 +333,5 @@ class LLMSkill(Skill):
 
 def default_skills(llm: LLM, lang: str) -> List[Skill]:
     if llm.offline:
-        return [TripSkill(lang), CalendarSkill(lang)]
+        return [TripSkill(lang), CalendarSkill(lang), UnownedSkill(lang)]
     return [LLMSkill(llm, lang)]

@@ -382,7 +382,7 @@ With `--llm auto` (the default for `goa`, `ask`, `chat` and `serve`) the order i
 | `xai` | `XAI_API_KEY` | `grok-4` |
 | `meta` | `LLAMA_API_KEY` | `Llama-4-Maverick-17B-128E-Instruct-FP8` |
 | `openrouter` | `OPENROUTER_API_KEY` | `openrouter/auto` |
-| `offline` | none | built-in demo skills and templates |
+| `offline` | none | built-in demo skills and templates; other requests are answered as not possible offline |
 
 No key yet? `--mock` answers every provider's real request shape locally, so the online path (`LLMSkill`, answer prompts, decision parsing) runs with no key and no network: `goa demo --mock --llm gemini --decision openai`.
 
