@@ -2,6 +2,7 @@
 simulated provider APIs, with no key and no network."""
 import contextlib
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -11,6 +12,7 @@ from unittest import mock as um
 from goa import Agent, http, mock
 from goa.cli import SCENARIOS, main
 from goa.llm import DEFAULT_MODELS
+from goa.respond import RULES
 
 LLMS = sorted(DEFAULT_MODELS)
 DECISION_SPECS = ["typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "llm:anthropic", "local"]
@@ -96,6 +98,52 @@ class EveryProvider(MockBase):
         with mock.session():
             with self.assertRaises(http.HTTPError), self.assertLogs("goa.http", "WARNING"):
                 http.post_json("https://example.com/v1/x", {"Authorization": "Bearer k"}, {}, retries=0)
+
+
+class NotedSupplement(MockBase):
+    """Online path: words no claim was read from reach the LLM as `noted`, under a rule to only note them."""
+    CASES = {"en": ("Plan my Busan business trip next week", "keep it quiet", "yes, apply it", "Noted “keep it quiet”."),
+             "ko": ("다음 주 부산 출장 일정 짜줘", "조용한 곳으로", "응 반영해줘", "말씀하신 ‘조용한 곳으로’ 요청은 메모해 두었습니다.")}
+
+    def supplement(self, lang):
+        """Returns the reply to the confirmed follow-up and the (system, facts) the LLM got for it."""
+        first, again, yes, _ = self.CASES[lang]
+        d = tempfile.mkdtemp(prefix="goa-mock-")
+        self.dirs.append(d)
+        seen = []
+        with mock.session() as sim:
+            think = sim.think
+            sim.think = lambda system, prompt: seen.append((system, prompt)) or think(system, prompt)
+            agent = Agent(d, llm="anthropic", decision="typesafe", lang=lang)
+            agent.submit(first)
+            for _ in range(2):
+                agent.tick()
+            agent.submit(again)                 # too unsure to guess: it asks first
+            seen.clear()
+            [got] = agent.submit(yes)
+        self.assertEqual((got.kind, got.relation), ("interim", "k1"))
+        [(system, prompt)] = [(s, p) for s, p in seen if s.startswith("Write a short chat answer")]
+        return got.text, system, json.loads(prompt)
+
+    def test_prompt_carries_the_words(self):
+        for lang, (_, again, _, _) in self.CASES.items():
+            with self.subTest(lang=lang):
+                facts = self.supplement(lang)[2]
+                self.assertEqual((facts["kind"], facts["new"], facts["noted"]), ("supplement", [], [again]))
+
+    def test_prompt_carries_the_rule(self):
+        system = self.supplement("en")[1]
+        self.assertEqual(system, RULES.format(lang="en"))
+        self.assertIn("Words listed as noted were only written down: quote them and say you noted them, "
+                      "never that they were applied.", system)
+
+    def test_reply_only_notes(self):
+        for lang, (_, _, _, note) in self.CASES.items():
+            with self.subTest(lang=lang):
+                text = self.supplement(lang)[0]
+                self.assertIn(note, text)
+                for applied in ("Applying", "반영"):
+                    self.assertNotIn(applied, text)
 
 
 class DemoCommand(MockBase):

@@ -14,24 +14,24 @@ def say(lang, **facts):
 
 class Wording(unittest.TestCase):
     def test_english_quotes_the_request(self):
-        self.assertEqual(say("en", new=[("", "keep it quiet")]), "Noted “keep it quiet”.")
-        self.assertEqual(say("en", decided=[("KTX", "Tue 08:00")], new=[("", "keep it quiet")], working_on=["hotel"]),
+        self.assertEqual(say("en", noted=["keep it quiet"]), "Noted “keep it quiet”.")
+        self.assertEqual(say("en", decided=[("KTX", "Tue 08:00")], noted=["keep it quiet"], working_on=["hotel"]),
                          "KTX is set: Tue 08:00. Noted “keep it quiet”. Still working on the hotel.")
 
     def test_korean_quotes_the_request(self):
-        ko = say("ko", new=[("", "조용한 곳으로")])
+        ko = say("ko", noted=["조용한 곳으로"])
         self.assertEqual(ko, "말씀하신 ‘조용한 곳으로’ 요청은 메모해 두었습니다.")
         self.assertNotIn("반영", ko)
-        self.assertEqual(say("ko", decided=[("KTX", "화 08:00")], new=[("", "조용한 곳으로")], working_on=["숙소"]),
+        self.assertEqual(say("ko", decided=[("KTX", "화 08:00")], noted=["조용한 곳으로"], working_on=["숙소"]),
                          "KTX는 화 08:00로 정했습니다. 말씀하신 ‘조용한 곳으로’ 요청은 메모해 두었습니다. "
                          "지금 숙소를 진행하는 중입니다.")
 
     def test_only_the_labelled_condition_is_applied(self):
-        new = [("quota", "20"), ("", "keep it quiet")]
-        self.assertEqual(say("en", new=new, redoing=["beta"]),
+        new, noted = [("quota", "20")], ["keep it quiet"]
+        self.assertEqual(say("en", new=new, noted=noted, redoing=["beta"]),
                          "Applying the quota of 20 you mentioned, I'm redoing the beta. Noted “keep it quiet”.")
-        self.assertEqual(say("en", new=new), "Noted the quota of 20. Noted “keep it quiet”.")
-        self.assertEqual(say("ko", new=[("예산", "50만원"), ("", "조용한 곳으로")], redoing=["숙소 후보"]),
+        self.assertEqual(say("en", new=new, noted=noted), "Noted the quota of 20. Noted “keep it quiet”.")
+        self.assertEqual(say("ko", new=[("예산", "50만원")], noted=["조용한 곳으로"], redoing=["숙소 후보"]),
                          "말씀하신 예산 50만원 조건을 반영해 숙소 후보를 다시 고르는 중입니다. "
                          "말씀하신 ‘조용한 곳으로’ 요청은 메모해 두었습니다.")
 
@@ -52,7 +52,7 @@ class EndToEnd(unittest.TestCase):
         agent.responder.write = lambda facts: seen.append(facts) or write(facts)
         [got] = agent.submit(yes)
         self.assertEqual((got.kind, got.relation), ("interim", "k1"))
-        self.assertEqual(seen[-1]["new"], [("", again)])      # nothing was read from the request
+        self.assertEqual((seen[-1]["new"], seen[-1]["noted"]), ([], [again]))   # nothing was read from the request
         for broken in ("  ", "the  of", "Noted the", "Applying", "반영"):
             self.assertNotIn(broken, got.text)
         return got.text
