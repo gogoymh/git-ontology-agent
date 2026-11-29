@@ -147,6 +147,15 @@ class State:
         _log.info("invalidated %s after change to %s", ids, list(changed))
         return ids
 
+    def restated(self, claim: Claim) -> bool:
+        """True when `claim` only says again what is already confirmed with the same value.
+
+        Such a claim is neither put nor an origin of invalidation: the confirmed one stays as it is.
+        An invalid or conflicting claim said again is not restated; the value the user said comes back.
+        """
+        old = self.get(claim.id)
+        return old is not None and old.status == CONFIRMED and old.value == claim.value
+
     def correct(self, claim: Claim) -> Tuple[Optional[Claim], List[str]]:
         """Retract the old value of claim.id, commit the new one, invalidate dependents."""
         olds, invalid = self.correct_all([claim])
@@ -168,7 +177,7 @@ class State:
         unchanged: List[str] = []
         for claim in claims:
             old = self.get(claim.id)
-            if old is not None and old.status == CONFIRMED and old.value == claim.value:
+            if self.restated(claim):
                 unchanged.append(claim.id)
                 olds.append(old)
                 continue

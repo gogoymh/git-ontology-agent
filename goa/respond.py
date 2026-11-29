@@ -64,14 +64,21 @@ class Responder:
         return " ".join(f"{l} is set: {v}." for l, v in d)
 
     def _supplement(self, f, ko):
-        new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in f["new"]), self.t)
+        new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in f.get("new") or []), self.t)
         redo = i18n.join(f.get("redoing") or [], self.t)
-        head = self._decided_sentence(f, ko)
-        if ko:
-            tail = f"말씀하신 {new} 조건을 반영해 {i18n.josa(redo, '을/를')} 다시 고르는 중입니다." if redo else f"말씀하신 {new} 조건을 반영했습니다."
-        else:
-            tail = f"Applying the {new} you mentioned, I'm redoing the {redo}." if redo else f"Noted the {new}."
-        return (head + " " + tail).strip()
+        work = i18n.join(f.get("working_on") or [], self.t)
+        # a condition said again with the value it already has: nothing is applied or redone for it
+        parts = [self._decided_sentence(f, ko)] + [
+            f"{i18n.josa(l, '은/는')} 이미 {v}입니다." if ko else f"The {l} is already {v}."
+            for l, v in f.get("unchanged") or []]
+        if new and ko:
+            parts.append(f"말씀하신 {new} 조건을 반영해 {i18n.josa(redo, '을/를')} 다시 고르는 중입니다." if redo
+                         else f"말씀하신 {new} 조건을 반영했습니다.")
+        elif new:
+            parts.append(f"Applying the {new} you mentioned, I'm redoing the {redo}." if redo else f"Noted the {new}.")
+        if work:
+            parts.append(f"지금 {i18n.josa(work, '을/를')} 진행하는 중입니다." if ko else f"Still working on the {work}.")
+        return " ".join(p for p in parts if p)
 
     def _correction(self, f, ko):
         ch = f["changed"]

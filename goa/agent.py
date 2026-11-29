@@ -351,15 +351,23 @@ class Agent:
             facts["redoing" if changed or invalid else "working_on"] = target.skill.pending(state)
             return [self._say("interim", facts, target, req, rel, conf)]
         # k1 (and k2 that names no claim): add the claims, redo only what depends on them
-        for c in claims:
+        # a confirmed claim said again with the same value stays as it is: same `from`, nothing redone
+        same = [state.get(c.id) for c in claims if state.restated(c)]
+        kept = {o.id for o in same}
+        added = [c for c in claims if c.id not in kept]
+        for c in added:
             state.put(c)
-        invalid = state.invalidate([c.id for c in claims]) if claims else []
-        head = claims[0] if claims else None
+        invalid = state.invalidate([c.id for c in added], keep=kept) if added else []
+        if same:
+            _log.info("supplement on %s restated with the same value, not added: %s", target.branch, sorted(kept))
+        head = added[0] if added else None
         subject = f"{head.id}: add ({_short(head.value)})" if head else f"{req}: note"
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
         facts = {"kind": "supplement", "decided": self._decided(state),
-                 "new": [(c.label or c.id, c.value) for c in claims] or [("", _short(text))],
-                 "redoing": target.skill.pending(state)}
+                 "new": [(c.label or c.id, c.value) for c in added] or ([] if same else [("", _short(text))]),
+                 "unchanged": [(o.label or o.id, o.value) for o in same]}
+        # with nothing added, the open work is simply going on, not being redone
+        facts["redoing" if added or not same else "working_on"] = target.skill.pending(state)
         return [self._say("interim", facts, target, req, rel, conf)]
 
     def _merge(self, task: Task) -> List[Answer]:
