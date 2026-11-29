@@ -21,7 +21,7 @@ from .llm import LLM, make_llm
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
-from .skills import Skill, default_skills
+from .skills import Skill, UnownedSkill, default_skills
 
 _log = log.get("agent")
 
@@ -121,7 +121,7 @@ class Agent:
             target, rel, conf, probed = self._judge(text, open_)
             if conf < self.policy["relation_confidence"]:
                 self.pending = {"text": text, "n": self.n, "target": target}
-                return [self._say("interim", {"kind": "clarify", "target": target.title}, target, req, rel, conf,
+                return [self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
                                   user_text=text)]
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
@@ -241,6 +241,8 @@ class Agent:
         self.repo.branch(task.branch, "main")
         # say "started" before any slow work (interpret, steps), so the user is never left waiting in silence
         still = [t.title for t in self.open_tasks()]
+        if isinstance(skill, UnownedSkill):
+            _log.info("req.%d: no offline skill owns it", n)
         ack = self._say("interim", {"kind": "start", "started": task.title, "still_working": still}, task,
                         task.req, "k3" if independent else "", 1.0)
         state = self.repo.read_state(task.branch)
@@ -334,7 +336,7 @@ class Agent:
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
-            return [self._say("interim", {"kind": "cancel", "stopped": target.title, "kept": _uniq(kept)},
+            return [self._say("interim", {"kind": "cancel", "stopped": self._name(target), "kept": _uniq(kept)},
                               target, req, rel, conf, source_ref=f"cancelled/{target.branch}")]
         if probed is not None:
             _log.debug("reusing %d probed claims for %s", len(probed), target.branch)
@@ -416,7 +418,7 @@ class Agent:
                    if c.from_ == task.req and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
             # an independent request gets no final answer of its own: this reply says what was only noted
             facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
-                     "still_working": [t.title for t in self.open_tasks()]}
+                     "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
             out.append(self._say("interim", facts, task, task.req, "k3", 1.0, source_ref="main"))
         if not self.open_tasks():
             roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
@@ -444,7 +446,7 @@ class Agent:
         noted = self._noted(merged, reqs)
         facts = {"kind": "final", "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
-                 "requests": [t.text for t in roots]}
+                 "requests": [t.text for t in roots], "unhandled": _unhandled(roots)}
         for t in roots:
             t.finalized = True
         return self._say("final", facts, roots[0], ", ".join(sorted(reqs)), "", 1.0, source_ref="main", sha=sha)
@@ -463,7 +465,13 @@ class Agent:
     def _status_facts(self, task: Task, state: State) -> Dict[str, Any]:
         return {"decided": self._decided(state),
                 "found": [(c.label or c.id, c.value) for c in state if c.type == FINDING and c.status == CONFIRMED],
-                "working_on": task.skill.pending(state)}
+                "working_on": task.skill.pending(state), "unhandled": _unhandled([task])}
+
+    def _name(self, task: Task) -> str:
+        """A task's title as a sentence names it; a request no skill owns is titled with its words, so quoted."""
+        if not isinstance(task.skill, UnownedSkill):
+            return task.title
+        return f"‘{task.title}’ 요청" if i18n.template_lang(self.lang) == "ko" else f"“{task.title}”"
 
     def _intent_changed(self, earlier: Claim, later: Claim) -> float:
         return noul(self.decision, {"earlier": f"{earlier.from_}: {earlier.id} = {earlier.value}",
@@ -632,6 +640,11 @@ def _policy(text: str) -> Dict[str, float]:
             except ValueError:
                 pass
     return out
+
+
+def _unhandled(tasks: List[Task]) -> List[str]:
+    """Titles of the tasks no offline skill owns: nothing was done for them."""
+    return [t.title for t in tasks if isinstance(t.skill, UnownedSkill)]
 
 
 def _short(v: Any, n: int = 48) -> str:

@@ -34,7 +34,7 @@ ANSWER_TOKENS = 1024
 
 # A name that starts with a determiner or a possessive ("tomorrow's", "users'") takes no "the" before it.
 _DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|each|every|all|both|"
-                         r"some|any|another)\s|\S*(?:['’]s|s['’])(?:\s|$))", re.IGNORECASE)
+                         r"some|any|another)\s|“|\S*(?:['’]s|s['’])(?:\s|$))", re.IGNORECASE)
 
 
 def _the(*names: str) -> str:
@@ -97,6 +97,14 @@ class Responder:
         return (f" 말씀하신 {notes} 요청은 메모만 해 두었고 반영하지 못했습니다." if ko
                 else f" I noted {notes} but could not apply {'them' if many else 'it'}.")
 
+    def _cannot(self, f, ko) -> str:
+        # offline, nothing was done for these requests: say so instead of an empty result
+        names = f.get("unhandled") or []
+        if not names:
+            return ""
+        quoted = i18n.join((f"‘{v}’" if ko else f"“{v}”" for v in names), self.t)
+        return f"{quoted} 요청은 오프라인에서는 처리할 수 없습니다." if ko else f"I can't handle {quoted} offline."
+
     def _supplement(self, f, ko):
         got = f.get("new") or []
         new = i18n.join((f"{l} {v}" for l, v in got), self.t) if ko else _the(*(f"{l} of {v}" for l, v in got))
@@ -151,7 +159,8 @@ class Responder:
 
     def _independent(self, f, ko):
         ans = " ".join(f"{i18n.josa(l, '은/는')} {v}입니다." if ko else f"{l} is {v}." for l, v in f["answer"])
-        ans = (ans + self._unapplied(f, ko)).strip()  # nothing found leaves only the note
+        # nothing found leaves only what was not done or not applied
+        ans = (" ".join(p for p in (ans, self._cannot(f, ko)) if p) + self._unapplied(f, ko)).strip()
         still = i18n.join(f.get("still_working") or [], self.t)
         if still:
             ans += f" {i18n.josa(still, '은/는')} 계속 짜고 있습니다." if ko else f" Still working on {_the(*f['still_working'])}."
@@ -187,7 +196,7 @@ class Responder:
             parts = [head] + [f"Found {l}: {v}." for l, v in found]
             if work:
                 parts.append(f"Now working on {_the(*f['working_on'])}.")
-        return " ".join(p for p in parts if p).strip()
+        return " ".join(p for p in [*parts, self._cannot(f, ko)] if p).strip()
 
     def _cancel(self, f, ko):
         kept = i18n.join(f.get("kept") or [], self.t)
@@ -202,10 +211,13 @@ class Responder:
         return f"Should I apply this to {_the(f['target'])} in progress, or handle it separately?"
 
     def _final(self, f, ko):
-        unapplied = self._unapplied(f, ko)
+        unapplied, cannot = self._unapplied(f, ko), self._cannot(f, ko)
+        if cannot and not f["plan"]:
+            return cannot + unapplied
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
-            return (f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}.") + unapplied
+            out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
+            return " ".join(p for p in (out, cannot) if p) + unapplied
         plan = " → ".join(v for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
@@ -218,7 +230,7 @@ class Responder:
             else:
                 out += " " + _cap(f"{_the(label)} was changed to {value} in your {nth} request." if how == "changed"
                                   else f"{_the(label)} ({value}) came from your {nth} request.")
-        out += unapplied
+        out += (f" {cannot}" if cannot else "") + unapplied
         for label, a, b in f.get("conflicts") or []:
             out += (f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {a}와 {b} 중 어느 쪽으로 할까요?" if ko
                     else f" Your requests disagree on {_the(label)}: {a} or {b}?")
