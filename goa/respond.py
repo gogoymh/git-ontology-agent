@@ -105,9 +105,15 @@ class Responder:
         quoted = i18n.join((f"‘{v}’" if ko else f"“{v}”" for v in names), self.t)
         return f"{quoted} 요청은 오프라인에서는 처리할 수 없습니다." if ko else f"I can't handle {quoted} offline."
 
-    def _supplement(self, f, ko):
+    def _new(self, f, ko) -> str:
         got = f.get("new") or []
-        new = i18n.join((f"{l} {v}" for l, v in got), self.t) if ko else _the(*(f"{l} of {v}" for l, v in got))
+        return i18n.join((f"{l} {v}" for l, v in got), self.t) if ko else _the(*(f"{l} of {v}" for l, v in got))
+
+    def _applied(self, new: str, ko: bool) -> str:
+        return f"말씀하신 {new} 조건을 반영했습니다." if ko else f"Noted {new}."
+
+    def _supplement(self, f, ko):
+        new = self._new(f, ko)
         notes = self._notes(f, ko)
         redo = i18n.join(f.get("redoing") or [], self.t) if ko else _the(*f.get("redoing") or [])
         work = i18n.join(f.get("working_on") or [], self.t) if ko else _the(*f.get("working_on") or [])
@@ -117,9 +123,9 @@ class Responder:
             for l, v in f.get("unchanged") or []]
         if new and ko:
             parts.append(f"말씀하신 {new} 조건을 반영해 {i18n.josa(redo, '을/를')} 다시 고르는 중입니다." if redo
-                         else f"말씀하신 {new} 조건을 반영했습니다.")
+                         else self._applied(new, ko))
         elif new:
-            parts.append(f"Applying {new} you mentioned, I'm redoing {redo}." if redo else f"Noted {new}.")
+            parts.append(f"Applying {new} you mentioned, I'm redoing {redo}." if redo else self._applied(new, ko))
         if notes:
             parts.append(f"말씀하신 {notes} 요청은 메모해 두었습니다." if ko else f"Noted {notes}.")
         if work:
@@ -136,8 +142,11 @@ class Responder:
         now = i18n.join((str(n) for _, _, n in basis), self.t)
         work = i18n.join(f.get("working_on") or [], self.t)
         same = f.get("unchanged") or []
+        # conditions the same request added beside the ones it changed
+        new = self._new(f, ko)
+        added = [self._applied(new, ko)] if new else []
         if ko:
-            s = " ".join([f"{i18n.josa(l, '을/를')} {n}로 바꿨습니다." for l, o, n in ch]
+            s = " ".join([f"{i18n.josa(l, '을/를')} {n}로 바꿨습니다." for l, o, n in ch] + added
                          + [f"{i18n.josa(l, '은/는')} 이미 {v}입니다." for l, v in same])
             if redo and basis:
                 s += f" {was} 기준으로 찾던 {i18n.josa(old or redo, '은/는')} 버리고 {now} 기준으로 다시 찾고 있습니다."
@@ -146,7 +155,7 @@ class Responder:
             if work:
                 s += f" 지금 {i18n.josa(work, '을/를')} 진행하는 중입니다."
             return s.strip()
-        s = " ".join([f"Changed {_the(l)} to {n}." for l, o, n in ch]
+        s = " ".join([f"Changed {_the(l)} to {n}." for l, o, n in ch] + added
                      + [_cap(f"{_the(l)} is already {v}.") for l, v in same])
         redo = _the(*f.get("redoing") or [])
         if redo and basis:
