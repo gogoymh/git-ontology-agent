@@ -12,7 +12,8 @@ from goa.skills import Skill
 
 class PairSkill(Skill):
     """`a` is given, work derives `b` from `a` and `c` from `b`. A follow-up names the claims in
-    `order`: `a` and `b` are corrections, `x` is a new claim, `same` says `a` again unchanged."""
+    `order`: `a` and `b` are corrections, `x` is a new claim, `same` and `same_b` say `a` and `b`
+    again unchanged."""
     name = "pair"
 
     def __init__(self, order):
@@ -31,7 +32,8 @@ class PairSkill(Skill):
         fixes = {"a": Claim("a", ASSUMPTION, "9", req, label="alpha", at=at),
                  "b": Claim("b", DECISION, "8", req, label="beta", depends_on=["a"], at=at),
                  "x": Claim("note.x", CONSTRAINT, "quiet", req, label="note", at=at),
-                 "same": Claim("a", ASSUMPTION, "1", req, label="alpha", at=at)}
+                 "same": Claim("a", ASSUMPTION, "1", req, label="alpha", at=at),
+                 "same_b": Claim("b", DECISION, "b of 1", req, label="beta", depends_on=["a"], at=at)}
         return [fixes[i] for i in self.order]
 
     def next_step(self, state, req, at):
@@ -66,8 +68,8 @@ class Flow(unittest.TestCase):
         self.assertEqual((reply.kind, reply.relation), ("interim", "k2"))
         branch = agent.repo.read_state("req/1")
         body = agent.repo.log("req/1", n=1)[0][1]
-        invalidates = next(line.split(":", 1)[1].strip() for line in body.splitlines()
-                           if line.startswith("Invalidates:"))
+        invalidates = next((line.split(":", 1)[1].strip() for line in body.splitlines()
+                            if line.startswith("Invalidates:")), "")    # an empty trailer is left out
         final = agent.run()[-1]
         return {"reply": reply.text, "subject": body.splitlines()[0], "invalidates": invalidates,
                 "final": final.text, "state": agent.repo.git("show", "req/1:state.yaml"),
@@ -139,10 +141,56 @@ class NewClaimWithCorrection(Flow):
         for key in ("reply", "invalidates", "final", "state", "branch", "main"):
             self.assertEqual(first[key], second[key], key)
 
-    def test_unchanged_value_is_not_a_correction(self):
-        got = self.flow(("same",))                     # used to fail on the first of no changed values
+
+
+class RestatedValue(Flow):
+    """A k2 request that says a claim again with the value it already has."""
+    KEPT = {"a": ("1", "confirmed", "req.1"), "b": ("b of 1", "confirmed", "req.1"),
+            "c": ("c of b of 1", "confirmed", "req.1")}
+
+    def test_dependents_stay_confirmed(self):
+        got = self.flow(("same",))
+        self.assertEqual(got["branch"]["b"], ("b of 1", "confirmed"))
+        self.assertEqual(got["branch"]["c"], ("c of b of 1", "confirmed"))
+        self.assertNotIn("a#req.1", got["branch"])
+        self.assertEqual(got["invalidates"], "")
         self.assertEqual(got["subject"], "req.2: correct")
-        self.assertEqual(got["reply"], "Redoing the beta and gamma.")
+        self.assertEqual(got["main"], self.KEPT)
+
+    def test_final_answer_names_no_change(self):
+        got = self.flow(("same",))
+        self.assertNotIn("changed", got["final"])
+        self.assertNotIn("second request", got["final"])
+        self.assertEqual(got["main"]["a"], ("1", "confirmed", "req.1"))
+
+    def test_reply_says_nothing_changed(self):
+        self.assertEqual(self.flow(("same",))["reply"], "The alpha is already 1.")
+        self.assertEqual(self.flow(("same",), "ko")["reply"], "alpha는 이미 1입니다.")
+        # work that was still open goes on; it is not said to be redone
+        facts = {"kind": "correction", "changed": [], "unchanged": [("alpha", "1")], "working_on": ["gamma"]}
+        self.assertEqual(Responder(Offline(), "en").template(facts),
+                         "The alpha is already 1. Still working on the gamma.")
+        self.assertEqual(Responder(Offline(), "ko").template(facts),
+                         "alpha는 이미 1입니다. 지금 gamma를 진행하는 중입니다.")
+
+    def test_only_the_real_correction_invalidates(self):
+        got = self.flow(("same", "b"))                 # a restated, b corrected
+        self.assertEqual(got["invalidates"], "c")
+        self.assertEqual(got["subject"], "b: correct (b of 1 → 8)")
+        self.assertEqual(got["main"], {"a": ("1", "confirmed", "req.1"), "b": ("8", "confirmed", "req.2"),
+                                       "c": ("c of 8", "confirmed", "req.1")})
+        self.assertNotIn("alpha was changed", got["final"])
+        got = self.flow(("a", "same_b"))               # a corrected, b (built on a) restated
+        self.assertEqual(got["invalidates"], "")       # nothing is reached through the restated claim
+        self.assertEqual(got["main"], {"a": ("9", "confirmed", "req.2"), "b": ("b of 1", "confirmed", "req.1"),
+                                       "c": ("c of b of 1", "confirmed", "req.1")})
+        self.assertEqual(got["reply"], "Changed the alpha to 9. The beta is already b of 1.")
+
+    def test_invalid_claim_said_again_is_restored(self):
+        s = State([Claim("a", ASSUMPTION, "1", "req.1", status=INVALID),
+                   Claim("b", DECISION, "2", "req.1", depends_on=["a"])])
+        _, invalid = s.correct_all([Claim("a", ASSUMPTION, "1", "req.2")])
+        self.assertEqual((s.get("a").status, s.get("a").from_, invalid), ("confirmed", "req.2", ["b"]))
 
 
 class CorrectionSentence(unittest.TestCase):

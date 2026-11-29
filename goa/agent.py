@@ -329,6 +329,8 @@ class Agent:
             claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
             # one walk for the whole request: a corrected claim is never invalidated by its sibling
             olds, invalid = state.correct_all(claims)
+            # a claim the state still holds as before was only said again, not corrected
+            same = [old for old in olds if old is not None and state.get(old.id) is old]
             fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and old.value != c.value]
             changed = [(c.label or c.id, old.value, c.value) for c, old in fixed]
             # the subject names every claim this commit changed, each with its own values
@@ -340,11 +342,13 @@ class Agent:
                 target.title = target.skill.title(text)
             dropped = _uniq(state.get(i).label or i for i in invalid if state.get(i).type in (FINDING, DECISION))
             # what the dropped work was found for: the corrected claims it was built on, not the first one named
-            built_on = set(state.bases(invalid, [c.id for c in claims]))
+            built_on = set(state.bases(invalid, [c.id for c in claims if c.id not in {o.id for o in same}]))
             basis = [t for (c, _), t in zip(fixed, changed) if c.id in built_on] or changed
             _log.debug("correction on %s: %s, redo built on %s", target.branch, parts, sorted(built_on))
             facts = {"kind": "correction", "changed": changed, "basis": basis, "dropped": dropped,
-                     "redoing": target.skill.pending(state)}
+                     "unchanged": [(o.label or o.id, o.value) for o in same]}
+            # with nothing changed or dropped, the open work is simply going on, not being redone
+            facts["redoing" if changed or invalid else "working_on"] = target.skill.pending(state)
             return [self._say("interim", facts, target, req, rel, conf)]
         # k1 (and k2 that names no claim): add the claims, redo only what depends on them
         for c in claims:

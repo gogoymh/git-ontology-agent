@@ -18,6 +18,7 @@ RULES = (
     "Write a short chat answer for the user in language '{lang}'. Use only the facts given. "
     "Say confirmed facts plainly. Say in-progress work as ongoing; never present it as settled. "
     "Never mention invalid claims. For changes, say what changed and which request (by ordinal) changed it. "
+    "Values listed as unchanged were already so: say that, never that they changed. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "No headings, no bullet lists, at most three sentences."
@@ -80,18 +81,25 @@ class Responder:
         old = i18n.join(f.get("dropped") or [], self.t)
         was = i18n.join((str(o) for _, o, _ in basis), self.t)
         now = i18n.join((str(n) for _, _, n in basis), self.t)
+        work = i18n.join(f.get("working_on") or [], self.t)
+        same = f.get("unchanged") or []
         if ko:
-            s = " ".join(f"{i18n.josa(l, '을/를')} {n}로 바꿨습니다." for l, o, n in ch)
+            s = " ".join([f"{i18n.josa(l, '을/를')} {n}로 바꿨습니다." for l, o, n in ch]
+                         + [f"{i18n.josa(l, '은/는')} 이미 {v}입니다." for l, v in same])
             if redo and basis:
                 s += f" {was} 기준으로 찾던 {i18n.josa(old or redo, '은/는')} 버리고 {now} 기준으로 다시 찾고 있습니다."
             elif redo:  # nothing changed value, yet work is still open
                 s += f" {i18n.josa(redo, '을/를')} 다시 찾고 있습니다."
+            if work:
+                s += f" 지금 {i18n.josa(work, '을/를')} 진행하는 중입니다."
             return s.strip()
-        s = " ".join(f"Changed the {l} to {n}." for l, o, n in ch)
+        s = " ".join([f"Changed the {l} to {n}." for l, o, n in ch] + [f"The {l} is already {v}." for l, v in same])
         if redo and basis:
             s += f" Dropping the {old or redo} found for {was} and redoing them for {now}."
         elif redo:
             s += f" Redoing the {redo}."
+        if work:
+            s += f" Still working on the {work}."
         return s.strip()
 
     def _independent(self, f, ko):
