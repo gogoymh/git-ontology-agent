@@ -86,6 +86,22 @@ _LEAD = r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\
 _MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\s*에서"
           rf"(?=.*?(?:{_MONEY})(?:\s*(?:원|이하|이내|정도|안|사이))*\s*(?:으로|로|까지))"
           rf"|\bfrom\s+{_LEAD}(?:{_MONEY})(?:\s*(?:won|krw|원))?(?=.*?\bto\s+{_LEAD}(?:{_MONEY}))")
+# A city the message moves the trip away from, with the word that says so, when another city comes after and is
+# marked as where it moves to ("부산에서 대구로", "from Busan to Daegu"). With no such city after it the first one
+# stands: "부산에서 하는 출장" is a trip in Busan.
+_OF_CITY = r"(?:\s*(?:출장지?|여행지?|일정|역))*\s*"
+_DET = r"(?:(?:a|an|the|my|our)\s+)*"
+
+
+def _left_for(key: str) -> str:
+    """A pattern for the city `key` where the message leaves it for another one."""
+    here = "|".join(CITIES[key]["names"])
+    there = "|".join(n for k, c in CITIES.items() if k != key for n in c["names"])
+    return (rf"(?:{here}){_OF_CITY}에서(?=.*?(?:{there}){_OF_CITY}(?:으로|로|까지))"
+            rf"|\bfrom\s+{_DET}(?:{here})\b(?=.*?\bto\s+{_DET}(?:{there}))")
+
+
+_LEFT = "|".join(_left_for(key) for key in CITIES)
 # A question proposes such a value when, the value aside, it is made of these words only ("how about Daegu?",
 # "can we keep it under 500,000 won?", "부산 말고 대구는 어때?", "예산은 50만원으로 할까?"). Each one is a whole
 # word: "도로" is not "도" and "로", and no bare "how" or "is" is here, so "how far is Busan?" proposes nothing.
@@ -130,8 +146,8 @@ def _asks(t: str) -> bool:
     "대구로 알려줘")."""
     if not (re.search(_QUESTION, t) or re.search(_TELL, t)) or re.search(_PLANS, t):
         return False
-    # an amount the message moves away from is no part of what it sets ("50만원에서 60만원으로 바꿔줄래?")
-    rest, named = re.subn(_VALUE, " ", re.sub(_MOVED, " ", t))
+    # a city or an amount the message moves away from is no part of what it sets ("50만원에서 60만원으로 바꿔줄래?")
+    rest, named = re.subn(_VALUE, " ", re.sub(_MOVED, " ", re.sub(_LEFT, " ", t)))
     if not named:
         return True
     if re.fullmatch(_PROPOSAL, rest):
@@ -182,6 +198,9 @@ class TripSkill(Skill):
 
     def _city(self, t: str) -> Optional[str]:
         negated = {g.lower() for m in re.finditer(_NEG, t) for g in m.groups() if g}
+        t, left = re.subn(_LEFT, " ", t)
+        if left:
+            _log.debug("trip: city moved away from, not read: %s", t)
         hits = []
         for key, c in CITIES.items():
             for n in c["names"]:
