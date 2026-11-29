@@ -20,6 +20,7 @@ RULES = (
     "Never mention invalid claims. For changes, say what changed and which request (by ordinal) changed it. "
     "Values listed as unchanged were already so: say that, never that they changed. "
     "Only work listed as redoing is done again; work listed as working_on is ongoing, never redone. "
+    "Words listed as noted were only written down: quote them and say you noted them, never that they were applied. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "No headings, no bullet lists, at most three sentences."
@@ -66,9 +67,9 @@ class Responder:
 
     def _supplement(self, f, ko):
         got = f.get("new") or []
-        new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in got if l), self.t)
-        # no label: no claim was read from the request, so its words are quoted as noted, never as applied
-        notes = i18n.join((f"‘{v}’" if ko else f"“{v}”" for l, v in got if not l), self.t)
+        new = i18n.join((f"{l} {v}" if ko else f"{l} of {v}" for l, v in got), self.t)
+        # no claim was read from the request, so its words are quoted as noted, never as applied
+        notes = i18n.join((f"‘{v}’" if ko else f"“{v}”" for v in f.get("noted") or []), self.t)
         redo = i18n.join(f.get("redoing") or [], self.t)
         work = i18n.join(f.get("working_on") or [], self.t)
         # a condition said again with the value it already has: nothing is applied or redone for it
