@@ -223,7 +223,7 @@
       "setup": [
         {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 1}
       ],
-      "followup": "내일 회의 시간 확인해줘",
+      "followup": "내일 회의 일정도 챙겨야 해",
       "expected_relation": "clarify",
       "clarify_reply": "별도로 처리해줘",
       "expected_post_clarify_relation": "k3",

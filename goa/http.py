@@ -31,7 +31,11 @@ def _urllib(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: fl
                                  headers={"Content-Type": "application/json", **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode() or "{}")
+            raw = resp.read().decode(errors="replace")
+            try:
+                return json.loads(raw or "{}")
+            except ValueError as e:
+                raise RuntimeError(f"non-JSON response from {url.split('?')[0]}: {raw[:200]!r}") from e
     except urllib.error.HTTPError as e:
         raise HTTPError(e.code, e.read().decode(errors="replace"), dict(e.headers.items())) from None
 

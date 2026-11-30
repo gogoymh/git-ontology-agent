@@ -1,5 +1,5 @@
 """Command line: `goa` (the React terminal UI), `goa ask`, `goa chat`, `goa serve`, `goa mcp`, `goa auth`, `goa login`,
-`goa demo`, `goa log`."""
+`goa demo`, `goa log`, `goa state`."""
 from __future__ import annotations
 
 import argparse
@@ -44,11 +44,17 @@ SCENARIOS = {
     },
 }
 
-_TTY = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+_TTY: Optional[bool] = None
+
+
+def _tty() -> bool:
+    if _TTY is not None:
+        return _TTY
+    return bool(getattr(sys.stdout, "isatty", lambda: False)()) and not os.environ.get("NO_COLOR")
 
 
 def _c(code: str, s: str) -> str:
-    return f"\033[{code}m{s}\033[0m" if _TTY else s
+    return f"\033[{code}m{s}\033[0m" if _tty() else s
 
 
 class Live:
@@ -58,7 +64,7 @@ class Live:
         self.on = False
 
     def show(self, text: str) -> None:
-        if _TTY:
+        if _tty():
             sys.stdout.write("\r\033[K" + _c("2", f"  ⋯ {text[:100]}"))
             sys.stdout.flush()
             self.on = True
@@ -184,6 +190,8 @@ def _chat(args) -> int:
                     _log.error("tick failed: %s", e)
                     print(_c("31", f"  error: {e}"))
                     time.sleep(2)
+                if not getattr(agent, "_progressed", True):
+                    time.sleep(0.05)
             else:
                 time.sleep(0.1)
 
@@ -357,9 +365,75 @@ def cmd_ui(args, bare: bool = False) -> int:
             continue
 
 
-def cmd_log(args) -> int:
+def _existing_repo(path: str):
+    """Open an existing conversation repo without creating an empty git directory on disk."""
     from .gitstore import Repo
-    print(Repo(args.repo).git("log", "--graph", "--all", "--format=%h %d %s%n%b", "-n", str(args.n)))
+    abspath = os.path.abspath(path)
+    if not (os.path.isdir(os.path.join(abspath, ".git")) or os.path.isfile(os.path.join(abspath, "HEAD"))):
+        return None
+    return Repo(abspath)
+
+
+def cmd_log(args) -> int:
+    repo = _existing_repo(args.repo)
+    if repo is None or not repo.rev("main"):
+        print(f"goa log: no conversation repository at {args.repo}", file=sys.stderr)
+        return 1
+    print(repo.git("log", "--graph", "--all", "--format=%h %d %s%n%b", "-n", str(args.n)))
+    return 0
+
+
+def cmd_state(args) -> int:
+    from .agent import DEFAULT_POLICY, _policy
+    repo = _existing_repo(args.repo)
+    if repo is None or not repo.rev("main"):
+        print(f"goa state: no conversation repository at {args.repo}", file=sys.stderr)
+        return 1
+    ref = args.ref or "main"
+    if ref.startswith("-"):
+        print(f"goa state: invalid ref {ref!r}", file=sys.stderr)
+        return 1
+    try:
+        sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
+    except RuntimeError:
+        print(f"goa state: unknown ref {ref!r} in {args.repo}", file=sys.stderr)
+        return 1
+    state = repo.read_state(sha)
+    try:
+        pol_text = repo.git("show", f"{sha}:policy.yaml")
+    except RuntimeError:
+        pol_text = DEFAULT_POLICY
+    policy = _policy(pol_text)
+    req_branches = sorted(repo.branches("req/"))
+    open_b = [b for b in req_branches if not repo.is_ancestor(b, "main")]
+    merged_b = [b for b in req_branches if repo.is_ancestor(b, "main")]
+    cancelled_b = sorted(repo.branches("cancelled/"))
+    if args.json:
+        print(json.dumps({
+            "ref": ref,
+            "sha": sha,
+            "short": repo.short(sha),
+            "policy": policy,
+            "branches": {"open": open_b, "merged": merged_b, "cancelled": cancelled_b},
+            "claims": [c.to_dict() for c in state],
+        }, ensure_ascii=False))
+        return 0
+    print(_c("1", f"State {ref}@{repo.short(sha)}") + _c("2", f"  policy: relation_confidence={policy['relation_confidence']}, intent_change={policy['intent_change']}"))
+    print(_c("2", f"Branches  open: {', '.join(open_b) or 'none'} · cancelled: {', '.join(cancelled_b) or 'none'}"))
+    claims = list(state)
+    print(_c("1", f"Claims ({len(claims)})"))
+    colors = {"confirmed": "32", "in_progress": "33", "invalid": "31", "superseded": "2", "conflict": "1;31"}
+    for c in claims:
+        st = _c(colors.get(c.status, "0"), f"[{c.status}]".ljust(13))
+        meta = [f"from {c.from_}"] if c.from_ else []
+        if c.depends_on:
+            meta.append(f"depends_on: {', '.join(c.depends_on)}")
+        if c.corrects:
+            meta.append(f"corrects {c.corrects} (was {c.prev!r})")
+        if c.alternatives:
+            meta.append(f"alternatives: {c.alternatives!r}")
+        tail = _c("2", f"  ({'; '.join(meta)})") if meta else ""
+        print(f"  {st} {c.type:<11} {c.id} = {c.value!r}{tail}")
     return 0
 
 
@@ -418,6 +492,11 @@ def main(argv=None) -> int:
     lg.add_argument("--repo", default=".goa")
     lg.add_argument("-n", type=int, default=60)
     lg.set_defaults(fn=cmd_log)
+    st = sub.add_parser("state", help="inspect ontology claims, branches, and policy at a ref or commit")
+    st.add_argument("--repo", default=".goa")
+    st.add_argument("--ref", default="main", help="branch or commit sha to inspect (default: main)")
+    st.add_argument("--json", action="store_true", help="machine-readable JSON")
+    st.set_defaults(fn=cmd_state)
     args = p.parse_args(argv)
     if args.cmd is None:   # bare `goa`: the terminal UI on a terminal, help otherwise
         if not (sys.stdin.isatty() and sys.stdout.isatty()):

@@ -303,6 +303,7 @@ goa login claude                              # sign in with your Claude plan (o
 goa                                           # the terminal UI: talk to it while it works
 goa ask "Plan my Busan business trip next week"   # one shot for scripts; --json for JSON lines
 goa log                                       # the conversation as a git graph
+goa state                                     # inspect ontology claims, branches, and policy
 ```
 
 The engine is Python 3.9+ with zero dependencies, standard library only. Answers follow your system language (`--lang ko`, `--lang en`, ...). As a library: `Agent(".goa", llm=..., decision=...)` with `submit()`, `tick()` and `run()`; add skills by subclassing `goa.skills.Skill`.
@@ -340,7 +341,7 @@ R2 › Oh, keep the budget under 500,000 won
 - **Picks up where you left off.** A restart replays the last 50 turns from git and fills ↑↓ with your past messages; `/history [N]` loads older ones.
 - **No surprises.** Without Node.js 22+ or a built UI, `goa` falls back to the plain-text `goa chat`. From a clone, `goa ui` builds it once (`npm --prefix ui install`). The UI logs to `GOA_UI_LOG` (default `<tmp>/goa-ui.log`).
 
-Other front ends can drive the same engine: `goa serve` reads `{"type": "submit", "text": "..."}` lines on stdin and writes `ready`, `history`, `user`, `answer`, `step`, `tasks` and `error` events (`{"type": "history", "limit": N}` pages back) as JSON lines, with logs on stderr.
+Other front ends can drive the same engine: `goa serve` reads `{"type": "submit", "text": "..."}` lines on stdin and writes `ready`, `history`, `user`, `answer`, `step`, `tasks`, `state` and `error` events (`{"type": "history", "limit": N}` pages back; `{"type": "state", "ref": "main"}` inspects claims) as JSON lines, with logs on stderr.
 
 ## MCP
 

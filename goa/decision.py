@@ -15,6 +15,7 @@ any LLM from goa.llm, and an offline heuristic.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from typing import Any, Dict, Iterable, Optional, Set
@@ -44,19 +45,31 @@ class DecisionModel:
         raise NotImplementedError
 
 
-def _normalize(spec: Dict[str, Any], ans: Dict[str, Any]) -> Dict[str, Any]:
+def _prob(v: Any) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(f):
+        return 0.0
+    return max(0.0, min(1.0, f))
+
+
+def _normalize(spec: Dict[str, Any], ans: Any) -> Dict[str, Any]:
+    ans = ans if isinstance(ans, dict) else {}
     if spec["type"] == "choice":
         keys = list(spec["criteria"])
-        probs = {k: float(v) for k, v in (ans.get("probabilities") or {}).items() if k in keys}
+        raw_probs = ans.get("probabilities")
+        probs = {k: _prob(v) for k, v in (raw_probs.items() if isinstance(raw_probs, dict) else ()) if k in keys}
         choice = ans.get("choice")
         if choice not in keys:
             choice = max(probs, key=probs.get) if probs else keys[0]
         conf = ans.get("confidence")
-        conf = float(conf) if conf is not None else probs.get(choice, 0.0)
-        return {"type": "choice", "choice": choice, "confidence": max(0.0, min(1.0, conf)),
+        conf = _prob(conf) if conf is not None else probs.get(choice, 0.0)
+        return {"type": "choice", "choice": choice, "confidence": conf,
                 "probabilities": probs or {choice: conf}}
     p = ans.get("noul", ans.get("probability", 0.0))
-    return {"type": "noul", "noul": max(0.0, min(1.0, float(p or 0.0)))}
+    return {"type": "noul", "noul": _prob(p)}
 
 
 # --- Jev shape over HTTP ---------------------------------------------------------
@@ -166,8 +179,10 @@ class GeminiDecision(DecisionModel):
     def _decide(self, state, questions):
         url, headers, body = self.request(state, questions)
         out = http.post_json(url, headers, body)
-        text = "".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"])
-        return parse_json(text)
+        cands = out.get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        return parse_json(text) if text.strip() else {}
 
 
 class CloudflareDecision(DecisionModel):
@@ -221,7 +236,12 @@ class OpenRouterDecision(DecisionModel):
     def _decide(self, state, questions):
         url, headers, body = self.request(state, questions)
         out = http.post_json(url, headers, body)
-        return parse_json(out["choices"][0]["message"].get("content") or "{}")
+        if "error" in out and not out.get("choices"):
+            err = out["error"]
+            raise RuntimeError(f"{self.name}: {err.get('message', err) if isinstance(err, dict) else err}")
+        choices = out.get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") if choices else ""
+        return parse_json(content or "{}")
 
 
 def _strict(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -347,7 +367,10 @@ _IDLE_PROGRESS = _ASKS + (
     r"|(?:^|\b(?:the|your|any|what['’]?s) )(?:progress|status)(?: (?:update|so far|now))?[?.! ]*$"
     r"|\bhow far along\b|^(?:how far (?:are you|have you got)|where are you(?: (?:at|now))?|how much longer)[?.! ]*$")
 _CORRECT = r"말고|아니라|아니고|바꿔|정정|\binstead\b|\bnot\b.*\bbut\b|\bactually\b|change .* to"
-_YES = r"반영|응|네|예|맞아|그래|yes|apply|same|this one|current|진행 중"
+_SEPARATE = (r"별도|따로|새로|다른|아니|말고|안 ?해|하지 ?마|\bseparate(?:ly)?\b|\bnew (?:task|request)\b|\bdifferent\b"
+             r"|\b(?:no|nope|nah|don['’]?t|do not|not)\b")
+_YES = (r"반영|응|네|예|맞아|그래|여기|같이|합쳐|포함|진행 중"
+        r"|\b(?:yes|yeah|yep|sure|ok|okay|apply|same|this one|current|merge|include|add it)\b")
 
 
 class LocalDecision(DecisionModel):
@@ -385,7 +408,8 @@ class LocalDecision(DecisionModel):
                 _log.debug("local relation %s: stop=%s asks=%s touches=%s", k, stopped, asks, touches)
                 out[name] = {"choice": k, "confidence": c}
             elif name == "clarify":
-                out[name] = {"choice": keys[0] if re.search(_YES, text) else keys[-1], "confidence": 0.9}
+                pick = keys[-1] if re.search(_SEPARATE, text) else (keys[0] if re.search(_YES, text) else keys[-1])
+                out[name] = {"choice": pick, "confidence": 0.9}
             elif q["type"] == "choice":
                 # a stop that names one of the open requests is about that one
                 named = keys[stopped] if stopped is not None and 0 <= stopped < len(keys) else ""

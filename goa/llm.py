@@ -46,10 +46,21 @@ def parse_json(text: str) -> Any:
     try:
         return json.loads(text)
     except ValueError:
-        m = re.search(r"\{.*\}|\[.*\]", text, re.S)
-        if not m:
-            raise ValueError(f"no JSON in model output: {text[:200]!r}")
-        return json.loads(m.group(0))
+        pass
+    for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE):
+        try:
+            return json.loads(m.group(1).strip())
+        except ValueError:
+            pass
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in "{[":
+            try:
+                obj, _ = dec.raw_decode(text, i)
+                return obj
+            except ValueError:
+                continue
+    raise ValueError(f"no JSON in model output: {text[:200]!r}")
 
 
 def _key(env: str) -> str:
@@ -96,7 +107,13 @@ class OpenAICompatible(LLM):
         for attempt in range(TRUNCATION_RETRIES + 1):
             url, headers, body = self.request(system, prompt, schema, max_tokens)
             out = http.post_json(url, headers, body)
-            choice = out["choices"][0]
+            if "error" in out and not out.get("choices"):
+                err = out["error"]
+                raise RuntimeError(f"{self.name}/{self.model}: {err.get('message', err) if isinstance(err, dict) else err}")
+            choices = out.get("choices") or []
+            if not choices:
+                raise RuntimeError(f"{self.name}/{self.model} returned no choices")
+            choice = choices[0]
             msg = choice.get("message") or {}
             content = msg.get("content")
             if isinstance(content, list):  # Meta and some OpenRouter providers return typed parts
@@ -120,12 +137,35 @@ class MetaLlama(OpenAICompatible):
     """Meta Llama API (api.llama.com). Native responses carry `completion_message`."""
 
     def complete(self, system, prompt, schema=None, max_tokens=1024):
-        url, headers, body = self.request(system, prompt, schema, max_tokens)
-        out = http.post_json(url, headers, body)
-        if "completion_message" in out:
-            c = out["completion_message"].get("content", {})
-            return c.get("text", "") if isinstance(c, dict) else str(c)
-        return out["choices"][0]["message"]["content"] or ""
+        for attempt in range(TRUNCATION_RETRIES + 1):
+            url, headers, body = self.request(system, prompt, schema, max_tokens)
+            out = http.post_json(url, headers, body)
+            if "completion_message" in out:
+                cm = out["completion_message"]
+                c = cm.get("content", {})
+                text = c.get("text", "") if isinstance(c, dict) else str(c)
+                if cm.get("stop_reason") != "length":
+                    return text
+            else:
+                if "error" in out and not out.get("choices"):
+                    err = out["error"]
+                    raise RuntimeError(f"{self.name}/{self.model}: {err.get('message', err) if isinstance(err, dict) else err}")
+                choices = out.get("choices") or []
+                if not choices:
+                    raise RuntimeError(f"{self.name}/{self.model} returned no choices")
+                choice = choices[0]
+                msg = choice.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+                if isinstance(content, dict):
+                    content = content.get("text", "")
+                if choice.get("finish_reason") != "length":
+                    return content or ""
+            _log.warning("%s/%s answer cut at max_tokens=%d, attempt %d", self.name, self.model,
+                         max_tokens, attempt + 1)
+            max_tokens *= 2
+        raise RuntimeError(f"{self.name}/{self.model} answer still truncated at max_tokens={max_tokens // 2}")
 
 
 class Anthropic(LLM):
@@ -137,11 +177,18 @@ class Anthropic(LLM):
     def complete(self, system, prompt, schema=None, max_tokens=1024):
         if schema:
             system += "\n\nReply with one JSON object only, matching this JSON Schema:\n" + json.dumps(schema)
-        body = {"model": self.model, "max_tokens": max_tokens, "system": system,
-                "messages": [{"role": "user", "content": prompt}]}
         headers = {"x-api-key": _key("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01"}
-        out = http.post_json("https://api.anthropic.com/v1/messages", headers, body)
-        return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+        for attempt in range(TRUNCATION_RETRIES + 1):
+            body = {"model": self.model, "max_tokens": max_tokens, "system": system,
+                    "messages": [{"role": "user", "content": prompt}]}
+            out = http.post_json("https://api.anthropic.com/v1/messages", headers, body)
+            text = "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+            if out.get("stop_reason") != "max_tokens":
+                return text
+            _log.warning("%s/%s answer cut at max_tokens=%d, attempt %d", self.name, self.model,
+                         max_tokens, attempt + 1)
+            max_tokens *= 2
+        raise RuntimeError(f"{self.name}/{self.model} answer still truncated at max_tokens={max_tokens // 2}")
 
 
 def gemini_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -177,10 +224,23 @@ class Gemini(LLM):
         return url, {"x-goog-api-key": _key("GEMINI_API_KEY")}, body
 
     def complete(self, system, prompt, schema=None, max_tokens=1024):
-        url, headers, body = self.request(system, prompt, schema, max_tokens)
-        out = http.post_json(url, headers, body)
-        parts = out["candidates"][0]["content"].get("parts", [])
-        return "".join(p.get("text", "") for p in parts)
+        for attempt in range(TRUNCATION_RETRIES + 1):
+            url, headers, body = self.request(system, prompt, schema, max_tokens)
+            out = http.post_json(url, headers, body)
+            cands = out.get("candidates") or []
+            if not cands:
+                fb = out.get("promptFeedback") or {}
+                reason = fb.get("blockReason") or "no candidates"
+                raise RuntimeError(f"{self.name}/{self.model} returned empty response ({reason})")
+            cand = cands[0]
+            parts = (cand.get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+            if cand.get("finishReason") != "MAX_TOKENS":
+                return text
+            _log.warning("%s/%s answer cut at max_tokens=%d, attempt %d", self.name, self.model,
+                         max_tokens, attempt + 1)
+            max_tokens *= 2
+        raise RuntimeError(f"{self.name}/{self.model} answer still truncated at max_tokens={max_tokens // 2}")
 
 
 DEFAULT_MODELS = {

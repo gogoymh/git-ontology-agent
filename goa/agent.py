@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, log
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
-from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, INVALID, PROGRESS,
+from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
 from .skills import Skill, UnownedSkill, default_skills
@@ -94,6 +94,7 @@ class Agent:
         self.clock = max((st.clock() for st in states), default=0)
         self.pending: Optional[Dict[str, Any]] = None
         self._incoming: Optional[Tuple[str, str]] = None
+        self._progressed = False
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
         _log.info("agent ready repo=%s llm=%s decision=%s lang=%s open=%d", self.repo.path, self.llm.name,
@@ -129,6 +130,7 @@ class Agent:
     def tick(self) -> List[Answer]:
         """Run one unit of work on every open request; merge the ones that are done."""
         with self.lock:
+            self._progressed = False
             out: List[Answer] = []
             for task in self.open_tasks():
                 state = self.repo.read_state(task.branch)
@@ -144,8 +146,13 @@ class Agent:
                     self.repo.commit_state(task.branch, state, subject, {
                         "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base)})
                     self._step(task.branch, subject)
+                    self._progressed = True
+                elif self.pending and self.pending["target"] is task:
+                    self.clock -= 1
+                    _log.debug("holding merge of %s while clarification is pending", task.branch)
                 else:
                     out += self._merge(task)
+                    self._progressed = True
             return out
 
     def run(self, max_ticks: int = 200) -> List[Answer]:
@@ -154,6 +161,8 @@ class Agent:
             if not self.open_tasks():
                 break
             out += self.tick()
+            if not self._progressed:
+                break
         return out
 
     def open_tasks(self) -> List[Task]:
@@ -319,7 +328,7 @@ class Agent:
                                     "criteria": {"k1": "Apply it to the request in progress",
                                                  "k2": "Handle it as a separate request"}}})
         probed: Optional[List[Claim]] = None
-        if ans["clarify"]["choice"] == "k1":
+        if ans["clarify"]["choice"] == "k1" and target.status == "open":
             probed = target.skill.interpret(p["text"], "probe", self.repo.read_state(target.branch), 0)
             touches = [c.type for c in probed]
             rel = "k2" if ASSUMPTION in touches else "k1"
@@ -398,8 +407,7 @@ class Agent:
         invalid = state.invalidate([c.id for c in added], keep=kept) if added else []
         if same:
             _log.info("supplement on %s restated with the same value, not added: %s", target.branch, sorted(kept))
-        head = added[0] if added else None
-        subject = f"{head.id}: add ({_short(head.value)})" if head else f"{req}: note"
+        subject = "; ".join(f"{c.id}: add ({_short(c.value)})" for c in added) if added else f"{req}: note"
         # no claim read from the request: the state keeps it as noted, so the final answer can still say so
         unread = not added and not same
         if unread:
@@ -466,7 +474,9 @@ class Agent:
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
                 prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
-        conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1]) for c in merged if c.status == CONFLICT]
+        involved = own | {c.id for t in roots for c in self.repo.read_state(t.branch) if c.from_ in t.requests}
+        conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
+                     for c in merged if c.id in involved and c.status == CONFLICT and len(c.alternatives) >= 2]
         noted = self._noted(merged, reqs)
         facts = {"kind": "final", "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
@@ -503,9 +513,10 @@ class Agent:
         return [(c.label or c.id, c.value) for c in state if c.type == DECISION and c.status == CONFIRMED]
 
     def _status_facts(self, task: Task, state: State) -> Dict[str, Any]:
+        in_prog = [c.label or c.id for c in state if c.status == IN_PROGRESS and c.type not in (REQUEST, PROGRESS)]
         return {"decided": self._decided(state),
                 "found": [(c.label or c.id, c.value) for c in state if c.type == FINDING and c.status == CONFIRMED],
-                "working_on": task.skill.pending(state), "unhandled": _unhandled([task])}
+                "working_on": _uniq([*in_prog, *task.skill.pending(state)]), "unhandled": _unhandled([task])}
 
     def _name(self, task: Task) -> str:
         """A task's title as a sentence names it; a request no skill owns is titled with its words, so quoted."""
@@ -544,6 +555,8 @@ class Agent:
             self.on_step(branch, subject)
 
     def _read_policy(self) -> str:
+        if self.repo.policy:
+            return self.repo.policy
         try:
             return self.repo.git("show", "main:policy.yaml")
         except RuntimeError:

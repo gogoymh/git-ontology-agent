@@ -13,7 +13,7 @@ from typing import List, Optional, Tuple
 
 from . import i18n, log
 from .llm import LLM
-from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, PROGRESS,
+from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State)
 
 _log = log.get("skills")
@@ -459,10 +459,11 @@ class LLMSkill(Skill):
         if n >= MAX_STEPS:
             _log.warning("%s: stopping after %d steps since request at %d", req, n, latest)
             return None
+        inv_note = (f" Invalid claims to recompute first: {', '.join(c.id for c in invalid)}." if invalid else "")
         prompt = ("Requests:\n" + "\n".join(f"- {c.id}: {c.value}" for c in reqs) +
                   f"\nCurrent claims:\n{state.to_yaml()}\n"
-                  "Do the next single unit of work. Recompute claims whose status is invalid first. "
-                  "Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
+                  "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note +
+                  " Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
                   "when nothing is missing or invalid. Do not add claims that only check or restate others.")
         data = self.llm.json(_SYS.format(lang=self.full_lang), prompt, _STEP_SCHEMA, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]
@@ -484,8 +485,9 @@ class LLMSkill(Skill):
             left = json.loads(p.value) if p else []
         except ValueError:
             left = []
-        # claims invalidated since the last step must be redone too, whatever the model said was left
-        redo = [c.label or c.id for c in state if c.status == INVALID and c.type in (FINDING, DECISION)]
+        # claims invalidated or still in_progress must be finished too, whatever the model said was left
+        redo = [c.label or c.id for c in state
+                if c.status in (INVALID, IN_PROGRESS) and c.type in (FINDING, DECISION)]
         return redo + [x for x in left if x not in redo]
 
 

@@ -233,7 +233,11 @@ class Responder:
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
-            return " ".join(p for p in (out, cannot) if p) + unapplied
+            out = " ".join(p for p in (out, cannot) if p) + unapplied
+            for label, a, b in f.get("conflicts") or []:
+                out += (f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {a}와 {b} 중 어느 쪽으로 할까요?" if ko
+                        else f" Your requests disagree on {_the(label)}: {a} or {b}?")
+            return out
         plan = " → ".join(v for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")

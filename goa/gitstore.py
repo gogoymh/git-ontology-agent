@@ -86,10 +86,15 @@ class Repo:
         return sha
 
     def ensure_main(self, policy: str = "") -> str:
-        self.policy = policy
         head = self.rev("main")
         if head:
+            try:
+                existing = self.git("show", "main:policy.yaml")
+                self.policy = existing + ("\n" if existing and not existing.endswith("\n") else "")
+            except RuntimeError:
+                self.policy = policy
             return head
+        self.policy = policy
         sha = self.commit_state("main", State(), "C0: empty conversation state", {"Answer": "none"})
         self.git("symbolic-ref", "HEAD", "refs/heads/main")
         return sha

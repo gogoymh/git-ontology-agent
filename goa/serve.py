@@ -3,6 +3,7 @@
 In (one object per line; a line that is not JSON is taken as a message):
     {"type": "submit", "text": "..."}     a user message, any time, even while it works
     {"type": "log"}                        the conversation as a git graph
+    {"type": "state", "ref": "main"}       ontology claims, branches, and policy at a ref or commit
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "quit"}                       stop now (end of input instead waits until the work is done)
 Out:
@@ -15,6 +16,7 @@ Out:
     tasks     {open: [{n, title, branch}]} whenever the open requests change; [] means idle
     submitted {}                           the message is judged and applied
     log       {text}
+    state     {ref, sha, claims, open, cancelled, policy}
     error     {message}
 Logs go to stderr, so stdout stays pure JSON.
 """
@@ -142,6 +144,8 @@ class Server:
                     self.ev.emit("error", message=str(e))
                     time.sleep(2)
                 self.tasks()
+                if not getattr(self.agent, "_progressed", True):
+                    time.sleep(0.05)
             else:
                 time.sleep(0.05)
 
@@ -161,6 +165,21 @@ class Server:
             return False
         if kind == "log":
             self.ev.emit("log", text=self.agent.repo.git("log", "--graph", "--all", "--format=%h %d %s", "-n", "40"))
+        elif kind == "state":
+            ref = str(cmd.get("ref") or "main")
+            if ref.startswith("-"):
+                self.ev.emit("error", message=f"invalid ref {ref!r}")
+                return True
+            try:
+                sha = self.agent.repo.git("rev-parse", "-q", "--verify", f"{self.agent.repo._ref(ref)}^{{commit}}")
+            except RuntimeError:
+                self.ev.emit("error", message=f"unknown ref {ref!r}")
+                return True
+            state = self.agent.repo.read_state(sha)
+            self.ev.emit("state", ref=ref, sha=sha, claims=[c.to_dict() for c in state],
+                         open=[t.branch for t in self.agent.open_tasks()],
+                         cancelled=sorted(self.agent.repo.branches("cancelled/")),
+                         policy=dict(self.agent.policy))
         elif kind == "history":
             try:
                 limit = int(cmd.get("limit") or self.history_limit or HISTORY_LIMIT)
@@ -201,7 +220,7 @@ class Server:
         except KeyboardInterrupt:
             quit_now = True
         if not quit_now:  # end of input: finish the work in progress, like a pipe expects
-            while self.agent.busy() and worker.is_alive() and self.errors < GIVE_UP:
+            while self.agent.busy() and not self.agent.pending and worker.is_alive() and self.errors < GIVE_UP:
                 time.sleep(0.05)
         self.stop.set()
         worker.join(timeout=5)

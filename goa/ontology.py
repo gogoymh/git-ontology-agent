@@ -247,7 +247,7 @@ def merge3(base: State, ours: State, theirs: State, judge: Optional[Judge] = Non
     order = list(ours.claims) + [i for i in theirs.claims if i not in ours.claims]
     for cid in order:
         b, o, t = base.get(cid), ours.get(cid), theirs.get(cid)
-        if t is not None and t.type == PROGRESS:
+        if (t is not None and t.type == PROGRESS) or (o is not None and o.type == PROGRESS):
             continue                                   # Progress never leaves its branch
         if o is not None and (t is None and b is None or o.same(t)):
             out.put(o); continue
@@ -270,29 +270,33 @@ def merge3(base: State, ours: State, theirs: State, judge: Optional[Judge] = Non
 
 
 def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge], threshold: float) -> Claim:
-    kind = t.type
-    if kind == REQUEST:
-        return t
-    if kind == CONSTRAINT:                             # constraints stack: keep all of them
-        vals = []
-        for v in (o.value, t.value):
-            for x in (v if isinstance(v, list) else [v]):
-                if x not in vals:
-                    vals.append(x)
-        merged = Claim.from_dict(t.to_dict())
-        merged.value = vals if len(vals) > 1 else vals[0]
-        return merged
-    if kind == FINDING:                                # the later finding wins
-        return t if t.at >= o.at else o
-    if kind == ASSUMPTION and (o.corrects or t.corrects) and not (o.corrects and t.corrects):
-        return t if t.corrects else o                  # the correcting side wins
-    if kind == DECISION and (o.status == INVALID or t.status == INVALID):
-        return t if o.status == INVALID else o         # recomputed side wins
-    if o.value == t.value and o.status == t.status == CONFIRMED:
-        # two requests reached the same value: nothing competes, so nobody is asked and main's claim stays
-        _log.debug("%s: %s and %s agree on %r, kept as it is", t.id, o.from_, t.from_, t.value)
-        return o
-    # Independent requests changed the same Assumption/Decision differently.
+    if o.type == t.type:
+        kind = t.type
+        if kind == REQUEST:
+            return t
+        if kind == CONSTRAINT:                             # constraints stack: keep all of them
+            vals = []
+            for v in (o.value, t.value):
+                for x in (v if isinstance(v, list) else [v]):
+                    if x not in vals:
+                        vals.append(x)
+            merged = Claim.from_dict(t.to_dict())
+            merged.value = vals[0] if len(vals) == 1 else vals
+            merged.at = max(o.at, t.at)
+            return merged
+        if kind == FINDING:                                # the later finding wins
+            return t if t.at >= o.at else o
+        if kind == ASSUMPTION and (o.corrects or t.corrects) and not (o.corrects and t.corrects):
+            return t if t.corrects else o                  # the correcting side wins
+        if kind == DECISION and (o.status == INVALID or t.status == INVALID):
+            if o.status == INVALID and t.status == INVALID:
+                return t if t.at >= o.at else o
+            return t if o.status == INVALID else o         # recomputed side wins
+        if o.value == t.value and o.status == t.status == CONFIRMED:
+            # two requests reached the same value: nothing competes, so nobody is asked and main's claim stays
+            _log.debug("%s: %s and %s agree on %r, kept as it is", t.id, o.from_, t.from_, t.value)
+            return o
+    # Independent requests changed the same Assumption/Decision (or type) differently.
     later, earlier = (t, o) if t.at >= o.at else (o, t)
     c = Conflict(t.id, o, t)
     c.score = judge(earlier, later) if judge else 0.0
