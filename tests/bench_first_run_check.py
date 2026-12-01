@@ -37,6 +37,20 @@ assert isinstance(rec["passed"], bool) and rec["passed"] == (not rec["regression
 assert rec["comparison"]["passed"] == rec["passed"], "comparison.passed disagrees with passed"
 if rec["passed"]:
     assert not rec["comparison"]["regressions"], "dismissed flags stayed in comparison.regressions"
+    stale = [m for m, d in deltas.items() if d.get("status") == "regression"]
+    assert not stale, "passed record still marks %s as regression in comparison.deltas" % stale
+paired = rec.get("paired_latency") or {}
+for metric in paired.get("flagged", []):
+    if metric in paired.get("confirmed", []):
+        continue
+    delta = deltas[metric]
+    assert delta["status"] == "dismissed", "%s was dismissed side by side but its status is %s" % (metric, delta["status"])
+    judged = delta.get("judged_on") or {}
+    for side in ("previous", "current"):
+        assert judged.get(side + "_ms") == paired["best_p50_ms"][side][metric], (
+            "%s judged_on.%s_ms %s != side-by-side %s" % (metric, side, judged.get(side + "_ms"),
+                                                         paired["best_p50_ms"][side][metric]))
+    assert judged["current_ms"] == rec["kept_latency"][metric], "%s judged value differs from kept_latency" % metric
 print("ok first run a0d96a3: %s, accuracy %.4f, %d metrics compared" % (
     "no regression" if rec["passed"] else "regression in " + ", ".join(r["metric"] for r in rec["regressions"]),
     rec["summary"]["overall_accuracy"], len(deltas)))

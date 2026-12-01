@@ -218,6 +218,14 @@ class LatencyPairedTest(unittest.TestCase):
         self.assertEqual(rec["comparison"]["regressions"], [])
         self.assertTrue(rec["comparison"]["passed"])
         self.assertTrue(rec["passed"])
+        # The dismissed sample must not read as a regression in the stored deltas.
+        delta = rec["comparison"]["deltas"]["submit_ack_p50_ms"]
+        self.assertEqual(delta["status"], "dismissed")
+        best = rec["paired_latency"]["best_p50_ms"]
+        self.assertEqual(delta["judged_on"]["previous_ms"], best["previous"]["submit_ack_p50_ms"])
+        self.assertEqual(delta["judged_on"]["current_ms"], best["current"]["submit_ack_p50_ms"])
+        self.assertEqual(delta["judged_on"]["current_ms"], rec["kept_latency"]["submit_ack_p50_ms"])
+        self.assertNotIn("regression", [d.get("status") for d in rec["comparison"]["deltas"].values()])
 
     def test_confirmed_and_dismissed_latencies_sync_comparison(self):
         # Flag two latencies against last.json, confirm only submit_ack_p50_ms side by side.
@@ -231,6 +239,11 @@ class LatencyPairedTest(unittest.TestCase):
         self.assertEqual(rec["paired_latency"]["flagged"], ["submit_ack_p50_ms", "scenario_total_p50_ms"])
         self.assertEqual(rec["paired_latency"]["confirmed"], ["submit_ack_p50_ms"])
         self.assertEqual([r["metric"] for r in rec["comparison"]["regressions"]], ["submit_ack_p50_ms"])
+        deltas = rec["comparison"]["deltas"]
+        self.assertEqual(deltas["submit_ack_p50_ms"]["status"], "regression")
+        self.assertNotIn("judged_on", deltas["submit_ack_p50_ms"])
+        self.assertEqual(deltas["scenario_total_p50_ms"]["status"], "dismissed")
+        self.assertIn("judged_on", deltas["scenario_total_p50_ms"])
         self.assertFalse(rec["comparison"]["passed"])
         self.assertFalse(rec["passed"])
 
