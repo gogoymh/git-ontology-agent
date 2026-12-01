@@ -423,6 +423,7 @@ Every backend returns the same typed answer (`choice` + `confidence` + `probabil
 
 ```bash
 python -m unittest discover -s tests -t . -q    # no network
+python scripts/test_timing.py                   # same tests; fails a module over 30 s (CI)
 npm --prefix ui install && npm --prefix ui test # the UI, against a scripted and a real engine
 GOA_LOG=debug goa demo                          # English logs for every step
 ```
