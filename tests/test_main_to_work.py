@@ -93,6 +93,17 @@ class MainToWork(unittest.TestCase):
         self.assertIn("app.py", out)
         self.assertEqual(self.remote_head(WORK), before)
         self.assertEqual(self.git(self.work_dir, "rev-parse", "HEAD"), before)
+        report = self.project / ".git" / "goa-main-to-work" / "clash.md"
+        self.assertIn("### app.py", report.read_text())
+        self.assertIn("pull requests #1", report.read_text())
+
+    def test_settled_clash_removes_report(self):
+        report = self.project / ".git" / "goa-main-to-work" / "clash.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("old clash")
+        self.external_pr("a = 10\nb = 2\nc = 3\n", number=4)
+        self.assertIn("clash report removed", self.run_sync())
+        self.assertFalse(report.exists())
 
     def test_logs_each_run(self):
         self.run_sync()

@@ -3,7 +3,8 @@
     python3 tests/main_to_work_workflow_check.py
 
 It must run often (every 30 minutes or less), run scripts/main_to_work.sh from preconquer-gogoymh,
-and skip cleanly while that branch lacks the script.
+skip cleanly while that branch lacks the script, and keep the steps of scripts/main-into-preconquer.workflow.json:
+an agent step that queues a 'Settle nightly clash' mission only while the clash report exists.
 """
 import json
 import os
@@ -28,6 +29,16 @@ if steps[0].get("kind") != "shell" or "preconquer-gogoymh:scripts/main_to_work.s
         or "WORK_BRANCH=preconquer-gogoymh" not in cmd:
     sys.exit("main_to_work_workflow_check: first step must run main_to_work.sh from preconquer-gogoymh")
 
+definition = json.loads((Path(__file__).resolve().parent.parent / "scripts" / "main-into-preconquer.workflow.json")
+                        .read_text(encoding="utf-8"))
+keys = ("kind", "command", "engine", "effort", "unless", "prompt")
+if [{k: s.get(k) for k in keys} for s in steps] != [{k: s.get(k) for k in keys} for s in definition["steps"]]:
+    sys.exit("main_to_work_workflow_check: registered steps differ from scripts/main-into-preconquer.workflow.json")
+agent = next((s for s in steps[1:] if s.get("kind") == "agent"), {})
+if "goa-main-to-work/clash.md" not in agent.get("unless", "") or "Settle nightly clash" not in agent.get("unless", "") \
+        or "mission_create" not in agent.get("prompt", ""):
+    sys.exit("main_to_work_workflow_check: an agent step must queue 'Settle nightly clash' only on a clash report")
+
 with tempfile.TemporaryDirectory(prefix="goa-m2w-wf.") as d:
     for args in (["init", "-q", "-b", "preconquer-gogoymh"], ["-c", "user.email=a@b.invalid", "-c", "user.name=a",
                                                               "commit", "-q", "--allow-empty", "-m", "x"]):
@@ -35,5 +46,7 @@ with tempfile.TemporaryDirectory(prefix="goa-m2w-wf.") as d:
     res = subprocess.run(["/bin/sh", "-c", cmd], cwd=d, capture_output=True, text=True)
     if res.returncode != 0 or "skipping" not in res.stdout:
         sys.exit("main_to_work_workflow_check: step 1 should skip cleanly before the merge: %r" % (res.stdout + res.stderr))
+    if subprocess.run(["/bin/sh", "-c", agent["unless"]], cwd=d).returncode != 0:
+        sys.exit("main_to_work_workflow_check: the agent step would start without a clash report")
 
 print("ok workflow %s: every %s min, %d step(s)" % (wf.get("id"), routine["minutes"], len(steps)))

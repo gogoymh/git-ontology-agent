@@ -14,8 +14,10 @@
 #      else the remote one. A local branch gone apart from the remote is left alone (status 0).
 #   3. main already inside the base: nothing to do (status 0).
 #   4. merges main into the base without touching any checkout (git merge-tree): a fast-forward when the base has
-#      nothing of its own, else a merge commit naming the pull requests. A clash pushes nothing, names the files and
-#      ends with status 0: the nightly run hands it to a mission.
+#      nothing of its own, else a merge commit naming the pull requests. A clash pushes nothing, names the files,
+#      writes them with what each side changed there to the clash report ($GIT_COMMON_DIR/goa-main-to-work/clash.md)
+#      and ends with status 0: the workflow's agent step, run only while the report exists, queues a
+#      'Settle nightly clash' mission unless one is open. A run that finds no clash deletes the report.
 #   5. moves the local work branch first (a fast-forward in the folder that has it checked out, else a checked
 #      update-ref), so a mission merged meanwhile is never lost: if the branch moved, nothing is pushed and the next
 #      run tries again. Then pushes the result to the remote work branch, never forced.
@@ -35,6 +37,13 @@ say() {
 fail() { say "FAILED: $*"; exit 1; }
 idle() { say "nothing to do: $*"; exit 0; }
 short() { git rev-parse --short "$1"; }
+# The clash report the workflow's agent step reads; gone whenever a run finds main merging cleanly.
+report() { echo "$(git rev-parse --git-common-dir)/goa-main-to-work/clash.md"; }
+settled() {
+    r=$(report)
+    [ -f "$r" ] && rm -f "$r" && say "clash report removed: $MAIN no longer clashes with $WORK"
+    return 0
+}
 # git commands that talk to the remote give up on a dead link instead of hanging the routine.
 if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git config core.sshCommand 2>/dev/null)" ]; then
     export GIT_SSH_COMMAND="ssh -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
@@ -62,7 +71,7 @@ if [ -n "$local_work" ] && [ "$local_work" != "$remote_work" ]; then
     fi
 fi
 
-git merge-base --is-ancestor "$main" "$base" && idle "$WORK ($(short "$base")) already holds $MAIN ($(short "$main"))"
+git merge-base --is-ancestor "$main" "$base" && settled && idle "$WORK ($(short "$base")) already holds $MAIN ($(short "$main"))"
 
 count=$(git rev-list --count "$base..$main")
 prs=$(git log --format=%s "$base..$main" | sed -n 's/^Merge pull request \(#[0-9][0-9]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')
@@ -70,16 +79,37 @@ say "$MAIN has $count commit(s) $WORK lacks${prs:+ (pull requests $prs)}"
 if git merge-base --is-ancestor "$base" "$main"; then
     result=$main
     say "fast-forward $WORK $(short "$base") -> $(short "$main")"
+    settled
 else
     # Exit status 1 is a clash (conflicted files follow the tree line), above 1 an error.
     merged=$(git merge-tree --write-tree --name-only --no-messages "$base" "$main")
     status=$?
     if [ "$status" -eq 1 ]; then
+        files=$(echo "$merged" | sed -n '2,$p' | sed '/^$/d')
         say "$MAIN clashes with $WORK in:"
-        echo "$merged" | sed -n '2,$p' | sed '/^$/d; s/^/  /'
-        idle "nothing pushed; the nightly 'Preconquer to main' run queues a mission to settle it"
+        echo "$files" | sed 's/^/  /'
+        r=$(report)
+        mkdir -p "$(dirname "$r")" && {
+            echo "# $MAIN clashes with $WORK"
+            echo
+            echo "- $MAIN: $(short "$main") ($REMOTE/$MAIN)${prs:+, pull requests $prs}"
+            echo "- $WORK: $(short "$base")"
+            echo "- missions only on $MAIN: $(git log --format=%s "$base..$main" | sed -n 's/.*Merge mission \([0-9][0-9]*\).*/\1/p' | sort -un | tr '\n' ' ' | sed 's/ $//')"
+            echo
+            echo "## Clashing files"
+            echo "$files" | while IFS= read -r f; do
+                echo
+                echo "### $f"
+                echo "$MAIN changed:"
+                git log --oneline "$base..$main" -- "$f" | sed 's/^/  /'
+                echo "$WORK changed:"
+                git log --oneline "$main..$base" -- "$f" | sed 's/^/  /'
+            done
+        } >"$r.tmp" && mv "$r.tmp" "$r" && say "clash report written to $r"
+        idle "nothing pushed; the next step queues a 'Settle nightly clash' mission unless one is open"
     fi
     [ "$status" -eq 0 ] || fail "git merge-tree could not merge: $merged"
+    settled
     tree=$(echo "$merged" | head -n 1)
     result=$(git commit-tree "$tree" -p "$base" -p "$main" \
         -m "Merge $MAIN into $WORK${prs:+: pull requests $prs}" -m "$count commit(s) that reached $MAIN directly.") ||
