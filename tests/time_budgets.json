@@ -4,6 +4,7 @@
     "tests.test_agent_template": 3.0,
     "tests.test_article": 2.0,
     "tests.test_asked_again": 3.0,
+    "tests.test_banner_check": 2.0,
     "tests.test_bench_server": 2.0,
     "tests.test_bench_watch": 15.0,
     "tests.test_benchmark": 4.0,
