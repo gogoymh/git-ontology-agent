@@ -18,7 +18,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "workflow_guard.sh"
-DEFINITION = "scripts/main-into-preconquer.workflow.json"
+DEFINITION = "scripts/sample-sync.workflow.json"
+# A definition of the test's own, so the suite does not hang on a workflow the repository may drop (GOA-108).
+SAMPLE = {"name": "Sample sync", "folder": "release", "routine": {"kind": "every", "minutes": 15},
+          "steps": [{"kind": "shell", "command": "echo sync"},
+                    {"kind": "agent", "unless": "true", "prompt": "Report the sync."}]}
 WORK = "preconquer-gogoymh"
 REAL = os.environ.get("GOA_GUARD_CUA") == "real"
 
@@ -79,12 +83,14 @@ class WorkflowGuard(unittest.TestCase):
                         GIT_COMMITTER_EMAIL="t@t.invalid", GIT_CONFIG_NOSYSTEM="1")
         self.git("init", "-q", "-b", "main", str(self.project), cwd=root)
         (self.project / "scripts").mkdir()
-        shutil.copy(ROOT / DEFINITION, self.project / DEFINITION)
+        self.sample = root / "sample.workflow.json"
+        self.sample.write_text(json.dumps(SAMPLE))
+        shutil.copy(self.sample, self.project / DEFINITION)
         self.git("add", ".")
         self.git("commit", "-q", "-m", "definition")
         self.git("branch", WORK)
         # The folder's own copy differs: the guard must take the work branch's.
-        (self.project / DEFINITION).write_text('{"name": "Main into preconquer", "steps": []}')
+        (self.project / DEFINITION).write_text('{"name": "Sample sync", "steps": []}')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -112,9 +118,9 @@ class WorkflowGuard(unittest.TestCase):
     def test_missing_workflow_is_registered_again(self):
         res = self.guard()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("registered 'Main into preconquer' again", res.stdout)
-        path, w = self.registered()["Main into preconquer"]
-        definition = json.loads((ROOT / DEFINITION).read_text(encoding="utf-8"))
+        self.assertIn("registered 'Sample sync' again", res.stdout)
+        path, w = self.registered()["Sample sync"]
+        definition = json.loads(self.sample.read_text(encoding="utf-8"))
         keys = ("kind", "command", "engine", "effort", "unless", "prompt")
         self.assertEqual([{k: s.get(k) for k in keys} for s in w["steps"]],
                          [{k: s.get(k) for k in keys} for s in definition["steps"]])
@@ -128,7 +134,7 @@ class WorkflowGuard(unittest.TestCase):
 
     def test_registered_workflow_is_left_as_edited(self):
         self.assertEqual(self.guard().returncode, 0)
-        path, w = self.registered()["Main into preconquer"]
+        path, w = self.registered()["Sample sync"]
         w["routine"] = {"kind": "every", "minutes": 30}
         w["folder"] = "Mine"
         w["steps"][0]["command"] = "echo edited in the app"
@@ -144,7 +150,7 @@ class WorkflowGuard(unittest.TestCase):
         # What the log said before the loss, under the store label Preconquer gives this project.
         probe = self.home.parent / "probe"
         if REAL:
-            subprocess.run([self.env["PRECONQUER_CUA"], "workflow", "put", str(self.project), str(ROOT / DEFINITION)],
+            subprocess.run([self.env["PRECONQUER_CUA"], "workflow", "put", str(self.project), str(self.sample)],
                            env=dict(self.env, PRECONQUER_HOME=str(probe)), check=True, capture_output=True)
             label = next(probe.glob("workflows/project-*")).name
         else:
@@ -155,7 +161,7 @@ class WorkflowGuard(unittest.TestCase):
         res = self.guard()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         [issue] = self.issues()
-        self.assertEqual(issue["title"], "'Main into preconquer' 워크플로우가 사라져 다시 등록했습니다")
+        self.assertEqual(issue["title"], "'Sample sync' 워크플로우가 사라져 다시 등록했습니다")
         body = issue["body"]
         self.assertIn(DEFINITION, body)
         self.assertIn("2026-12-01 11:00:00부터", body)
@@ -172,7 +178,7 @@ class WorkflowGuard(unittest.TestCase):
         (self.home / "workflows").write_text("not a folder")
         res = self.guard()
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("FAILED: could not register 'Main into preconquer'", res.stdout)
+        self.assertIn("FAILED: could not register 'Sample sync'", res.stdout)
         self.assertEqual(self.issues(), [])
 
     def test_definition_missing_everywhere_is_skipped(self):

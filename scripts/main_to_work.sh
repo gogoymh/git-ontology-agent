@@ -2,8 +2,8 @@
 # Carries what reached main directly (external pull requests merged on GitHub) into the work branch right away, so the
 # nightly 'Preconquer to main' run finds main already inside the work branch instead of clashing on it.
 #
-# Meant to run from the Preconquer workflow 'Main into preconquer' in the project folder, whatever branch that folder
-# has checked out:
+# Ran from the Preconquer workflow 'Main into preconquer' until it was removed (GOA-108); run it by hand in the project
+# folder, whatever branch that folder has checked out:
 #
 #   git show preconquer-gogoymh:scripts/main_to_work.sh | WORK_BRANCH=preconquer-gogoymh sh
 #
