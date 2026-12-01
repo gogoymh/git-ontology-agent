@@ -6,14 +6,20 @@ two-parent merge commits on `main`.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import subprocess
+import tempfile
+import time
+import zlib
 from typing import Dict, List, Optional, Tuple
 
 from . import log
 from .ontology import STATE_FILE, State
 
 _log = log.get("git")
+_SAFE_REF = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Git Ontology Agent", "GIT_AUTHOR_EMAIL": "goa@localhost",
@@ -30,6 +36,9 @@ class Repo:
             self.git("init", "-q", "-b", "main")
             _log.info("initialized repo at %s", self.path)
         self.policy = ""
+        self._logs_refs = False
+        self._gitdir = self._plain_gitdir()
+        self._states: Dict[str, str] = {}  # commit sha -> its state.yaml text
 
     # --- low level ----------------------------------------------------------
     def git(self, *args: str, input: Optional[str] = None) -> str:
@@ -40,7 +49,76 @@ class Repo:
             raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
         return res.stdout.strip()
 
+    def _plain_gitdir(self) -> Optional[str]:
+        """The git directory when Python may read its refs and write its loose objects itself: a plain
+        SHA-1 repository whose `.git` is a folder (or a bare one). Anything else goes through git."""
+        gitdir = os.path.join(self.path, ".git")
+        if not os.path.isdir(gitdir):
+            gitdir = self.path if os.path.exists(os.path.join(self.path, "HEAD")) else ""
+        if not gitdir or not os.path.isdir(os.path.join(gitdir, "objects")):
+            return None
+        try:
+            with open(os.path.join(gitdir, "config"), encoding="utf-8") as f:
+                config = f.read().lower()
+        except OSError:
+            return None
+        if "objectformat" in config or "refstorage" in config or "worktreeconfig" in config:
+            _log.debug("repo %s needs git for refs and objects", self.path)
+            return None
+        # git keeps a reflog of branch heads by default in a repository with a working tree
+        bare = re.search(r"^\s*bare\s*=\s*true", config, re.M) is not None
+        setting = re.search(r"^\s*logallrefupdates\s*=\s*(\w+)", config, re.M)
+        self._logs_refs = setting.group(1) in ("true", "always", "yes", "on", "1") if setting else not bare
+        return gitdir
+
+    def _read_ref(self, ref: str) -> Optional[str]:
+        """refs/heads/<ref> read from the loose ref file or packed-refs; '' when Python cannot tell."""
+        if not self._gitdir or not _SAFE_REF.match(ref) or ".." in ref or ref.endswith(".lock"):
+            return ""
+        try:
+            with open(os.path.join(self._gitdir, "refs", "heads", *ref.split("/")), encoding="ascii") as f:
+                sha = f.read().strip()
+            return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except (OSError, UnicodeDecodeError):
+            return ""
+        try:
+            with open(os.path.join(self._gitdir, "packed-refs"), encoding="utf-8") as f:
+                for line in f:
+                    sha, _, name = line.strip().partition(" ")
+                    if name == f"refs/heads/{ref}":
+                        return sha
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return ""
+        return None
+
+    def _write_object(self, kind: str, data: bytes) -> str:
+        """Write a loose object as `git hash-object -w` / `git mktree` would, without starting git."""
+        raw = b"%s %d\0" % (kind.encode("ascii"), len(data)) + data
+        sha = hashlib.sha1(raw).hexdigest()
+        folder = os.path.join(self._gitdir, "objects", sha[:2])
+        target = os.path.join(folder, sha[2:])
+        if not os.path.exists(target):
+            os.makedirs(folder, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix="tmp_obj_", dir=folder)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(zlib.compress(raw))
+                os.chmod(tmp, 0o444)
+                os.replace(tmp, target)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        return sha
+
     def rev(self, ref: str) -> Optional[str]:
+        sha = self._read_ref(ref)
+        if sha != "":
+            return sha
         try:
             return self.git("rev-parse", "-q", "--verify", f"refs/heads/{ref}^{{commit}}")
         except RuntimeError:
@@ -50,6 +128,12 @@ class Repo:
         return sha[:7]
 
     def _tree(self, files: Dict[str, str]) -> str:
+        if self._gitdir:
+            # git sorts tree entries by name; these are plain file names, so sorted() matches it
+            entries_b = b"".join(b"100644 %s\0" % name.encode("utf-8") +
+                                 bytes.fromhex(self._write_object("blob", content.encode("utf-8")))
+                                 for name, content in sorted(files.items()))
+            return self._write_object("tree", entries_b)
         entries = []
         for name, content in sorted(files.items()):
             blob = self.git("hash-object", "-w", "--stdin", input=content)
@@ -57,20 +141,83 @@ class Repo:
         return self.git("mktree", input="\n".join(entries) + ("\n" if entries else ""))
 
     def _commit(self, tree: str, parents: List[str], message: str) -> str:
+        if self._gitdir and not any(k in os.environ for k in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE")):
+            # what `git commit-tree tree -p ... -F -` writes: the message as given, our fixed identity, now
+            now = time.time()
+            off = time.localtime(now).tm_gmtoff // 60
+            stamp = "%d %s%02d%02d" % (int(now), "-" if off < 0 else "+", abs(off) // 60, abs(off) % 60)
+            who = lambda role: "%s %s <%s> %s\n" % (role, _ENV[f"GIT_{role.upper()}_NAME"],
+                                                   _ENV[f"GIT_{role.upper()}_EMAIL"], stamp)
+            head = "tree %s\n" % tree + "".join("parent %s\n" % p for p in parents)
+            return self._write_object("commit", (head + who("author") + who("committer") + "\n" + message)
+                                      .encode("utf-8"))
         args = ["commit-tree", tree]
         for p in parents:
             args += ["-p", p]
         return self.git(*args, "-F", "-", input=message)
 
     def _set(self, ref: str, sha: str, old: Optional[str]) -> None:
+        if self._gitdir and self._read_ref(ref) != "" and self._set_loose(ref, sha, old):
+            return
         self.git("update-ref", f"refs/heads/{ref}", sha, *( [old] if old else [] ))
+
+    def _set_loose(self, ref: str, sha: str, old: Optional[str]) -> bool:
+        """`git update-ref refs/heads/<ref> sha [old]` without starting git: take `<ref>.lock` as git does,
+        check the old value, write and rename, and append the reflog git would. False hands it back to git."""
+        path = os.path.join(self._gitdir, "refs", "heads", *ref.split("/"))
+        lock = path + ".lock"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except OSError as e:
+            _log.debug("loose ref %s left to git: %s", ref, e)
+            return False
+        try:
+            current = self._read_ref(ref)
+            if old and current != old:
+                raise RuntimeError(f"git update-ref refs/heads/{ref} failed: is at {current} but expected {old}")
+            with os.fdopen(fd, "w", encoding="ascii") as f:
+                f.write(sha + "\n")
+            fd = -1
+            self._log_ref(ref, current or "0" * 40, sha)
+            os.replace(lock, path)
+            return True
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            if os.path.exists(lock):
+                os.unlink(lock)
+
+    def _log_ref(self, ref: str, old: str, new: str) -> None:
+        logs = os.path.join(self._gitdir, "logs", "refs", "heads", *ref.split("/"))
+        if not self._logs_refs and not os.path.exists(logs):
+            return
+        now = time.time()
+        off = time.localtime(now).tm_gmtoff // 60
+        os.makedirs(os.path.dirname(logs), exist_ok=True)
+        with open(logs, "a", encoding="utf-8") as f:
+            f.write("%s %s %s <%s> %d %s%02d%02d\t\n" % (old, new, _ENV["GIT_COMMITTER_NAME"], _ENV["GIT_COMMITTER_EMAIL"],
+                                                       int(now), "-" if off < 0 else "+", abs(off) // 60, abs(off) % 60))
 
     # --- state ----------------------------------------------------------------
     def read_state(self, ref: str) -> State:
-        try:
-            return State.from_yaml(self.git("show", f"{ref}:{STATE_FILE}"))
-        except RuntimeError:
-            return State()
+        # a commit never changes, so its state.yaml is kept by sha once read or written (branch heads resolve
+        # without git, see rev); other refs (a sha, main~1) still go through git show
+        sha = self._read_ref(ref) or (ref if re.fullmatch(r"[0-9a-f]{40}", ref) and self._gitdir else None)
+        text = self._states.get(sha) if sha else None
+        if text is None:
+            try:
+                text = self.git("show", f"{ref}:{STATE_FILE}")
+            except RuntimeError:
+                return State()
+            self._remember(sha, text)
+        return State.from_yaml(text)
+
+    def _remember(self, sha: Optional[str], text: str) -> None:
+        if sha:
+            if len(self._states) >= 512:
+                self._states.clear()
+            self._states[sha] = text
 
     def commit_state(self, branch: str, state: State, subject: str, trailers: Dict[str, str],
                      extra_parent: Optional[str] = None) -> str:
@@ -81,6 +228,7 @@ class Repo:
         tree = self._tree(files)
         parents = [p for p in (head, extra_parent) if p]
         sha = self._commit(tree, parents, _message(subject, trailers))
+        self._remember(sha, files[STATE_FILE].strip())
         self._set(branch, sha, head)
         _log.info("commit %s on %s: %s", self.short(sha), branch, subject)
         return sha
