@@ -561,6 +561,16 @@ class Repo:
                 rows.append((sha, body))
         return rows
 
+    def message(self, ref: str) -> str:
+        """The full message of the commit a branch or sha names, read by Python where it can."""
+        try:
+            sha = self._resolve(ref)
+        except RuntimeError:
+            return ""
+        if sha:
+            return self._commit_info(sha)[3]
+        return self.git("log", "-1", "--format=%B", self._ref(ref))
+
     def show(self, ref: str, path: str) -> str:
         """`git show <ref>:<path>` as git() returns it (stripped); Python reads it for a top-level file."""
         sha = self._resolve(ref)

@@ -23,6 +23,8 @@ RULES = (
     "Only work listed as redoing is done again; work listed as working_on is ongoing, never redone. "
     "Words listed as noted were only written down: quote them and say you noted them, never that they were applied. "
     "For kind idle, say only that nothing is in progress; when asked is cancel, add that there is nothing to stop. "
+    "For kind failed, say the request could not be started (with the reason, if given), that nothing was changed, "
+    "and that sending it again starts it over. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
@@ -66,7 +68,8 @@ class Responder:
 
     def write(self, facts: Dict[str, Any]) -> str:
         # "started" and "nothing in progress" must be instant: templates cover them, so no LLM round trip unless the language needs one
-        instant = facts.get("kind") in ("start", "idle") and self.t == self.lang
+        # a failed start is instant too: the provider that failed is usually the one that would write it
+        instant = facts.get("kind") in ("start", "idle", "failed") and self.t == self.lang
         if not self.llm.offline and not instant:
             try:
                 text = self.llm.complete(RULES.format(lang=self.lang), json.dumps(facts, ensure_ascii=False), None,
@@ -194,6 +197,17 @@ class Responder:
         if still:
             return f"Got it. I'll check {title} separately and keep working on {still}."
         return f"Got it, I've started on {title}. I'll keep you posted as it goes."
+
+    def _failed(self, f, ko):
+        # a request whose start failed: nothing of it was kept, so it is sent again as a new request
+        why = f.get("reason") or ""
+        if ko:
+            title = f"‘{f['started']}’"
+            return (f"{title} 작업을 시작하지 못했습니다." + (f" 오류: {why}." if why else "")
+                    + " 바뀐 것은 없으니 다시 보내 주시면 새로 시작합니다.")
+        title = f"“{f['started']}”"
+        return f"I couldn't start {title}" + (f": {why}." if why else ".") \
+            + " Nothing was changed, so send it again to start over."
 
     def _idle(self, f, ko):
         if f.get("asked") == "cancel":

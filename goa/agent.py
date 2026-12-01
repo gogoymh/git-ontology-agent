@@ -77,7 +77,8 @@ class Agent:
                  on_step: Optional[Callable[[str, str], None]] = None):
         # on_answer fires the moment an answer exists (before slow work that follows it);
         # on_step(branch, subject) fires after every work commit, so a UI can show it is alive.
-        self.on_answer, self.on_step = on_answer, on_step
+        # Both are set once the repo is open: what opening writes is read as history, never announced.
+        self.on_answer = self.on_step = None
         self.repo = Repo(repo)
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
@@ -85,6 +86,7 @@ class Agent:
         self.skills = skills or default_skills(self.llm, self.lang)
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
+        self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
         self.repo.pack_loose(opening=True)  # a long conversation's loose objects go into a pack before they are read
         # reopening reads refs, loose and packed objects in Python; a pack Python cannot read shares one git process
         self.pending: Optional[Dict[str, Any]] = None
@@ -105,6 +107,8 @@ class Agent:
         self._progressed = False
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
+        self._close_unopened(answered)
+        self.on_answer, self.on_step = on_answer, on_step
         _log.info("agent ready repo=%s llm=%s decision=%s lang=%s open=%d", self.repo.path, self.llm.name,
                   self.decision.name, self.lang, len(self.open_tasks()))
 
@@ -264,26 +268,33 @@ class Agent:
         base = self.repo.rev("main")
         task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(text))
         self.repo.branch(task.branch, "main")
-        # say "started" before any slow work (interpret, steps), so the user is never left waiting in silence
-        still = [t.title for t in self.open_tasks()]
-        if isinstance(skill, UnownedSkill):
-            _log.info("req.%d: no offline skill owns it", n)
-        ack = self._say("interim", {"kind": "start", "started": task.title, "still_working": still}, task,
-                        task.req, "k3" if independent else "", 1.0)
-        state = self.repo.read_state(task.branch)
-        # asked again: the result an earlier request left on main is not this request's answer, so it is redone
-        stale = [c.id for c in state if c.id in skill.produces and c.status != INVALID]
-        for cid in stale:
-            state.get(cid).status = INVALID
-        if stale:
-            _log.info("req.%d: redoing what an earlier request left: %s", n, stale)
-        self.clock += 1
-        state.put(Claim(task.req, REQUEST, text, task.req, label=task.title, at=self.clock))
-        for c in skill.interpret(text, task.req, state, self.clock):
-            state.put(c)
-        self.repo.commit_state(task.branch, state, f"{task.req}: open ({_short(text)})", {
-            "Request": task.req, "Relation": "k3 independent" if independent else "",
-            "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale)})
+        try:
+            # say "started" before any slow work (interpret, steps), so the user is never left waiting in silence
+            still = [t.title for t in self.open_tasks()]
+            if isinstance(skill, UnownedSkill):
+                _log.info("req.%d: no offline skill owns it", n)
+            ack = self._say("interim", {"kind": "start", "started": task.title, "still_working": still}, task,
+                            task.req, "k3" if independent else "", 1.0)
+            state = self.repo.read_state(task.branch)
+            # asked again: the result an earlier request left on main is not this request's answer, so it is redone
+            stale = [c.id for c in state if c.id in skill.produces and c.status != INVALID]
+            for cid in stale:
+                state.get(cid).status = INVALID
+            if stale:
+                _log.info("req.%d: redoing what an earlier request left: %s", n, stale)
+            self.clock += 1
+            state.put(Claim(task.req, REQUEST, text, task.req, label=task.title, at=self.clock))
+            for c in skill.interpret(text, task.req, state, self.clock):
+                state.put(c)
+            if self.repo.rev(task.branch) != base:  # another goa opened this repo and took the branch for unopened
+                raise RuntimeError(f"{task.branch} was closed while it was being opened")
+            self.repo.commit_state(task.branch, state, f"{task.req}: open ({_short(text)})", {
+                "Request": task.req, "Relation": "k3 independent" if independent else "",
+                "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale)})
+        except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
+            _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
+            self._fail(task, " ".join(str(e).split()) or type(e).__name__)
+            raise
         self._step(task.branch, f"{task.req}: open")
         self.tasks.append(task)
         return task, [ack]
@@ -681,6 +692,13 @@ class Agent:
                 merged_branches.append((n, branch))
             else:
                 open_branches.append((n, branch))
+        # every commit made on req/<n> names it (Branch trailer): one that still points at a commit of main was made
+        # by a start that stopped before its open commit, so it is never worked on, merged or cancelled
+        self._unopened = [(n, b) for n, b in merged_branches if _trailers(self.repo.message(b)).get("Branch") != b]
+        if self._unopened:
+            _log.info("found %d request branch(es) never opened: %s", len(self._unopened),
+                      [b for _, b in self._unopened])
+            merged_branches = [nb for nb in merged_branches if nb not in self._unopened]
         if not open_branches:
             return
         finalized = self._finalized_requests()
@@ -705,6 +723,58 @@ class Agent:
         open_ = self.open_tasks()
         if open_:
             _log.info("restored %d open task(s): %s", len(open_), [t.branch for t in open_])
+
+    def _fail(self, task: Task, reason: str) -> None:
+        """A start that failed after req/<n> was made: close it and say it could not start."""
+        try:
+            self._close_unstarted(task.n, task.text, task.title, task.independent, reason, shown=reason)
+        except Exception as e:  # the original error is what the caller reports; the next start closes what is left
+            _log.error("req.%d: could not close %s after its start failed: %s", task.n, task.branch, e)
+
+    def _close_unopened(self, answered: List[Tuple[str, str]]) -> None:
+        """Close the req/<n> branches a start left without its open commit (the process stopped first) the way a
+        failed start closes them. Their answer is said only when "started" was: its user.txt holds the request."""
+        for n, branch in self._unopened:
+            req = f"req.{n}"
+            said = [(sha, body) for sha, body in answered
+                    if req in (r.strip() for r in _trailers(body).get("Request", "").split(","))]
+            text = ""
+            if said:  # newest first: the oldest answer to the request keeps its words
+                try:
+                    text = self.repo.show(said[-1][0], "user.txt").rstrip("\n")
+                except RuntimeError:
+                    _log.warning("%s: its first answer has no user.txt; closed without an answer", branch)
+            independent = bool(said) and _trailers(said[-1][1]).get("Relation", "").startswith("k3")
+            try:
+                self._close_unstarted(n, text, self._route(text).title(text) if text else "", independent,
+                                      f"stopped before {branch} was opened", shown="", say=bool(text))
+            except Exception as e:  # opening the conversation goes on; the next start tries again
+                _log.error("could not close %s, never opened: %s", branch, e)
+        self._unopened = []
+
+    def _close_unstarted(self, n: int, text: str, title: str, independent: bool, reason: str, shown: str,
+                         say: bool = True) -> None:
+        """req/<n> becomes cancelled/req/<n> with one commit that names the failure; main is never touched.
+        The branch is moved first, so a failure past this point leaves nothing open for the next start."""
+        branch, req = f"req/{n}", f"req.{n}"
+        closed = f"cancelled/{branch}"
+        base = self.repo.rev(branch)
+        if not base:  # another goa that opened this repo closed it already
+            _log.info("%s is closed already", branch)
+            return
+        self.repo.close(branch, closed)
+        state = self.repo.read_state(closed)
+        if text:
+            self.clock += 1
+            state.put(Claim(req, REQUEST, text, req, label=title, at=self.clock))
+        reason = _short(reason, 200)
+        self.repo.commit_state(closed, state, f"{req}: failed to start ({_short(reason)})", {
+            "Request": req, "Relation": "k3 independent" if independent else "", "Branch": branch,
+            "Base": self.repo.short(base), "Failed": reason})
+        _log.info("%s closed as %s, its start failed: %s", branch, closed, reason)
+        if say:
+            self._say("interim", {"kind": "failed", "started": title, "reason": _short(shown.rstrip("."), 160)},
+                      None, req, "k3" if independent else "", 1.0, source_ref=closed, extra={"Failed": reason})
 
     def _restore_task(self, n: int, branch: str, base: str, status: str = "open") -> Optional[Task]:
         commits = self.repo.log(f"{base}..refs/heads/{branch}", n=200)
