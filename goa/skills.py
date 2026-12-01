@@ -95,7 +95,8 @@ _MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\
 # of" or "rather than" when another city follows it ("rather than Busan, Daegu"), or one the next city is put
 # "instead" of ("make the Busan trip Daegu instead"). One that is left out or called off ("부산 빼고 대구", "부산
 # 취소하고 대구", "drop Busan for Daegu", "cancel the Busan trip and plan a Daegu one") goes too when another city
-# follows, unless the message says not to ("don't skip Busan"). With no such word the first one stands: "부산에서
+# follows, unless the message says not to ("don't skip Busan"). So does one a request ends on ("부산 빼줘, 대구로",
+# "부산은 취소해줘. 대구로 잡아줘") when another city follows marked as where the trip goes ("으로/로"). With no such word the first one stands: "부산에서
 # 하는 출장" is a trip in Busan, and so is "부산 여행 말고 출장".
 _CITY_NOUNS = r"(?:(?:business|trip|travel|city|destination|itinerary)\b\s*)*"
 _OF_CITY = r"(?:\s*(?:출장지?|여행지?|일정|역))*\s*"
@@ -119,6 +120,8 @@ def _left_for(key: str) -> str:
     new_city = rf"\s+{_DET}(?:{there}))"
     return (rf"(?:{here}){_OF_CITY}에서(?=.*?(?:{there}){_OF_CITY}(?:으로|로|까지))"
             rf"|(?:{here}){_OF_CITY}(?:[은는을를도]\s*)?(?:빼고|취소하고)(?=.*?(?:{there}))"
+            rf"|(?:{here}){_OF_CITY}(?:[은는을를도]\s*)?(?:빼|취소해)\s*(?:줘요?|주세요|줄래요?)"
+            rf"(?=.*?(?:{there}){_OF_CITY}(?:으로|로)(?![가-힣]))"
             rf"|{_DROP_CITY}(?:{here}){then}.*?(?:{there}))"
             rf"|(?:{here}){_OF_CITY}대신(?:에|으로)?(?![가-힣])"
             rf"|(?:{here}){_OF_CITY}[을를](?![가-힣])(?=\s*(?:{there}){_OF_CITY}(?:으로|로))"
