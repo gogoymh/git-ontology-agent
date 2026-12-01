@@ -169,6 +169,7 @@ function goa(args: string[]): Promise<string> {
 	const py = python();
 	return new Promise((resolve, reject) => {
 		execFile(py.cmd, ['-m', 'goa', ...args], {env: py.env, timeout: 60_000}, (err, stdout, stderr) => {
+			for (const line of stderr.split('\n')) if (line.trim()) log(`goa ${args[0]} stderr: ${line}`);
 			if (err) reject(new Error((stderr || err.message).trim().split('\n').pop()));
 			else resolve(stdout);
 		});

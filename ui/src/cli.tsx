@@ -39,7 +39,7 @@ function parse(argv: string[]): {boot: Boot; engineArgs: string[]} {
 }
 
 const {boot, engineArgs} = parse(process.argv.slice(2));
-log(`ui start argv=${JSON.stringify(process.argv.slice(2))} log=${logPath}`);
+log(`ui start argv=${JSON.stringify(process.argv.slice(2))} log=${logPath()}`);
 const app = render(
 	<App
 		boot={boot}
