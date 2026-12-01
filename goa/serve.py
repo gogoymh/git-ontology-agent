@@ -20,10 +20,12 @@ Out:
     submitted {}                           the message is judged and applied
     log       {text}
     state     {ref, sha, claims, open, cancelled, policy}
-    error     {message}
+    error     {message}                    a command or a step failed and serve goes on. As the last line it means
+              serve gave up: at end of input three steps failed in a row, so the work is not finished, no
+              `done` follows and the exit code is 1, as when `goa ask --json` fails
     done      {pending}                    the last line: when `goa serve` stops, at end of input and on quit alike,
               and when `goa ask --json` ends without an error; pending as in ready, so the next message is
-              known to answer it without remembering the last tasks event
+              known to answer it without remembering the last tasks event. The exit code is 0
 Logs go to stderr, so stdout stays pure JSON.
 """
 from __future__ import annotations
@@ -40,6 +42,7 @@ from .agent import NAMES, Agent, Answer
 
 _log = log.get("serve")
 GIVE_UP = 3   # at end of input, stop waiting after this many failed ticks in a row
+RETRY_WAIT = 2.0   # seconds the worker waits after a failed tick before it tries again; a stop cuts it short
 STOP_WAIT = 5.0   # seconds a stopping serve waits for the step in progress before it writes `done`
 HISTORY_LIMIT = 50
 HISTORY_MAX = 1000   # one history command never replays more answers than this
@@ -72,19 +75,20 @@ class Inbox:
 
 
 class Events:
-    """Thread-safe JSON-lines writer. `done` closes it, so `done` is always the last line."""
+    """Thread-safe JSON-lines writer. `done` closes it, and so does the `error` of a serve that gave up
+    (`last=True`), so nothing follows the last line."""
 
     def __init__(self, out: IO[str]):
         self.out, self.lock = out, threading.Lock()
         self.closed = False
 
-    def emit(self, type_: str, **data: Any) -> None:
+    def emit(self, type_: str, *, last: bool = False, **data: Any) -> None:
         line = json.dumps({"type": type_, **data}, ensure_ascii=False)
         with self.lock:
             if self.closed:  # a step that outlived quit: its commits are in git, the next start replays them
-                _log.debug("dropped %s event after done", type_)
+                _log.debug("dropped %s event after the last line", type_)
                 return
-            self.closed = type_ == "done"
+            self.closed = last or type_ == "done"
             self.out.write(line + "\n")
             self.out.flush()
 
@@ -121,7 +125,6 @@ class Server:
         self.inbox = Inbox()
         self.last: Dict[str, Any] = {"open": [], "pending": None}
         self.tasks_lock = threading.Lock()
-        self.failed = False
         self.errors = 0   # consecutive failed ticks
         self.history_limit = history_limit
         self.oldest = ""   # the oldest answers commit sent so far; a history command pages back from it
@@ -163,10 +166,10 @@ class Server:
                     self.agent.tick()
                     self.errors = 0
                 except Exception as e:  # a provider error must not kill the loop
-                    _log.error("tick failed: %s", e)
-                    self.failed, self.errors = True, self.errors + 1
+                    self.errors += 1
+                    _log.error("tick failed (%d in a row): %s", self.errors, e)
                     self.ev.emit("error", message=str(e))
-                    time.sleep(2)
+                    self.stop.wait(RETRY_WAIT)
                 self.tasks()
                 if not getattr(self.agent, "_progressed", True):
                     time.sleep(0.05)
@@ -221,7 +224,6 @@ class Server:
                         self.agent.submit(text)
                     except Exception as e:
                         _log.error("submit failed: %s", e)
-                        self.failed = True
                         self.ev.emit("error", message=str(e))
                 self.ev.emit("submitted")
                 self.tasks()
@@ -243,12 +245,21 @@ class Server:
                     break
         except KeyboardInterrupt:
             quit_now = True
+        gave_up = ""
         if not quit_now:  # end of input: finish the work in progress, like a pipe expects
             while self.agent.busy() and not self.agent.pending and worker.is_alive() and self.errors < GIVE_UP:
                 time.sleep(0.05)
+            if self.agent.busy() and not self.agent.pending:  # not finished, and no question to wait on
+                gave_up = f"{GIVE_UP} steps failed in a row" if self.errors >= GIVE_UP else "the worker stopped"
         self.stop.set()
         worker.join(timeout=STOP_WAIT)
         self.tasks()
+        if gave_up:  # like a failed `goa ask --json`: the last line is an error, no `done`, exit code 1
+            left_open = ", ".join(t.branch for t in self.agent.open_tasks())
+            _log.error("serve gave up at end of input: %s, left open: %s", gave_up, left_open or "none")
+            self.ev.emit("error", last=True, message=f"gave up at end of input: {gave_up}"
+                                                     + (f"; left open: {left_open}" if left_open else ""))
+            return 1
         left = pending(self.agent)
         _log.info("serve stopped (%s), pending clarification: %s", "quit" if quit_now else "end of input",
                   f"req.{left['n']}" if left else "none")

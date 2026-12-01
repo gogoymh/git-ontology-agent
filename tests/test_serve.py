@@ -1,4 +1,5 @@
 """`goa serve`: JSON lines over stdin/stdout, run as a real child process the way the terminal UI runs it."""
+import contextlib
 import io
 import json
 import os
@@ -10,13 +11,27 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from goa import serve
+from goa import cli, serve
 
 ROOT = Path(__file__).resolve().parent.parent
+TRIP = "Plan my Busan business trip next week"
+# A real `goa serve` whose every work step fails, like a provider that went away after the message was taken.
+GIVES_UP = """import sys
+from goa import cli, serve
+from goa.agent import Agent
+
+def tick(self):
+    raise RuntimeError("provider is down")
+
+Agent.tick = tick
+serve.RETRY_WAIT = 0.01   # the 2 s between tries is not what the tests measure
+sys.exit(cli.main(sys.argv[1:]))
+"""
 
 
-class Serve(unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="goa-serve-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -24,9 +39,11 @@ class Serve(unittest.TestCase):
         self.env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.tmp, "config"),
                         PYTHONPATH=str(ROOT), GOA_LOG="info")
 
-    def argv(self, *extra):
-        return [sys.executable, "-m", "goa", "serve", "--lang", "en", "--repo", os.path.join(self.tmp, "conv"), *extra]
+    def argv(self, *extra, run=("-m", "goa")):
+        return [sys.executable, *run, "serve", "--lang", "en", "--repo", os.path.join(self.tmp, "conv"), *extra]
 
+
+class Serve(Case):
     def piped(self, lines, *extra):
         """Write every line, close stdin (end of input: serve finishes the work), return the events."""
         p = subprocess.run(self.argv(*extra), input="".join(l + "\n" for l in lines), capture_output=True,
@@ -134,21 +151,25 @@ class Serve(unittest.TestCase):
         self.assertEqual((events[0]["llm"], events[0]["decision"]), ("offline", "local/heuristic"))
 
 
-class SlowAgent:
-    """Busy for 40 steps of 20 ms, each holding the agent lock, like a slow LLM step."""
+class Stub:
+    """What `Server` reads from an agent, with no request open."""
     llm = type("L", (), {"name": "slow", "model": ""})()
     decision = type("D", (), {"name": "slow"})()
     lang, n, pending = "en", 0, None
     repo = type("R", (), {"path": "/x"})()
+
+    def open_tasks(self):
+        return []
+
+
+class SlowAgent(Stub):
+    """Busy for 40 steps of 20 ms, each holding the agent lock, like a slow LLM step."""
 
     def __init__(self):
         self.lock, self.ticks, self.at = threading.RLock(), 0, None
 
     def busy(self):
         return self.ticks < 40
-
-    def open_tasks(self):
-        return []
 
     def tick(self):
         with self.lock:
@@ -172,6 +193,128 @@ class Fairness(unittest.TestCase):
         s.handle(json.dumps({"type": "submit", "text": "and one more thing"}))
         self.assertLessEqual(agent.at - sent, 2, "the worker kept the lock for the whole task")
         self.assertLess(agent.at, 40)
+
+
+class Flaky(Stub):
+    """Three steps of work. The tries listed in `fail` raise, like a provider that drops out."""
+
+    def __init__(self, fail, error=RuntimeError):
+        self.fail, self.error, self.tries, self.left = fail, error, 0, 3
+
+    def busy(self):
+        return self.left > 0
+
+    def tick(self):
+        self.tries += 1
+        if self.tries in self.fail:
+            raise self.error("provider is down")
+        self.left -= 1
+
+
+class GiveUp(Case):
+    """At end of input `goa serve` waits for the work. When three steps fail in a row it gives up, and says so
+    the way a failed `goa ask --json` does: the last line is an error, no `done` follows, the exit code is 1."""
+
+    def gives_up(self):
+        """One message, then end of input, to a real `goa serve` whose every step fails: the process, its events."""
+        p = subprocess.run(self.argv("--llm", "offline", "--decision", "local", run=("-c", GIVES_UP)),
+                           input=json.dumps({"type": "submit", "text": TRIP}) + "\n", capture_output=True, text=True,
+                           env=self.env, cwd=self.tmp, timeout=120)
+        return p, [json.loads(l) for l in p.stdout.splitlines()]            # stdout stays pure JSON
+
+    def run_server(self, agent, lines=()):
+        """`Server.run()` in this process with a stub agent: its exit code and its events; errors logged
+        are kept in `self.logged`."""
+        out = io.StringIO()
+        with mock.patch.object(serve, "RETRY_WAIT", 0.01), self.assertLogs("goa.serve", "ERROR") as logs:
+            code = serve.Server(lambda on_answer, on_step: agent, iter(lines), out).run()
+        self.logged = logs.output
+        return code, [json.loads(l) for l in out.getvalue().splitlines()]
+
+    def test_three_failed_steps_at_end_of_input_exit_with_code_1(self):
+        p, events = self.gives_up()
+        self.assertEqual(p.returncode, 1, p.stderr)
+        errors = [e["message"] for e in events if e["type"] == "error"]
+        self.assertEqual(errors[:serve.GIVE_UP], ["provider is down"] * serve.GIVE_UP)   # it tried three times
+        self.assertIn("goa.serve: serve gave up at end of input: 3 steps failed in a row, left open: req/1", p.stderr)
+
+    def test_giving_up_ends_on_an_error_line_without_done(self):
+        p, events = self.gives_up()
+        self.assertEqual(events[-1], {"type": "error",
+                                      "message": "gave up at end of input: 3 steps failed in a row; left open: req/1"})
+        self.assertNotIn("done", [e["type"] for e in events])
+        self.assertEqual([e["open"] for e in events if e["type"] == "tasks"][-1],
+                         [{"n": 1, "title": "Busan trip plan", "branch": "req/1"}])       # the request is still open
+
+    def test_the_next_start_finishes_the_request_left_open(self):
+        self.gives_up()
+        p = subprocess.run(self.argv("--llm", "offline", "--decision", "local"), input="", capture_output=True,
+                           text=True, env=self.env, cwd=self.tmp, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        events = [json.loads(l) for l in p.stdout.splitlines()]
+        self.assertEqual([e["kind"] for e in events if e["type"] == "answer"][-1], "final")
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+
+    def test_a_step_that_fails_then_recovers_ends_on_done_with_code_0(self):
+        agent = Flaky(fail={1, 2, 4})                    # two in a row, one more later: never three in a row
+        code, events = self.run_server(agent)
+        self.assertEqual(code, 0)
+        self.assertEqual([e["type"] for e in events], ["ready", "error", "error", "error", "done"])
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+        self.assertFalse(agent.busy())                   # the work was finished
+        self.assertEqual([l.split(":", 2)[2] for l in self.logged], [f"tick failed ({n} in a row): provider is down"
+                                                                     for n in (1, 2, 1)])
+
+    def test_quit_while_steps_fail_ends_on_done_with_code_0(self):
+        agent = Flaky(fail=range(1, 10 ** 6))
+
+        def lines():
+            while agent.tries < serve.GIVE_UP:           # quit arrives after three failed steps in a row
+                time.sleep(0.005)
+            yield json.dumps({"type": "quit"}) + "\n"
+
+        code, events = self.run_server(agent, lines())
+        self.assertEqual(code, 0)                        # quit asks to stop now, not to finish the work
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+        self.assertGreaterEqual([e["type"] for e in events].count("error"), serve.GIVE_UP)
+
+    def test_a_worker_that_stopped_counts_as_giving_up(self):
+        code, events = self.run_server(Flaky(fail={1}, error=SystemExit))   # ends the worker thread, silently
+        self.assertEqual(code, 1)
+        self.assertEqual(events[1:], [{"type": "error", "message": "gave up at end of input: the worker stopped"}])
+        self.assertEqual(self.logged,
+                         ["ERROR:goa.serve:serve gave up at end of input: the worker stopped, left open: none"])
+
+    def test_nothing_is_written_after_the_last_error(self):
+        out = io.StringIO()
+        ev = serve.Events(out)
+        ev.emit("error", message="bad JSON")             # an error on the way does not close the stream
+        ev.emit("error", last=True, message="gave up")
+        ev.emit("step", branch="req/1", subject="a step that outlived the stop")
+        ev.emit("done", pending=None)
+        self.assertEqual([json.loads(l) for l in out.getvalue().splitlines()],
+                         [{"type": "error", "message": "bad JSON"}, {"type": "error", "message": "gave up"}])
+
+
+class GiveUpDocs(unittest.TestCase):
+    def test_readme_says_giving_up_ends_on_an_error_line_with_exit_code_1(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("If three steps fail in a row once the input has ended, `goa serve` gives up: its last line "
+                      "is an `error` event instead of `done` and the exit code is 1", readme)
+
+    def test_serve_lists_the_last_error(self):
+        self.assertRegex(serve.__doc__, r"\n    error     \{message\}\s+a command or a step failed and serve goes on\. "
+                                        r"As the last line it means\s+serve gave up: at end of input three steps "
+                                        r"failed in a row, so the work is not finished, no\s+`done` follows and "
+                                        r"the exit code is 1")
+
+    def test_serve_help_says_giving_up_exits_with_code_1(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
+                mock.patch.object(cli.env, "load", lambda p: []):          # keep a local .env out of os.environ
+            cli.main(["serve", "--help"])
+        self.assertIn("If three steps fail in a row at end of input, it gives up: the last line is an error event "
+                      "and the exit code is 1.", " ".join(out.getvalue().split()))
 
 
 if __name__ == "__main__":

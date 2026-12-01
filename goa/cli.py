@@ -534,7 +534,9 @@ def main(argv=None) -> int:
     sv = sub.add_parser("serve", help="JSON lines over stdin/stdout, for the UI and other front ends",
                         description="The agent over JSON lines on stdin/stdout. End of input finishes the work in "
                                     "progress first and a quit command stops now; both end on a done event that "
-                                    "carries the clarifying question still waiting for a reply.")
+                                    "carries the clarifying question still waiting for a reply. If three steps "
+                                    "fail in a row at end of input, it gives up: the last line is an error event "
+                                    "and the exit code is 1.")
     common(sv, ".goa")
     sv.add_argument("--history", type=int, default=HISTORY_LIMIT, metavar="N",
                     help=f"answers replayed at start (default {HISTORY_LIMIT}; 0 = none)")
