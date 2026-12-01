@@ -87,18 +87,20 @@ class Agent:
         self.tasks: List[Task] = []
         self.repo.pack_loose(opening=True)  # a long conversation's loose objects go into a pack before they are read
         # reopening reads refs, loose and packed objects in Python; a pack Python cannot read shares one git process
+        self.pending: Optional[Dict[str, Any]] = None
         with self.repo.reading():
             self.repo.ensure_main(DEFAULT_POLICY)
             self.policy = _policy(self._read_policy())
             self._restore()
+            answered = self._answers_log()
             main = self.repo.read_state("main")
             states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
             # answered numbers count too: a progress check with nothing open leaves no claim and no branch
             self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] +
-                         [self._max_answered("answers")] +
+                         [_max_req(answered)] +
                          [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
             self.clock = max((st.clock() for st in states), default=0)
-        self.pending: Optional[Dict[str, Any]] = None
+            self.pending = self._restore_pending(answered)
         self._incoming: Optional[Tuple[str, str]] = None
         self._progressed = False
         self.answers: List[Answer] = []
@@ -132,8 +134,9 @@ class Agent:
             target, rel, conf, probed = self._judge(text, open_)
             if conf < self.policy["relation_confidence"]:
                 self.pending = {"text": text, "n": self.n, "target": target}
+                # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
                 return [self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
-                                  user_text=text)]
+                                  user_text=text, extra={"Clarify": target.branch})]
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self) -> List[Answer]:
@@ -412,8 +415,12 @@ class Agent:
         return target, rel, conf, probed
 
     def _clarified(self, reply: str) -> List[Answer]:
+        # the answer to the original request (same number, newer than the Clarify commit) is what clears it in git
         p, self.pending = self.pending, None
-        target: Task = p["target"]
+        target: Optional[Task] = p["target"]
+        if target is None or target.status != "open":
+            _log.info("clarification for req.%d: its target is closed, handling it separately", p["n"])
+            return self._apply("k3", 1.0, p["text"], p["n"], target)
         ans = self.decision.decide({"question": f"Apply '{p['text']}' to R{target.n} or handle separately?",
                                     "new": reply}, {"clarify": {"type": "choice",
                                     "instructions": "What did the user answer?",
@@ -623,7 +630,8 @@ class Agent:
                     "Does the later request change the intent of the earlier one?")
 
     def _say(self, kind: str, facts: Dict[str, Any], task: Optional[Task], req: str, rel: str, conf: float,
-             source_ref: str = "", sha: str = "", user_text: str = "") -> Answer:
+             source_ref: str = "", sha: str = "", user_text: str = "",
+             extra: Optional[Dict[str, str]] = None) -> Answer:
         ref = source_ref or task.branch
         sha = sha or self.repo.rev(ref) or ""
         if self._incoming and self._incoming[0] == req:
@@ -633,7 +641,7 @@ class Agent:
         text = self.responder.write(facts)
         source = f"{ref}@{self.repo.short(sha)}"
         commit = self.repo.record_answer(kind, text, source, {
-            "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else ""},
+            "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
             user_text=user_text)
         ans = Answer(kind, text, req, rel, source, commit)
         self.answers.append(ans)
@@ -747,14 +755,45 @@ class Agent:
                         done.add(r.strip())
         return done
 
+    def _answers_log(self) -> List[Tuple[str, str]]:
+        """Every `answers` commit, newest first; empty when nothing was answered yet."""
+        if not self.repo.rev("answers"):
+            return []
+        try:
+            return self.repo.log("answers", n=1 << 30)
+        except RuntimeError:
+            return []
+
+    def _restore_pending(self, answered: List[Tuple[str, str]]) -> Optional[Dict[str, Any]]:
+        """The clarifying question still waiting for a reply: the newest answer with a Clarify trailer, unless a
+        later answer went to the same request or a newer one (the reply was handled)."""
+        later = 0
+        for sha, body in answered:
+            tr = _trailers(body)
+            nums = [_req_num(r.strip()) for r in tr.get("Request", "").split(",")]
+            n = max(nums, default=0)
+            if tr.get("Clarify") and n:
+                if later >= n:
+                    return None
+                branch = tr["Clarify"]
+                try:
+                    text = self.repo.show(sha, "user.txt")
+                except RuntimeError:
+                    _log.warning("clarification for req.%d has no user.txt; not restored", n)
+                    return None
+                target = next((t for t in self.open_tasks() if t.branch == branch), None)
+                _log.info("restored pending clarification req.%d -> %s%s", n, branch, "" if target else " (closed)")
+                return {"text": text, "n": n, "target": target}
+            later = max(later, n)
+        return None
+
     def _max_answered(self, rev: str) -> int:
         """The highest request number answered up to `rev`, from the Request trailers of its commits."""
         try:
             commits = self.repo.log(rev, n=1 << 30)
         except RuntimeError:  # no such commit: nothing answered
             return 0
-        return max((_req_num(r.strip()) for _, body in commits for r in _trailers(body).get("Request", "").split(",")),
-                   default=0)
+        return _max_req(commits)
 
     def _legacy_request_text(self, rid: str, source: str, states: Dict[str, State]) -> str:
         """Text of a request whose answer has no user.txt (written before every request kept one).
@@ -780,6 +819,11 @@ def _trailers(body: str) -> Dict[str, str]:
             if k and not k[0].isspace():
                 out[k.strip()] = v.strip()
     return out
+
+
+def _max_req(commits: List[Tuple[str, str]]) -> int:
+    return max((_req_num(r.strip()) for _, body in commits for r in _trailers(body).get("Request", "").split(",")),
+               default=0)
 
 
 def _req_num(cid: str) -> int:
