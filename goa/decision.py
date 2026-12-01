@@ -373,18 +373,37 @@ _YES = (r"반영|응|네|예|맞아|그래|여기|같이|합쳐|포함|진행 �
         r"|\b(?:yes|yeah|yep|sure|ok|okay|apply|same|this one|current|merge|include|add it)\b")
 
 # Which of two values a reply picks: by naming one, by turning the other down, or by its place in the question.
-_FIRST = r"\b(?:the )?(?:first|former)(?: one| option| value)?\b|첫 ?번째|첫째|전자|앞(?:의|에| ?것| ?거)"
-_SECOND = r"\b(?:the )?(?:second|latter)(?: one| option| value)?\b|두 ?번째|둘째|후자|뒤(?:의|에| ?것| ?거)"
-_NOT_BEFORE = r"(?:\bnot|\binstead of|\brather than|\bno)\s+(?:the\s+)?$"
-_NOT_AFTER = r"\s*(?:은|는|이|가|을|를)?\s*(?:말고|아니고|아니라|빼고|대신)"
+# "The ... one" in Korean with what it takes ("쪽이요", "걸로", "거는"), not the start of a longer word ("거리").
+_ONE = r" ?(?:쪽|걸|것|거)(?:으로|로)?(?:이?요|이에요|예요|입니다|[이가은는을를도])?(?![가-힣])"
+_NOT_BEFORE = r"(?:\bnot|\binstead of|\bthan|\bover|\bno)\s+(?:the\s+)?$"
+_NOT_AFTER = (r"(?: ?(?:번|안))?(?: ?(?:쪽|걸|것|거))?\s*(?:은|는|이|가|을|를)?"
+              r"\s*(?:말고|아니고|아니라|빼고|대신|보다)")
+# A mark is one letter or digit of a value ("Hotel B", "숙소 2"). On its own it is also an article or a count
+# ("book a room", "2박", "2번 출구"), so it names the value only where the reply chooses with it: before a word
+# of choosing ("B로", "B 쪽이요", "2번 걸로", "B please") or closing the sentence ("go with B").
+_MARK = r"(?<![a-z0-9])[a-z0-9](?![a-z0-9])"
+_CHOSEN = (rf"(?: ?(?:번|안))?(?:{_ONE}|(?:으로|로|이?요|이에요|예요|입니다|이|(?<![번안\d])가)+(?![가-힣])"
+           r"|,? (?:please|thanks|works|sounds|looks|is(?! not\b)|it is|for me)\b|\s*(?:[.!~](?!\w)|$))")
+_POINTED = rf"(?={_CHOSEN}|{_NOT_AFTER})"
+_FIRST = (r"\b(?:the )?(?:first|former|1st)(?: one| option| value)?\b|\bthe earlier one\b"
+          r"|\b(?:option|choice) ?1\b|#1\b|^\W*1\W*$"
+          rf"|첫 ?번째|첫째|전자|앞(?:(?:의|에)?{_ONE}|의|에)|(?:먼저|처음)(?:에)?(?: 말한| 나온)?{_ONE}"
+          rf"|(?<![a-z0-9])1 ?번(?:째|{_POINTED})")
+_SECOND = (r"\b(?:the )?(?:second|latter|2nd)(?: one| option| value)?\b|\bthe (?:later|last) one\b"
+           r"|\b(?:option|choice) ?2\b|#2\b|^\W*2\W*$"
+           rf"|두 ?번째|둘째|후자|뒤(?:(?:의|에)?{_ONE}|의|에)|(?:나중|마지막)(?:에)?(?: 말한| 나온)?{_ONE}"
+           rf"|(?<![a-z0-9])2 ?번(?:째|{_POINTED})")
 
 
 def _names(value: Any, other: Any) -> List[str]:
-    """How a reply may name `value`: its head (before a parenthesis) and its words the other value lacks."""
+    """Patterns for how a reply may name `value`: its head (before a parenthesis), its words the other value
+    lacks, and its marks the other value lacks where the reply chooses with them."""
     v, o = str(value).lower(), str(other).lower()
-    head = v.split("(")[0].strip()
-    theirs = set(re.findall(r"[^\W_]+", o))
-    return _uniq_list([head] + [w for w in re.findall(r"[^\W_]+", v) if w not in theirs and len(w) >= 2])
+    theirs = set(re.findall(r"[^\W_]+", o)) | set(re.findall(_MARK, o))
+    words = [v.split("(")[0].strip()] + [w for w in re.findall(r"[^\W_]+", v) if w not in theirs and len(w) >= 2]
+    return _uniq_list(
+        [rf"(?<![^\W_]){re.escape(w)}(?![a-z0-9])" for w in words if w and not re.fullmatch(_MARK, w)]
+        + [rf"(?<![a-z0-9]){m}(?![a-z0-9]){_POINTED}" for m in re.findall(_MARK, v) if m not in theirs])
 
 
 def _uniq_list(items: Iterable[str]) -> List[str]:
@@ -395,11 +414,11 @@ def _uniq_list(items: Iterable[str]) -> List[str]:
     return out
 
 
-def _said(text: str, names: List[str]) -> Tuple[bool, bool]:
-    """(named as wanted, named as turned down) for a value called by any of `names`."""
+def _said(text: str, patterns: Iterable[str]) -> Tuple[bool, bool]:
+    """(said as wanted, said as turned down) for what any of `patterns` finds in a reply."""
     yes = no = False
-    for n in names:
-        for m in re.finditer(rf"(?<![^\W_]){re.escape(n)}(?![a-z0-9])", text):
+    for p in patterns:
+        for m in re.finditer(p, text):
             if re.search(_NOT_BEFORE, text[:m.start()]) or re.match(_NOT_AFTER, text[m.end():]):
                 no = True
             else:
@@ -410,15 +429,13 @@ def _said(text: str, names: List[str]) -> Tuple[bool, bool]:
 def picked(text: str, first: Any, second: Any) -> int:
     """0 when a reply picks neither of two values (or both), 1 for the first, 2 for the second."""
     t = text.lower()
-    a_yes, a_no = _said(t, _names(first, second))
-    b_yes, b_no = _said(t, _names(second, first))
-    a, b = a_yes or b_no, b_yes or a_no
-    if a != b:
-        return 1 if a else 2
-    if not (a_yes or b_yes or a_no or b_no):
-        f, s = bool(re.search(_FIRST, t)), bool(re.search(_SECOND, t))
-        if f != s:
-            return 1 if f else 2
+    # what a value is called comes before its place in the question: with "숙소 2" and "숙소 3", "2번" is 숙소 2
+    for one, two in ((_names(first, second), _names(second, first)), ([_FIRST], [_SECOND])):
+        a_yes, a_no = _said(t, one)
+        b_yes, b_no = _said(t, two)
+        a, b = a_yes or b_no, b_yes or a_no
+        if a or b:
+            return 0 if a and b else 1 if a else 2
     return 0
 
 
@@ -460,6 +477,7 @@ class LocalDecision(DecisionModel):
                 # a question asks for something new; only a reply naming one value settles the conflict
                 first, second = st["values"][name]
                 n = 0 if asks else picked(text, first, second)
+                _log.debug("local %s %d of (%s | %s): asks=%s", name, n, first, second, asks)
                 out[name] = {"choice": keys[n] if n < len(keys) else keys[0], "confidence": 0.9}
             elif name == "clarify":
                 pick = keys[-1] if re.search(_SEPARATE, text) else (keys[0] if re.search(_YES, text) else keys[-1])

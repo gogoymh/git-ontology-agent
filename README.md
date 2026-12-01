@@ -236,7 +236,7 @@ A three-way merge, claim by claim, between the base, `main` and the request bran
 1. A claim changed on one side only, or to the same value on both sides, is taken as is.
 2. A claim changed differently on both sides is settled by the type rules (②).
 3. Only one case has no rule: two independent requests change the same Assumption or Decision differently. A `noul` then asks *"does the later request change the intent of the earlier one?"* At `≥ 0.7` the later value wins; otherwise both are kept and the final answer asks you.
-4. Your reply settles it. A neutral `choice` (`k1` neither, `k2` the earlier value, `k3` the later one) reads the reply; at `≥ 0.8` the picked value is confirmed on a new `req/<n>` branch (`Chooses: trip.city`), only the claims built on it are marked `invalid` and redone, and the branch merges into `main`. Below that it asks again; a reply that picks neither is a new request.
+4. Your reply settles it. A neutral `choice` (`k1` neither, `k2` the earlier value, `k3` the later one) reads the reply, whether it names a value, a mark in it or its place ("Daegu", "B로 가자", "2번으로", "the second one"); at `≥ 0.8` the picked value is confirmed on a new `req/<n>` branch (`Chooses: trip.city`), only the claims built on it are marked `invalid` and redone, and the branch merges into `main`. Below that it asks again; a reply that picks neither is a new request.
 
 A branch is not merged while any of its claims is still `invalid` (it waits for the redo), and a cancelled branch is never merged. Thresholds live in `policy.yaml`, versioned in the same repository.
 
