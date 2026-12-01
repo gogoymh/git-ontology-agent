@@ -1,6 +1,7 @@
 """The engine: requests become branches, follow-ups are judged by a decision model,
 interim answers read the branch, the final answer reads the merge commit.
 
+    0 conflict left?  (decision)  a reply picking a value main holds as conflict confirms it; its dependents are redone
     1 open request?   (git)       no -> a cancel (k4) or progress check (k5) is answered from main; else branch req/<n>, go to 4
     2 relation        (decision)  supplement k1 / correction k2 / independent k3 / cancel k4 / progress k5
     3 interim answer  (LLM)       from the branch head as it is right now
@@ -58,6 +59,7 @@ class Task:
     requests: List[str] = field(default_factory=list)
     title: str = ""
     finalized: bool = False
+    picked: List[Tuple[str, Any]] = field(default_factory=list)   # (label, value) the user chose for a conflict
 
     @property
     def req(self) -> str:
@@ -119,6 +121,9 @@ class Agent:
             open_ = self.open_tasks()
             _log.info("submit %s (%d open): %s", req, len(open_), text)
             if not open_:
+                settled = self._choose(text, self.n)
+                if settled is not None:
+                    return settled
                 rel, conf = self._idle_relation(text)
                 if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
                     return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
@@ -277,6 +282,88 @@ class Agent:
         self._step(task.branch, f"{task.req}: open")
         self.tasks.append(task)
         return task, [ack]
+
+    def _choose(self, text: str, n: int) -> Optional[List[Answer]]:
+        """A reply to the question a final answer asked about a conflict main still holds.
+
+        Each conflict asked about is a neutral choice: k1 picks neither value, k2 the earlier, k3 the later.
+        A pick at the relation threshold or above settles it on a new req/<n> branch; a pick below it asks
+        again and changes nothing. None when the message picks nothing: it is a request of its own."""
+        held = self.repo.read_state("main").held()
+        if not held:
+            return None
+        questions: Dict[str, Any] = {}
+        values: Dict[str, List[Any]] = {}
+        for i, c in enumerate(held, 1):
+            a, b = c.alternatives[0], c.alternatives[-1]
+            values[f"pick{i}"] = [a, b]
+            questions[f"pick{i}"] = {
+                "type": "choice",
+                "instructions": f"The user was asked which value to keep for '{c.label or c.id}'. "
+                                "What does the new message do?",
+                "criteria": {"k1": "It picks neither value: it asks for something else or keeps both open",
+                             "k2": f"It picks {a}", "k3": f"It picks {b}"}}
+        ans = self.decision.decide({"new": text, "values": values}, questions)
+        picks: List[Tuple[Claim, Any]] = []
+        unsure = False
+        for i, c in enumerate(held, 1):
+            a = ans[f"pick{i}"]
+            if a["choice"] == "k1":
+                continue
+            if a["confidence"] < self.policy["relation_confidence"]:
+                unsure = True
+                continue
+            picks.append((c, c.alternatives[0] if a["choice"] == "k2" else c.alternatives[-1]))
+        _log.info("conflict pick for req.%d: %s%s", n, [(c.id, v) for c, v in picks], " (unsure)" if unsure else "")
+        if picks:
+            return self._settle(text, n, picks)
+        if unsure:  # not sure which value was meant: main stays as it is and the question is asked again
+            conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1]) for c in held]
+            return [self._say("interim", {"kind": "choose", "conflicts": conflicts}, None, f"req.{n}", "", 0.0,
+                              source_ref="main", user_text=text)]
+        return None
+
+    def _settle(self, text: str, n: int, picks: List[Tuple[Claim, Any]]) -> List[Answer]:
+        """Confirm the picked values on a new req/<n> branch and invalidate only what depends on them.
+        tick() redoes those claims and merges the branch, then the final answer gives the result."""
+        state = self.repo.read_state("main")
+        ids = [c.id for c, _ in picks]
+        base = self.repo.rev("main")
+        req = f"req.{n}"
+        skill = self._redoer(text, state, ids)
+        task = Task(n, text, skill, base, requests=[req], title=self._chosen_title(skill, text, picks[0][0]),
+                    picked=[(c.label or c.id, v) for c, v in picks])
+        self.repo.branch(task.branch, "main")
+        self.clock += 1
+        state.put(Claim(req, REQUEST, text, req, label=task.title, at=self.clock))
+        for c, v in picks:
+            chosen = Claim.from_dict(c.to_dict())
+            chosen.value, chosen.status, chosen.alternatives = v, CONFIRMED, []
+            chosen.from_, chosen.at = req, self.clock
+            state.put(chosen)
+        invalid = state.invalidate(ids)
+        self.repo.commit_state(task.branch, state, "; ".join(f"{c.id}: choose ({_short(v)})" for c, v in picks), {
+            "Request": req, "Branch": task.branch, "Base": self.repo.short(base), "Chooses": ", ".join(ids),
+            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name})
+        self._step(task.branch, f"{req}: choose")
+        self.tasks.append(task)
+        _log.info("req.%d settles %s, redoing %s with %s", n, ids, invalid, skill.name)
+        facts = {"kind": "chosen", "chosen": task.picked,
+                 "redoing": _uniq(state.get(i).label or i for i in invalid)}
+        return [self._say("interim", facts, task, req, "", 1.0)]
+
+    def _redoer(self, text: str, state: State, ids: List[str]) -> Skill:
+        """The skill that redoes what a choice invalidates: the one producing those claims, else the one
+        the reply routes to. A request no skill owns does no work, so nothing is said to be unhandled."""
+        hit = set(ids) | set(state.dependents(ids))
+        for s in self.skills:
+            if hit & set(s.produces):
+                return s
+        skill = self._route(text)
+        return Skill(self.lang) if isinstance(skill, UnownedSkill) else skill
+
+    def _chosen_title(self, skill: Skill, text: str, claim: Claim) -> str:
+        return skill.title(text) if skill.owns(text) else (claim.label or claim.id)
 
     def _idle_relation(self, text: str) -> Tuple[str, float]:
         """What a message sent with nothing open asks for: a stop (k4) or a progress check (k5) with its
@@ -467,8 +554,11 @@ class Agent:
         first = {t.req for t in roots}
         base = self.repo.read_state(roots[0].base)
         own = self._own(roots, merged)
+        involved = own | {c.id for t in roots for c in self.repo.read_state(t.branch) if c.from_ in t.requests}
+        # a decision left in conflict shows both values; only the conflicts the others are built on are asked
         plan = [(c.label or c.id, c.value if c.status != CONFLICT else " / ".join(map(str, c.alternatives)))
-                for c in merged if c.id in own and c.type == DECISION and c.status in (CONFIRMED, CONFLICT)]
+                for c in merged if c.type == DECISION and (c.id in own and c.status == CONFIRMED
+                                                           or c.id in involved and c.status == CONFLICT)]
         lookup = not plan  # a lookup ends in findings, not decisions ("what time is the meeting?")
         if lookup:
             plan = [(c.label or c.id, c.value) for c in merged
@@ -479,11 +569,9 @@ class Agent:
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
                 prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
-        involved = own | {c.id for t in roots for c in self.repo.read_state(t.branch) if c.from_ in t.requests}
-        conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
-                     for c in merged if c.id in involved and c.status == CONFLICT and len(c.alternatives) >= 2]
+        conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1]) for c in merged.held() if c.id in involved]
         noted = self._noted(merged, reqs)
-        facts = {"kind": "final", "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
+        facts = {"kind": "final", "chosen": [p for t in roots for p in t.picked], "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
                  "requests": [t.text for t in roots], "unhandled": _unhandled(roots)}
         for t in roots:
@@ -628,6 +716,13 @@ class Agent:
             requests.insert(0, req_id)
         open_trailers = _trailers(commits[-1][1])
         independent = open_trailers.get("Relation", "").startswith("k3")
+        chooses = [i.strip() for i in open_trailers.get("Chooses", "").split(",") if i.strip()]
+        if chooses:  # a reply that settled a conflict: what it picked is redone by the skill producing it
+            picked = [state.get(i) for i in chooses if state.get(i) is not None]
+            skill = self._redoer(text, state, chooses)
+            return Task(n=n, text=text, skill=skill, base=base, status=status, requests=requests,
+                        title=self._chosen_title(skill, text, picked[0]) if picked else text,
+                        picked=[(c.label or c.id, c.value) for c in picked])
         skill = self._route(text)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):

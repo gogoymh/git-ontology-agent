@@ -171,8 +171,11 @@ class SamePlan(Base):
         final = agent.run()[-1].text
         self.assertIn("Your requests disagree on the hotel: Hotel A (2 nights, ₩180,000) or Hotel C (2 nights, ₩420,000)?",
                       final)
-        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan).", final)
+        # the plan shows both values where the requests disagree; only the hotel is asked, the total follows it
+        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel A (2 nights, ₩180,000) / Hotel C (2 nights, "
+                      "₩420,000) → total ₩460,000 (within the ₩500,000 budget) / total ₩700,000.", final)
         self.assertNotIn("disagree on the KTX", final)
+        self.assertNotIn("disagree on the total", final)
         self.assertIn("Conflicts: 2 (2 unresolved)", agent.repo.git("log", "--merges", "--format=%B", "main"))
 
     def test_a_lookup_asked_twice_is_answered_twice(self):
