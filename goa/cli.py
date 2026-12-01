@@ -374,6 +374,31 @@ def _existing_repo(path: str):
     return Repo(abspath)
 
 
+def cmd_bench(args) -> int:
+    """OpenAI-compatible server for tool-use benchmarks (MultiVerse): `goa bench`, then
+    `multiverse eval --agent_model goa`."""
+    from . import bench
+
+    if args.print_config:
+        print(json.dumps(bench.registry_config(args.alias), indent=2))
+        return 0
+    try:
+        upstream = bench.make_upstream(args.llm, args.upstream, args.model)
+    except (ValueError, RuntimeError) as e:
+        print(_c("31", f"goa bench: {e}"), file=sys.stderr)
+        return 2
+    root = args.repo or tempfile.mkdtemp(prefix="goa-bench-")
+    b = bench.Bench(upstream, root, decision=args.decision, lang=args.lang or "en")
+
+    def ready(server):
+        host, port = server.server_address[:2]
+        print(f"goa bench: serving `{bench.SERVED}` on http://{host}:{port}/v1 "
+              f"(upstream {upstream.name}/{upstream.model}, conversations in {root})", flush=True)
+
+    bench.run(b, args.host, args.port, ready)
+    return 0
+
+
 def cmd_log(args) -> int:
     repo = _existing_repo(args.repo)
     if repo is None or not repo.rev("main"):
@@ -488,6 +513,21 @@ def main(argv=None) -> int:
                         "(env GOA_DEMO_DELAY; default 0.8 on a terminal, 0 otherwise)")
     common(d, llm_default=os.environ.get("GOA_LLM", "offline"), decision_default=os.environ.get("GOA_DECISION", "local"))
     d.set_defaults(fn=cmd_demo)
+    be = sub.add_parser("bench", help="OpenAI-compatible server so tool-use benchmarks (MultiVerse) can run GOA")
+    be.add_argument("--llm", default=os.environ.get("GOA_LLM", "openrouter"),
+                    help="OpenAI-compatible upstream that calls the tools: openai, xai, meta or openrouter[:model]")
+    be.add_argument("--upstream", default="", metavar="URL",
+                    help="any Chat Completions base URL instead (e.g. http://127.0.0.1:8000/v1); key in GOA_UPSTREAM_API_KEY")
+    be.add_argument("--model", default="", help="model name for --upstream")
+    be.add_argument("--decision", default="local", help="decision model that routes the user turns (default local)")
+    be.add_argument("--lang", default="en", help="language of the GOA ledger (default en)")
+    be.add_argument("--repo", default="", help="folder for the per-conversation git repos (default: a temp folder)")
+    be.add_argument("--host", default="127.0.0.1")
+    be.add_argument("--port", type=int, default=8777, help="MultiVerse looks for a self-served model here (default 8777)")
+    be.add_argument("--print-config", action="store_true",
+                    help="print the MultiVerse model file (multiverse/model_registry/configs/goa.json) and exit")
+    be.add_argument("--alias", default="goa", help="alias in the printed model file, for --agent_model")
+    be.set_defaults(fn=cmd_bench)
     lg = sub.add_parser("log", help="show the conversation as a git graph")
     lg.add_argument("--repo", default=".goa")
     lg.add_argument("-n", type=int, default=60)
