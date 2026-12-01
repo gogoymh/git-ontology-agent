@@ -536,7 +536,8 @@ def main(argv=None) -> int:
                                     "progress first and a quit command stops now; both end on a done event that "
                                     "carries the clarifying question still waiting for a reply. If three steps "
                                     "fail in a row at end of input, it gives up: the last line is an error event "
-                                    "and the exit code is 1.")
+                                    "and the exit code is 1. So does a message that failed and was not sent again "
+                                    "and applied before end of input, once the rest of the work is done.")
     common(sv, ".goa")
     sv.add_argument("--history", type=int, default=HISTORY_LIMIT, metavar="N",
                     help=f"answers replayed at start (default {HISTORY_LIMIT}; 0 = none)")

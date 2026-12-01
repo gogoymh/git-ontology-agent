@@ -17,12 +17,14 @@ Out:
     step      {branch, subject}            after every work commit
     tasks     {open: [{n, title, branch}], pending}  whenever the open requests or the pending question
               change; open [] means idle, pending as in ready
-    submitted {}                           the message is judged and applied
+    submitted {}                           the message is handled: judged and applied, or an error came first
     log       {text}
     state     {ref, sha, claims, open, cancelled, policy}
     error     {message}                    a command or a step failed and serve goes on. As the last line it means
               serve gave up: at end of input three steps failed in a row, so the work is not finished, no
-              `done` follows and the exit code is 1, as when `goa ask --json` fails
+              `done` follows and the exit code is 1, as when `goa ask --json` fails. A message that failed
+              and was not sent again and applied before end of input ends serve the same way, once the
+              rest of the work is finished
     done      {pending}                    the last line: when `goa serve` stops, at end of input and on quit alike,
               and when `goa ask --json` ends without an error; pending as in ready, so the next message is
               known to answer it without remembering the last tasks event. The exit code is 0
@@ -35,7 +37,7 @@ import json
 import sys
 import threading
 import time
-from typing import IO, Any, Dict, Iterator, Optional
+from typing import IO, Any, Dict, Iterator, Optional, Set
 
 from . import __version__, log
 from .agent import NAMES, Agent, Answer
@@ -126,6 +128,7 @@ class Server:
         self.last: Dict[str, Any] = {"open": [], "pending": None}
         self.tasks_lock = threading.Lock()
         self.errors = 0   # consecutive failed ticks
+        self.unapplied: Set[str] = set()   # messages whose submit failed, until the same text is applied
         self.history_limit = history_limit
         self.oldest = ""   # the oldest answers commit sent so far; a history command pages back from it
 
@@ -223,8 +226,14 @@ class Server:
                     try:
                         self.agent.submit(text)
                     except Exception as e:
-                        _log.error("submit failed: %s", e)
+                        self.unapplied.add(text.strip())
+                        _log.error("submit failed (%d not applied): %s", len(self.unapplied), e)
                         self.ev.emit("error", message=str(e))
+                    else:
+                        if text.strip() in self.unapplied:
+                            self.unapplied.discard(text.strip())
+                            _log.info("a failed message was sent again and applied (%d not applied)",
+                                      len(self.unapplied))
                 self.ev.emit("submitted")
                 self.tasks()
         else:
@@ -249,12 +258,18 @@ class Server:
         if not quit_now:  # end of input: finish the work in progress, like a pipe expects
             while self.agent.busy() and not self.agent.pending and worker.is_alive() and self.errors < GIVE_UP:
                 time.sleep(0.05)
+            reasons = []
             if self.agent.busy() and not self.agent.pending:  # not finished, and no question to wait on
-                gave_up = f"{GIVE_UP} steps failed in a row" if self.errors >= GIVE_UP else "the worker stopped"
+                reasons.append(f"{GIVE_UP} steps failed in a row" if self.errors >= GIVE_UP else "the worker stopped")
+            if self.unapplied:  # like `goa ask --json` whose message failed: the input was not all taken
+                n = len(self.unapplied)
+                reasons.append(f"{n} message{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} not applied")
+            gave_up = "; ".join(reasons)
         self.stop.set()
         worker.join(timeout=STOP_WAIT)
         self.tasks()
         if gave_up:  # like a failed `goa ask --json`: the last line is an error, no `done`, exit code 1
+            # quit skips this: it asks to stop now, so a message left unapplied ends on `done` like unfinished work
             left_open = ", ".join(t.branch for t in self.agent.open_tasks())
             _log.error("serve gave up at end of input: %s, left open: %s", gave_up, left_open or "none")
             self.ev.emit("error", last=True, message=f"gave up at end of input: {gave_up}"
