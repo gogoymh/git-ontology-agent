@@ -24,7 +24,9 @@ Out:
               serve gave up: at end of input three steps failed in a row, so the work is not finished, no
               `done` follows and the exit code is 1, as when `goa ask --json` fails. A message that failed
               and was not sent again and applied before end of input ends serve the same way, once the
-              rest of the work is finished
+              rest of the work is finished. A message whose start failed after its "started" answer was
+              closed first: req/<n> became cancelled/req/<n>, main is untouched and an interim answer says
+              it could not start, so the same message sent again starts over as req/<n+1>
     done      {pending}                    the last line: when `goa serve` stops, at end of input and on quit alike,
               and when `goa ask --json` ends without an error; pending as in ready, so the next message is
               known to answer it without remembering the last tasks event. The exit code is 0
