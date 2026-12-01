@@ -340,7 +340,7 @@ R2 › Oh, keep the budget under 500,000 won
 - **It reads like a chat.** Interim answers are amber `◐`, final answers green `●`, and each names the commit it was written from.
 - **Connect once.** The first run lists your sign-ins and API keys; pick one with ↑↓ and enter and it is remembered. `/connect` switches later, `/log` shows the git graph.
 - **Picks up where you left off.** A restart replays the last 50 turns from git and fills ↑↓ with your past messages; `/history [N]` loads older ones. A question GOA asked that you have not answered yet stays pinned above the prompt, which says your next message answers it.
-- **No surprises.** Without Node.js 22+ or a built UI, `goa` falls back to the plain-text `goa chat`. From a clone, `goa ui` builds it once (`npm --prefix ui install`). The UI logs to `GOA_UI_LOG` (default `<tmp>/goa-ui.log`).
+- **No surprises.** Without Node.js 22+ or a built UI, `goa` falls back to the plain-text `goa chat`, which opens with any question you have not answered yet; `goa ask` says in one line when it takes your message as that reply. From a clone, `goa ui` builds it once (`npm --prefix ui install`). The UI logs to `GOA_UI_LOG` (default `<tmp>/goa-ui.log`).
 
 Other front ends can drive the same engine: `goa serve` reads `{"type": "submit", "text": "..."}` lines on stdin and writes `ready`, `history`, `user`, `answer`, `step`, `tasks`, `state` and `error` events (`{"type": "history", "limit": N}` pages back; `{"type": "state", "ref": "main"}` inspects claims) as JSON lines, with logs on stderr. While a clarifying question waits for a reply, also after a restart, `ready` and `tasks` carry it as `pending` (`{"n": 2, "question": "..."}`, otherwise `null`).
 

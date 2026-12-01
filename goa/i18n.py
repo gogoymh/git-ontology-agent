@@ -1,4 +1,4 @@
-"""Language detection and small locale helpers (Korean particles, ordinals, money)."""
+"""Language detection, the plain-text CLI notices and small locale helpers (Korean particles, ordinals, money)."""
 from __future__ import annotations
 
 import locale
@@ -19,6 +19,21 @@ def detect(explicit: str = "") -> str:
 
 def template_lang(lang: str) -> str:
     return lang if lang in SUPPORTED else "en"
+
+
+# What the plain-text front ends (`goa chat`, `goa ask`) say about a clarifying question that still waits for a
+# reply. The request number stands in the label next to it (`? R2`), so the sentences only point at the question.
+NOTICES = {
+    "reply_next": {"en": "Your next message answers this question.",
+                   "ko": "다음 메시지가 이 질문의 답변으로 쓰입니다."},
+    "reply_taken": {"en": "Your message answers this question: {question}",
+                    "ko": "이 메시지가 이 질문의 답변으로 쓰입니다: {question}"},
+}
+
+
+def notice(key: str, lang: str, **values: str) -> str:
+    """A CLI notice in `lang`; languages without a template read the English one."""
+    return NOTICES[key][template_lang(lang)].format(**values)
 
 
 def _has_batchim(word: str) -> bool:
