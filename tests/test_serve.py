@@ -29,6 +29,24 @@ Agent.tick = tick
 serve.RETRY_WAIT = 0.01   # the 2 s between tries is not what the tests measure
 sys.exit(cli.main(sys.argv[1:]))
 """
+# A real `goa serve` whose submits numbered in FAIL_SUBMITS (1 is the first) raise, like a provider that is missing.
+SUBMIT_FAILS = """import os, sys
+from goa import cli
+from goa.agent import Agent
+
+submit, calls = Agent.submit, []
+fail = {int(n) for n in os.environ["FAIL_SUBMITS"].split(",") if n}
+
+def flaky(self, text):
+    calls.append(text)
+    if len(calls) in fail:
+        raise RuntimeError("claude is not installed")
+    return submit(self, text)
+
+Agent.submit = flaky
+sys.exit(cli.main(sys.argv[1:]))
+"""
+MEETING = "What time is tomorrow's meeting?"
 
 
 class Case(unittest.TestCase):
@@ -315,6 +333,94 @@ class GiveUpDocs(unittest.TestCase):
             cli.main(["serve", "--help"])
         self.assertIn("If three steps fail in a row at end of input, it gives up: the last line is an error event "
                       "and the exit code is 1.", " ".join(out.getvalue().split()))
+
+
+class Unapplied(Case):
+    """A message whose submit fails is not taken. At end of input `goa serve` says so the way `goa ask --json` does
+    when its message fails: the last line is an error, no `done` follows, the exit code is 1. Sending the same
+    message again and having it applied clears it, and quit stops now, so both end on `done` with code 0."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["GOA_CLAUDE_BIN"] = "goa-missing-claude"                 # `claude` is not installed
+
+    def run_goa(self, argv, lines=()):
+        """A real `goa` process fed these lines, then end of input: the process and its events."""
+        p = subprocess.run(argv, input="".join(l + "\n" for l in lines), capture_output=True, text=True,
+                           env=self.env, cwd=self.tmp, timeout=120)
+        return p, [json.loads(l) for l in p.stdout.splitlines()]          # stdout stays pure JSON
+
+    def without_claude(self):
+        """`goa serve --llm claude-code` with one message and no `claude` to run it."""
+        return self.run_goa(self.argv("--llm", "claude-code"), [json.dumps({"type": "submit", "text": TRIP})])
+
+    def flaky(self, *lines, fail="1"):
+        """An offline `goa serve` whose submits numbered in `fail` raise."""
+        self.env["FAIL_SUBMITS"] = fail
+        return self.run_goa(self.argv("--llm", "offline", "--decision", "local", run=("-c", SUBMIT_FAILS)), lines)
+
+    def test_a_message_never_applied_ends_on_an_error_line_with_code_1(self):
+        p, events = self.without_claude()
+        self.assertEqual(p.returncode, 1, p.stderr)
+        errors = [e["message"] for e in events if e["type"] == "error"]
+        self.assertIn("goa-missing-claude is not installed", errors[0])
+        self.assertEqual(events[-1], {"type": "error", "message": "gave up at end of input: 1 message was not applied"})
+        self.assertNotIn("done", [e["type"] for e in events])
+        self.assertIn("goa.serve: serve gave up at end of input: 1 message was not applied, left open: none", p.stderr)
+
+    def test_ask_json_ends_the_same_way(self):
+        serve_p, served = self.without_claude()
+        ask_p, asked = self.run_goa([sys.executable, "-m", "goa", "ask", "--json", "--lang", "en", "--repo",
+                                     os.path.join(self.tmp, "ask"), "--llm", "claude-code", TRIP])
+        self.assertEqual((serve_p.returncode, ask_p.returncode), (1, 1), serve_p.stderr + ask_p.stderr)
+        self.assertEqual((served[-1]["type"], asked[-1]["type"]), ("error", "error"))
+        self.assertNotIn("done", [e["type"] for e in served + asked])
+        self.assertEqual([e["message"] for e in served if e["type"] == "error"][0], asked[-1]["message"])
+
+    def test_the_same_message_sent_again_and_applied_ends_on_done_with_code_0(self):
+        p, events = self.flaky(TRIP, json.dumps({"type": "submit", "text": f"  {TRIP}"}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([e["message"] for e in events if e["type"] == "error"], ["claude is not installed"])
+        self.assertEqual([e["kind"] for e in events if e["type"] == "answer"][-1], "final")
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+        self.assertIn("goa.serve: a failed message was sent again and applied (0 not applied)", p.stderr)
+
+    def test_quit_after_a_failed_message_ends_on_done_with_code_0(self):
+        p, events = self.flaky(TRIP, json.dumps({"type": "quit"}))
+        self.assertEqual(p.returncode, 0, p.stderr)                      # quit asks to stop now
+        self.assertEqual([e["message"] for e in events if e["type"] == "error"], ["claude is not installed"])
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+
+    def test_the_work_taken_is_finished_before_the_last_error(self):
+        p, events = self.flaky(TRIP, MEETING)                             # the trip fails, the meeting is taken
+        self.assertEqual(p.returncode, 1, p.stderr)
+        final = [e for e in events if e["type"] == "answer"][-1]
+        self.assertEqual((final["kind"], final["text"]), ("final", "Here is what I found: Tomorrow's meeting at 2:00 PM."))
+        self.assertEqual([e["open"] for e in events if e["type"] == "tasks"][-1], [])    # nothing left open
+        self.assertEqual(events[-1], {"type": "error", "message": "gave up at end of input: 1 message was not applied"})
+        self.assertNotIn("done", [e["type"] for e in events])
+
+
+class UnappliedDocs(unittest.TestCase):
+    def test_readme_says_a_message_not_applied_ends_on_an_error_line(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("A message that fails, for example when `claude` is not installed, ends `goa serve` the same "
+                      "way at end of input, after the rest of the work is done, unless the same message was sent "
+                      "again and applied. `{\"type\": \"quit\"}` stops now and still ends on `done` with exit code 0.",
+                      readme)
+
+    def test_serve_lists_the_last_error_for_a_message_not_applied(self):
+        self.assertIn("`done` follows and the exit code is 1, as when `goa ask --json` fails. A message that failed "
+                      "and was not sent again and applied before end of input ends serve the same way, once the rest "
+                      "of the work is finished", " ".join(serve.__doc__.split()))
+
+    def test_serve_help_says_a_message_not_applied_exits_with_code_1(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
+                mock.patch.object(cli.env, "load", lambda p: []):          # keep a local .env out of os.environ
+            cli.main(["serve", "--help"])
+        self.assertIn("So does a message that failed and was not sent again and applied before end of input, once "
+                      "the rest of the work is done.", " ".join(out.getvalue().split()))
 
 
 if __name__ == "__main__":
