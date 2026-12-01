@@ -1,6 +1,7 @@
 """The plain-text front ends say when a clarifying question still waits in git: `goa chat` shows it when it
 opens, and `goa ask` says that its first message was taken as the reply. When a run asks back itself, `goa ask`
-ends on a notice and `goa chat` puts it right under the question. Each one runs as a new process."""
+ends on a notice and `goa chat` puts it right under the question. Each one runs as a new process.
+The JSON front ends end on one `done` line instead: `goa ask --json`, and `goa serve` at end of input and on quit."""
 import contextlib
 import io
 import json
@@ -10,11 +11,12 @@ import string
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from goa import Agent, cli, i18n
+from goa import Agent, cli, i18n, serve
 
 ROOT = Path(__file__).resolve().parent.parent
 TRIP = {"en": "Plan my Busan business trip next week", "ko": "다음 주 부산 출장 일정 짜줘"}
@@ -207,14 +209,128 @@ class Done(Case):
         self.assertNotIn("done", [e["type"] for e in events])
 
 
+class Serve(Case):
+    def serve(self, *lines):
+        """One `goa serve` process: write the lines (a str is a message, a dict a command), close stdin; its events."""
+        sent = "".join(json.dumps(l if isinstance(l, dict) else {"type": "submit", "text": l}) + "\n" for l in lines)
+        return [json.loads(line) for line in self.goa("serve", stdin=sent)]              # every line parses
+
+    def ends_on_done(self, events, pending):
+        self.assertEqual(events[-1], {"type": "done", "pending": pending})
+        self.assertEqual([e["type"] for e in events].count("done"), 1)
+        tasks = [e for e in events if e["type"] == "tasks"]
+        self.assertEqual(tasks[-1]["pending"] if tasks else None, pending)                # as the last tasks said
+
+
+class ServeDone(Serve):
+    """`goa serve` ends on the same `done` line as `goa ask --json` when its input ends."""
+
+    def test_end_of_input_finishes_the_work_and_ends_on_done_with_null(self):
+        events = self.serve(TRIP["en"])
+        self.ends_on_done(events, None)
+        self.assertEqual([e["kind"] for e in events if e["type"] == "answer"][-1], "final")   # the work came first
+        self.assertEqual([e["open"] for e in events if e["type"] == "tasks"][-1], [])
+
+    def test_a_question_left_waiting_is_in_done(self):
+        events = self.serve(TRIP["en"], UMBRELLA["en"])
+        self.ends_on_done(events, {"n": 2, "question": QUESTION["en"]})
+        self.assertEqual(self.waiting()["n"], 2)
+        again = self.serve("yes, apply it")                              # the next start takes the reply
+        self.assertEqual(again[0]["pending"], {"n": 2, "question": QUESTION["en"]})
+        self.ends_on_done(again, None)
+
+    def test_the_question_in_done_is_in_the_conversation_language(self):
+        self.lang = "ko"
+        self.ends_on_done(self.serve(TRIP["ko"], UMBRELLA["ko"]), {"n": 2, "question": QUESTION["ko"]})
+
+    def test_nothing_sent_and_nothing_asked_is_ready_then_done(self):
+        self.assertEqual([e["type"] for e in self.serve()], ["ready", "done"])
+
+
+class LateStep:
+    """An agent whose step is still running when quit comes in, like a slow LLM call."""
+    llm = type("L", (), {"name": "slow", "model": ""})()
+    decision = type("D", (), {"name": "slow"})()
+    lang, n, pending = "en", 0, None
+    repo = type("R", (), {"path": "/x"})()
+
+    def __init__(self, on_step):
+        self.on_step = on_step
+        self.started, self.release, self.finished = threading.Event(), threading.Event(), threading.Event()
+
+    def busy(self):
+        return not self.finished.is_set()
+
+    def open_tasks(self):
+        return []
+
+    def tick(self):
+        self.started.set()
+        self.release.wait(10)
+        self.on_step("req/1", "late step")
+        self.finished.set()
+
+
+class ServeQuit(Serve):
+    """`{"type": "quit"}` stops now and ends on the same `done` line."""
+
+    def test_quit_with_a_question_waiting_ends_on_done_with_the_question(self):
+        self.asked()
+        self.ends_on_done(self.serve({"type": "quit"}), {"n": 2, "question": QUESTION["en"]})
+        self.assertEqual(self.waiting()["n"], 2)                         # quitting does not answer it
+
+    def test_quit_right_after_a_message_ends_on_done_with_null(self):
+        events = self.serve(TRIP["en"], {"type": "quit"}, MEETING)
+        self.ends_on_done(events, None)
+        self.assertEqual([e["text"] for e in events if e["type"] == "user"], [TRIP["en"]])   # nothing read after quit
+
+    def test_a_step_that_outlives_quit_writes_nothing_after_done(self):
+        out, agents = io.StringIO(), []
+
+        def make(on_answer, on_step):
+            agents.append(LateStep(on_step))
+            return agents[0]
+
+        def lines():
+            self.assertTrue(agents[0].started.wait(10))                  # quit arrives in the middle of a step
+            yield json.dumps({"type": "quit"}) + "\n"
+
+        with mock.patch.object(serve, "STOP_WAIT", 0.05):
+            self.assertEqual(serve.Server(make, lines(), out).run(), 0)
+        self.assertFalse(agents[0].finished.is_set())                    # quit did not wait for the work
+        agents[0].release.set()
+        self.assertTrue(agents[0].finished.wait(10))
+        self.assertEqual([json.loads(l) for l in out.getvalue().splitlines()][1:], [{"type": "done", "pending": None}])
+
+    def test_done_closes_the_event_stream(self):
+        out = io.StringIO()
+        ev = serve.Events(out)
+        for kind in ("step", "done", "step", "done"):
+            ev.emit(kind)
+        self.assertEqual([json.loads(l)["type"] for l in out.getvalue().splitlines()], ["step", "done"])
+
+
 class DoneDocs(unittest.TestCase):
     def test_readme_says_ask_json_ends_on_done(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn('`goa ask --json` writes the same events and ends on `{"type": "done", "pending": ...}`', readme)
 
+    def test_readme_says_serve_ends_on_done_at_end_of_input_and_on_quit(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn('When `goa serve` stops, at end of input or on `{"type": "quit"}`, its last line is '
+                      '`{"type": "done", "pending": ...}`', readme)
+
     def test_serve_lists_the_done_event(self):
-        from goa import serve
-        self.assertRegex(serve.__doc__, r"\n    done      \{pending\}\s+`goa ask --json` only")
+        self.assertRegex(serve.__doc__, r"\n    done      \{pending\}\s+the last line: when `goa serve` stops, "
+                                        r"at end of input and on quit alike,\s+and when `goa ask --json` ends")
+
+    def test_serve_help_names_the_done_event(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
+                mock.patch.object(cli.env, "load", lambda p: []):          # keep a local .env out of os.environ
+            cli.main(["serve", "--help"])
+        text = " ".join(out.getvalue().split())
+        self.assertIn("a quit command stops now; both end on a done event", text)
 
     def test_ask_help_names_the_done_event(self):
         out = io.StringIO()

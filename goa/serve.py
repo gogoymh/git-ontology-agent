@@ -21,8 +21,9 @@ Out:
     log       {text}
     state     {ref, sha, claims, open, cancelled, policy}
     error     {message}
-    done      {pending}                    `goa ask --json` only: its last line when the run ends without an
-              error; pending as in ready, so the next message is known to answer it
+    done      {pending}                    the last line: when `goa serve` stops, at end of input and on quit alike,
+              and when `goa ask --json` ends without an error; pending as in ready, so the next message is
+              known to answer it without remembering the last tasks event
 Logs go to stderr, so stdout stays pure JSON.
 """
 from __future__ import annotations
@@ -39,6 +40,7 @@ from .agent import NAMES, Agent, Answer
 
 _log = log.get("serve")
 GIVE_UP = 3   # at end of input, stop waiting after this many failed ticks in a row
+STOP_WAIT = 5.0   # seconds a stopping serve waits for the step in progress before it writes `done`
 HISTORY_LIMIT = 50
 HISTORY_MAX = 1000   # one history command never replays more answers than this
 
@@ -70,14 +72,19 @@ class Inbox:
 
 
 class Events:
-    """Thread-safe JSON-lines writer."""
+    """Thread-safe JSON-lines writer. `done` closes it, so `done` is always the last line."""
 
     def __init__(self, out: IO[str]):
         self.out, self.lock = out, threading.Lock()
+        self.closed = False
 
     def emit(self, type_: str, **data: Any) -> None:
         line = json.dumps({"type": type_, **data}, ensure_ascii=False)
         with self.lock:
+            if self.closed:  # a step that outlived quit: its commits are in git, the next start replays them
+                _log.debug("dropped %s event after done", type_)
+                return
+            self.closed = type_ == "done"
             self.out.write(line + "\n")
             self.out.flush()
 
@@ -240,9 +247,12 @@ class Server:
             while self.agent.busy() and not self.agent.pending and worker.is_alive() and self.errors < GIVE_UP:
                 time.sleep(0.05)
         self.stop.set()
-        worker.join(timeout=5)
+        worker.join(timeout=STOP_WAIT)
         self.tasks()
-        _log.info("serve stopped (%s)", "quit" if quit_now else "end of input")
+        left = pending(self.agent)
+        _log.info("serve stopped (%s), pending clarification: %s", "quit" if quit_now else "end of input",
+                  f"req.{left['n']}" if left else "none")
+        self.ev.emit("done", pending=left)  # the last line, on quit too: is the next message a reply to a question?
         return 0
 
 

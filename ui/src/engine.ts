@@ -43,6 +43,8 @@ export type EngineEvent =
 	| {type: 'submitted'}
 	| {type: 'log'; text: string}
 	| {type: 'error'; message: string}
+	/** The engine's last line when it stops, at end of input and on quit: the question still waiting, as in `ready`. */
+	| {type: 'done'; pending?: Pending | null}
 	| {type: 'exit'; code: number | null; stderr: string};
 
 export type Command = {type: 'submit'; text: string} | {type: 'log'} | {type: 'history'; limit: number} | {type: 'quit'};
@@ -125,7 +127,7 @@ export function spawnEngine(args: string[], cwd = process.cwd(), stopMs = STOP_M
 		if (!line.trim()) return;
 		try {
 			const e = JSON.parse(line) as EngineEvent;
-			const waits = (e.type === 'ready' || e.type === 'tasks') && e.pending ? ` pending R${e.pending.n}` : '';
+			const waits = (e.type === 'ready' || e.type === 'tasks' || e.type === 'done') && e.pending ? ` pending R${e.pending.n}` : '';
 			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'history' ? ` ${e.items.length} items` : waits}`);
 			emit(e);
 		} catch {
