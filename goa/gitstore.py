@@ -404,6 +404,27 @@ class Repo:
             return res.returncode == 0
         raise RuntimeError(f"git merge-base --is-ancestor {a} {b} failed: {res.stderr.strip()}")
 
+    def merged_into(self, ref: str, branches: List[str]) -> set:
+        """The `branches` whose head `ref` already holds: `ref`'s ancestors are walked once, not once a branch."""
+        if not branches:
+            return set()
+        try:
+            head = self._resolve(ref)
+            heads = {b: self._resolve(b) for b in branches}
+        except RuntimeError:
+            head, heads = None, {}
+        if head and all(heads.values()):
+            ancestors = self._ancestors(head)
+            merged = {b for b, sha in heads.items() if sha in ancestors}
+            _log.debug("merged_into %s: %d of %d branch(es) over %d commit(s)", ref, len(merged), len(branches),
+                       len(ancestors))
+            return merged
+        out = self.git("for-each-ref", "--format=%(refname:short)", "--merged", self._ref(ref),
+                       *(f"refs/heads/{b}" for b in branches))
+        merged = {l for l in out.splitlines() if l} & set(branches)
+        _log.debug("merged_into %s through git: %d of %d branch(es)", ref, len(merged), len(branches))
+        return merged
+
     def merge_base(self, a: str, b: str) -> str:
         x, y = self._resolve(a), self._resolve(b)
         base = self._merge_base(x, y) if x and y else None

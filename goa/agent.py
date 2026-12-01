@@ -577,8 +577,9 @@ class Agent:
         req_branches.sort()
         open_branches: List[Tuple[int, str]] = []
         merged_branches: List[Tuple[int, str]] = []
+        merged = self.repo.merged_into("main", [b for _, b in req_branches])  # main's history is walked once
         for n, branch in req_branches:
-            if self.repo.is_ancestor(branch, "main"):
+            if branch in merged:
                 merged_branches.append((n, branch))
             else:
                 open_branches.append((n, branch))
