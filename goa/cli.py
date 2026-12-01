@@ -20,7 +20,7 @@ from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
 from .llm import PROVIDERS as LLMS
 from .llm import make_llm
-from .serve import Events, Inbox, next_number
+from .serve import Events, Inbox, next_number, pending
 from .serve import ready as emit_ready
 from .serve import HISTORY_LIMIT, serve
 
@@ -82,8 +82,20 @@ _LABEL = 15                       # width of "Agent (interim)"; text starts at c
 _TEXT = " " * (2 + _LABEL + 2)
 
 
-def _print_user(n: int, msg: str) -> None:
-    print("\n" + _c("1;36", f"{f'User (R{n})':<{2 + _LABEL}}") + f"  {msg}", flush=True)
+def _print_user(n: Optional[int], msg: str) -> None:
+    """A reply to a clarifying question opens no request, so it has no number."""
+    who = f"User (R{n})" if n else "User (reply)"
+    print("\n" + _c("1;36", f"{who:<{2 + _LABEL}}") + f"  {msg}", flush=True)
+
+
+def _print_asked(n: int, text: str, hint: str = "") -> None:
+    """The clarifying question a fresh process found waiting in git, under the `? R<n>` label the terminal UI pins."""
+    _live.clear()
+    label = f"? R{n}"
+    print(f"  {_c('1;33', f'{label:<{_LABEL}}')}  {text}".rstrip())
+    if hint:
+        print(_c("2", f"{_TEXT}↳ {hint}"))
+    sys.stdout.flush()
 
 
 def _print_answers(answers: List[Answer]) -> None:
@@ -198,6 +210,11 @@ def _chat(args) -> int:
     threading.Thread(target=worker, daemon=True).start()
     print(_c("1", f"Git Ontology Agent {__version__} · llm {agent.llm.name} · decision {agent.decision.name}"))
     print(_c("2", "Talk any time, even while it works. Ctrl-D to quit."))
+    asked = pending(agent)
+    if asked:  # asked before this process started: the first line typed is its reply, so say it up front
+        _log.info("chat starts with a pending clarification for req.%d", asked["n"])
+        print()
+        _print_asked(asked["n"], asked["question"], i18n.notice("reply_next", agent.lang))
     try:
         for line in sys.stdin:
             with inbox.message():
@@ -225,13 +242,19 @@ def cmd_ask(args) -> int:
                       else lambda b, s: _live.show(f"{b} · {s}"))
         if ev:
             emit_ready(ev, agent)
+        # asked before this process started: the first message is its reply (--json says so in `ready`)
+        asked = None if ev else pending(agent)
         try:
             for m in msgs:
                 n = next_number(agent, m)
                 if ev:
                     ev.emit("user", n=n, text=m.strip())
                 elif len(msgs) > 1:
-                    _print_user(n or 0, m.strip())
+                    _print_user(n, m.strip())
+                if asked:
+                    _log.info("ask takes the first message as the reply to req.%d", asked["n"])
+                    _print_asked(asked["n"], i18n.notice("reply_taken", agent.lang, question=asked["question"]))
+                    asked = None
                 agent.submit(m)
             agent.run()
         except Exception as e:
