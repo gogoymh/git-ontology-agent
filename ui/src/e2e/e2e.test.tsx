@@ -1,4 +1,5 @@
 // The UI driving the real Python engine (`python -m goa serve`, offline): type, watch it merge, read the log.
+// Needs python3, so it runs only with `npm run test:e2e`; `npm test` stays on FakeEngine (GOA-88).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
@@ -10,7 +11,7 @@ import {render} from 'ink-testing-library';
 import {App} from '../app.js';
 import type {Engine, EngineEvent} from '../engine.js';
 import {listConnections, python, saveDefault, spawnEngine} from '../engine.js';
-import {KEY, auth, frameWith, type} from './helpers.js';
+import {KEY, auth, frameWith, type} from '../test/helpers.js';
 
 process.env['GOA_UI_LOG'] = '/dev/null';
 for (const k of Object.keys(process.env)) if (k.startsWith('GOA_') && k !== 'GOA_UI_LOG' && k !== 'GOA_PYTHON') delete process.env[k];

@@ -57,6 +57,16 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm --prefix ui ci --no-audit --no-fund
+      - run: node ui/scripts/no-python.mjs npm --prefix ui test  # FakeEngine only; fails if python is called
+      - run: node ui/scripts/license-check.mjs
+  ui-e2e:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -64,5 +74,4 @@ jobs:
         with:
           node-version: "22"
       - run: npm --prefix ui ci --no-audit --no-fund
-      - run: npm --prefix ui test
-      - run: node ui/scripts/license-check.mjs
+      - run: npm --prefix ui run test:e2e

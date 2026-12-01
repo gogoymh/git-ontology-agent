@@ -14,9 +14,10 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p .",
-    "prepare": "tsc -p .",
+    "build": "node scripts/clean-dist.mjs && tsc -p .",
+    "prepare": "node scripts/clean-dist.mjs && tsc -p .",
     "test": "node --test \"dist/test/*.test.js\"",
+    "test:e2e": "node --test \"dist/e2e/*.test.js\"",
     "start": "node dist/cli.js"
   },
   "dependencies": {

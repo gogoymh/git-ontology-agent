@@ -23,11 +23,11 @@ test('stop() timeline defaults: SIGTERM 1.5s after quit, SIGKILL 1.5s later, giv
 
 test('an engine that ignores quit and SIGTERM is SIGKILLed and stop() resolves', {timeout: 10_000}, async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'goa-ui-stop-'));
+	// A node stand-in for the engine, so `npm test` needs no Python (GOA-88).
+	const script = join(dir, 'stuck-engine.cjs');
+	writeFileSync(script, `process.on('SIGTERM', () => {});\nconsole.log(JSON.stringify({type: 'log', text: String(process.pid)}));\nsetTimeout(() => {}, 60000);\n`);
 	const fake = join(dir, 'fake-python');
-	writeFileSync(
-		fake,
-		`#!/bin/sh\nexec python3 -c "import os,signal,time,json;signal.signal(signal.SIGTERM,signal.SIG_IGN);print(json.dumps({'type':'log','text':str(os.getpid())}),flush=True);time.sleep(60)"\n`,
-	);
+	writeFileSync(fake, `#!/bin/sh\nexec '${process.execPath}' '${script}'\n`);
 	chmodSync(fake, 0o755);
 	const old = process.env['GOA_PYTHON'];
 	process.env['GOA_PYTHON'] = fake;
