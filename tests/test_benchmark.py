@@ -125,8 +125,8 @@ class HeadlessRunnerTest(unittest.TestCase):
         for k in ("submit_ack_p50_ms", "tick_p50_ms", "scenario_total_p50_ms"):
             self.assertIn(k, summary)
             self.assertGreater(summary[k], 0.0)
-        self.assertIn("serve_roundtrip_p50_ms", summary)
-        self.assertGreaterEqual(summary["serve_roundtrip_p50_ms"], 0.0)
+        # A cancel scenario never opens `goa serve`, so it records no serve latency.
+        self.assertEqual(summary["serve_roundtrip_p50_ms"], 0.0)
         # Every latency is also recorded in CPU time (this process plus its git children).
         for k in ("submit_ack_cpu_p50_ms", "tick_cpu_p50_ms", "scenario_total_cpu_p50_ms"):
             self.assertIn(k, summary)
@@ -141,6 +141,18 @@ class HeadlessRunnerTest(unittest.TestCase):
         self.assertEqual(data["suites"]["scenarios"]["cases"][0]["id"], "e2e_cancel_en_offline")
         self.assertEqual(data["latency"]["iterations"], 1)
         self.assertIn("e2e_cancel_en_offline", data["latency"]["by_scenario_ms"])
+
+    def test_invalidation_suite_json_shape(self) -> None:
+        res = _run_cli("--suite", "invalidation", "--case", "inv_budget_wildcard", "--iterations", "1", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(list(data["suites"].keys()), ["invalidation"])
+        summary = data["summary"]
+        self.assertEqual((summary["total_cases"], summary["passed_cases"]), (1, 1))
+        for k in ("invalidation_exact_match", "invalidation_f1"):
+            self.assertIn(k, summary)
+            self.assertGreaterEqual(summary[k], 0.0)
+            self.assertLessEqual(summary[k], 1.0)
 
     def test_headless_serve_records_both_clocks(self) -> None:
         res = _run_cli(
