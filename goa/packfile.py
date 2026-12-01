@@ -5,6 +5,10 @@ default). An entry is whole (commit, tree, blob, tag) or a delta against another
 base by offset in the same pack, REF_DELTA by sha. Every object read is hashed again, so a wrong read raises
 instead of returning bytes git would not give. Anything else (an index version 1, a pack version git does not
 write, alternates) raises PackError and the caller asks git.
+
+Python writes packs too: pack_loose() bundles the loose objects of a long conversation into one pack of whole
+objects (no deltas) with its version 2 index, the files `git index-pack` would make, so the conversation keeps
+two files instead of one per object and needs no `git gc`.
 """
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ import hashlib
 import mmap
 import os
 import struct
+import tempfile
+import time
 import zlib
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -20,8 +26,13 @@ from . import log
 
 _log = log.get("pack")
 _KINDS = {1: "commit", 2: "tree", 3: "blob", 4: "tag"}
+_KIND_NO = {name: no for no, name in _KINDS.items()}
 _OFS_DELTA, _REF_DELTA = 6, 7
 _IDX_MAGIC = b"\377tOc"
+LOOSE_LIMIT = 256  # loose objects a conversation may pile up before they are bundled into a pack; 0 never packs
+_FOLD = 2  # a pack of whole objects under this many times the objects being packed is folded into the new pack
+_PACK_FILES = {".pack", ".idx", ".rev"}  # a pack with anything else next to it (.keep, .bitmap, .mtimes) stays
+_GC_STALE_S = 12 * 3600  # how long git itself believes a gc.pid
 
 
 class PackError(Exception):
@@ -186,8 +197,10 @@ class Packs:
         self._packs, self._bases = None, {}
 
     def _open(self, rescan: bool = False) -> List[_Pack]:
+        if self._packs is not None and not rescan:
+            return self._packs  # the folder is listed once per mapping, not once per object
         names = tuple(sorted(glob.glob(os.path.join(glob.escape(self.folder), "pack-*.idx"))))
-        if self._packs is not None and (not rescan or names == self._seen):
+        if self._packs is not None and names == self._seen:
             return self._packs
         self.close()
         packs = []
@@ -262,3 +275,262 @@ class Packs:
             if off is not None:
                 return pack, off
         return None
+
+
+# --- writing ------------------------------------------------------------------------------------------------
+def loose_over(objects: str, limit: int) -> List[str]:
+    """The shas of the loose objects under `objects` when more than `limit` have piled up, else [].
+    Shas spread evenly over the 256 fan-out folders, so far fewer folders than `limit` objects would fill
+    means there are fewer objects: then no folder is listed, and opening a short conversation costs one
+    listdir instead of one per folder."""
+    try:
+        dirs = [d for d in os.listdir(objects) if len(d) == 2]
+    except OSError:
+        return []
+    if len(dirs) < 0.9 * 256 * (1 - (255 / 256) ** limit):  # the folders `limit` objects fill, less a margin
+        return []
+    shas: List[str] = []
+    for d in dirs:
+        try:
+            shas += [d + f for f in os.listdir(os.path.join(objects, d)) if len(f) == 38]
+        except OSError:
+            pass
+    return shas if len(shas) > limit else []
+
+
+def _read_loose(path: str, sha: str) -> Optional[Tuple[str, bytes]]:
+    """(type, content) of a loose object file that hashes to its name; None for anything else."""
+    try:
+        with open(path, "rb") as f:
+            raw = zlib.decompress(f.read())
+    except (OSError, zlib.error):
+        return None
+    head, _, data = raw.partition(b"\0")
+    kind = head.partition(b" ")[0].decode("ascii", "replace")
+    if kind not in _KIND_NO or hashlib.sha1(raw).hexdigest() != sha:
+        return None
+    return kind, data
+
+
+def _entry(kind: str, data: bytes) -> bytes:
+    """A whole (not delta) pack entry: type and size in the variable-length header, then the deflated content."""
+    size = len(data)
+    c, size = (_KIND_NO[kind] << 4) | (size & 15), size >> 4
+    head = bytearray()
+    while size:
+        head.append(c | 0x80)
+        c, size = size & 0x7F, size >> 7
+    head.append(c)
+    return bytes(head) + zlib.compress(data)
+
+
+def write_pack(folder: str, shas: List[bytes], body: Callable[[bytes], bytes]) -> Tuple[str, List[int]]:
+    """Write pack-<checksum>.pack (version 2) and its version 2 index for `shas` (raw, sorted), `body(sha)`
+    giving each whole entry: byte for byte the index `git index-pack` makes for that pack. Both files reach
+    the disk before they get their names, the pack first, because readers find a pack by its index.
+    Returns the index path and the offset of each entry."""
+    n, tmps = len(shas), []
+    try:
+        fd, tmp = tempfile.mkstemp(prefix="tmp_pack_", dir=folder)  # git clears stale tmp_* files itself
+        tmps.append(tmp)
+        total, offsets, crcs, off = hashlib.sha1(), [], [], 12
+        with os.fdopen(fd, "wb") as f:
+            head = b"PACK" + struct.pack(">II", 2, n)
+            f.write(head)
+            total.update(head)
+            for sha in shas:
+                data = body(sha)
+                offsets.append(off)
+                crcs.append(zlib.crc32(data))
+                f.write(data)
+                total.update(data)
+                off += len(data)
+            f.write(total.digest())
+            f.flush()
+            os.fsync(f.fileno())
+        fan = [0] * 256
+        for sha in shas:
+            fan[sha[0]] += 1
+        for i in range(1, 256):
+            fan[i] += fan[i - 1]
+        small, large = [], []
+        for o in offsets:  # an offset past 2 GiB sits in the 64-bit table, its slot there flagged by the top bit
+            small.append(o if o < 0x80000000 else 0x80000000 | len(large))
+            if o >= 0x80000000:
+                large.append(o)
+        idx = b"".join([_IDX_MAGIC, struct.pack(">I", 2), struct.pack(">256I", *fan), b"".join(shas),
+                        struct.pack(">%dI" % n, *crcs), struct.pack(">%dI" % n, *small),
+                        struct.pack(">%dQ" % len(large), *large), total.digest()])
+        fd, tmp = tempfile.mkstemp(prefix="tmp_idx_", dir=folder)
+        tmps.append(tmp)
+        with os.fdopen(fd, "wb") as f:
+            f.write(idx + hashlib.sha1(idx).digest())
+            f.flush()
+            os.fsync(f.fileno())
+        name = os.path.join(folder, "pack-" + total.hexdigest())
+        for tmp, ext in zip(tmps, (".pack", ".idx")):
+            os.chmod(tmp, 0o444)
+            os.replace(tmp, name + ext)
+        return name + ".idx", offsets
+    finally:
+        for tmp in tmps:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def _whole(p: _Pack, path: str) -> Optional[List[Tuple[bytes, int, int, int]]]:
+    """(sha, start, end, CRC32) of every entry of a pack this module could have written: whole objects only,
+    and nothing but its .pack, .idx and .rev on disk. None for any other pack (deltas, .keep, .bitmap, a cruft
+    pack's .mtimes, over 2 GiB): that one stays as git made it."""
+    if {os.path.splitext(f)[1] for f in glob.glob(glob.escape(path[:-4]) + ".*")} - _PACK_FILES:
+        return None
+    n = p.count
+    try:
+        offs = struct.unpack(">%dI" % n, p.idx[p._offsets:p._offsets + 4 * n])
+        crcs = struct.unpack(">%dI" % n, p.idx[p._shas + 20 * n:p._shas + 24 * n])
+        if any(o & 0x80000000 or (p.pack[o] >> 4) & 7 not in _KINDS for o in offs):
+            return None
+    except (struct.error, IndexError) as e:  # an index cut short: git's to judge
+        _log.debug("pack %s is not folded: %s", p.name, e)
+        return None
+    order = sorted(range(n), key=offs.__getitem__)
+    ends = dict(zip(order, [offs[i] for i in order[1:]] + [len(p.pack) - 20]))
+    return [(bytes(p.idx[p._shas + 20 * i:p._shas + 20 * i + 20]), offs[i], ends[i], crcs[i]) for i in range(n)]
+
+
+def _gc_lock(gitdir: str) -> Optional[str]:
+    """Take `gc.pid` as `git gc` does (pid and host name inside), so git and other GOA processes leave the
+    packs alone meanwhile. None when someone holds it; one older than 12 hours is stale, as it is for git."""
+    path = os.path.join(gitdir, "gc.pid")
+    try:
+        if time.time() - os.path.getmtime(path) <= _GC_STALE_S:
+            return None
+        os.unlink(path)
+    except OSError:
+        pass
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError:
+        return None
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("%d %s" % (os.getpid(), os.uname().nodename if hasattr(os, "uname") else "localhost"))
+    return path
+
+
+def pack_loose(gitdir: str, limit: int = LOOSE_LIMIT) -> int:
+    """Once more than `limit` loose objects have piled up in `gitdir`, bundle them all into one pack of whole
+    objects and remove the loose files: `git repack -d` without deltas and without starting git. Earlier
+    packs of whole objects smaller than `_FOLD` times what is being packed are folded in (their entries are
+    copied as they are), so a conversation of any length keeps a handful of packs. A loose object another
+    pack already holds is only removed, as `git prune-packed` does; one that does not hash to its name is
+    left alone. The new pack is read back before anything is removed. Returns how many loose objects went."""
+    objects = os.path.join(gitdir, "objects")
+    shas = loose_over(objects, limit)
+    if not shas:
+        return 0
+    lock = _gc_lock(gitdir)
+    if lock is None:
+        _log.debug("gc.pid is held in %s: %d loose objects stay for now", gitdir, len(shas))
+        return 0
+    began, folder, old = time.perf_counter(), os.path.join(objects, "pack"), {}
+    try:
+        os.makedirs(folder, exist_ok=True)
+        for name in glob.glob(os.path.join(glob.escape(folder), "pack-*.idx")):
+            try:
+                old[name] = _Pack(name)
+            except (PackError, OSError) as e:
+                _log.debug("pack %s is not read while packing: %s", name, e)
+        new: Dict[bytes, bytes] = {}
+        files: List[str] = []  # the loose files a pack holds once this is done
+        for sha in shas:
+            path = os.path.join(objects, sha[:2], sha[2:])
+            try:
+                raw = bytes.fromhex(sha)
+            except ValueError:
+                continue
+            if not any(p.find(raw) is not None for p in old.values()):
+                got = _read_loose(path, sha)
+                if got is None:
+                    _log.warning("loose object %s does not read as %s: left alone", path, sha)
+                    continue
+                new[raw] = _entry(*got)
+            files.append(path)
+        kept: Dict[bytes, Tuple[_Pack, int, int, int]] = {}
+        folded: List[str] = []
+        if new and not os.path.exists(os.path.join(folder, "multi-pack-index")):
+            for name, p in sorted(old.items(), key=lambda item: item[1].count):
+                if p.count >= _FOLD * (len(new) + len(kept)):
+                    break
+                entries = _whole(p, name)
+                if entries is not None:
+                    kept.update((sha, (p, start, end, crc)) for sha, start, end, crc in entries if sha not in new)
+                    folded.append(name)
+
+        def body(sha: bytes) -> bytes:
+            if sha in new:
+                return new[sha]
+            p, start, end, crc = kept[sha]
+            data = p.pack[start:end]
+            if zlib.crc32(data) != crc:
+                raise PackError(f"{p.name}: entry at {start} does not match its CRC")
+            return data
+
+        idx = ""
+        if new:
+            order = sorted(set(new) | set(kept))
+            idx, offsets = write_pack(folder, order, body)
+            try:
+                _check(idx, order, offsets, new)
+            except BaseException:
+                for ext in (".idx", ".pack"):
+                    if os.path.exists(idx[:-4] + ext):
+                        os.unlink(idx[:-4] + ext)
+                raise
+        for p in old.values():
+            p.close()
+        old = {}
+        for path in files:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        for d in {os.path.dirname(path) for path in files}:
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass  # an object written meanwhile lives there
+        for name in folded:
+            if name != idx:
+                for ext in (".idx", ".rev", ".pack"):  # the index first: no reader finds a pack half gone
+                    try:
+                        os.unlink(name[:-4] + ext)
+                    except OSError:
+                        pass
+        _log.info("packed %d loose object(s) and %d earlier pack(s) of %s into %s in %.1f ms (%d already packed)",
+                  len(new), len(folded), gitdir, os.path.basename(idx) or "no new pack",
+                  (time.perf_counter() - began) * 1000, len(files) - len(new))
+        return len(files)
+    finally:
+        for p in old.values():
+            p.close()
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
+
+
+def _check(idx: str, shas: List[bytes], offsets: List[int], new: Dict[bytes, bytes]) -> None:
+    """Read a pack just written back through its index: every sha is found where it was written, and every
+    object that came from a loose file inflates to the bytes that hash to its name."""
+    p = _Pack(idx)
+    try:
+        for sha, off in zip(shas, offsets):
+            if p.find(sha) != off:
+                raise PackError(f"{p.name}: {sha.hex()} is not at {off}")
+            if sha in new:
+                kind, size, _, pos = p.entry(off)
+                data = p.inflate(pos, size)
+                if hashlib.sha1(b"%s %d\0" % (_KINDS[kind].encode("ascii"), size) + data).digest() != sha:
+                    raise PackError(f"{p.name}: object at {off} does not hash to {sha.hex()}")
+    finally:
+        p.close()

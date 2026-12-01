@@ -39,6 +39,7 @@
     "tests.test_open_question": 3.0,
     "tests.test_openrouter_env": 1.0,
     "tests.test_openrouter_fixes": 2.0,
+    "tests.test_pack_write": 9.0,
     "tests.test_progress_phrases": 2.0,
     "tests.test_providers": 2.0,
     "tests.test_restated_supplement": 2.0,
