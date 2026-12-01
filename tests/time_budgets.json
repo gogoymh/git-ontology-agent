@@ -43,6 +43,7 @@
     "tests.test_progress_phrases": 2.0,
     "tests.test_providers": 2.0,
     "tests.test_reopen_merged": 2.0,
+    "tests.test_reopen_refs": 8.0,
     "tests.test_restated_supplement": 2.0,
     "tests.test_resume": 3.0,
     "tests.test_scenarios": 2.0,
