@@ -1,5 +1,6 @@
 """The plain-text front ends say when a clarifying question still waits in git: `goa chat` shows it when it
-opens, and `goa ask` says that its first message was taken as the reply. Each one runs as a new process."""
+opens, and `goa ask` says that its first message was taken as the reply. When a run asks back itself, `goa ask`
+ends on a notice and `goa chat` puts it right under the question. Each one runs as a new process."""
 import contextlib
 import io
 import json
@@ -24,6 +25,7 @@ LABEL = "  ? R2             "
 HINT = "                   ↳ "
 NEXT = {"en": "Your next message answers this question.", "ko": "다음 메시지가 이 질문의 답변으로 쓰입니다."}
 TAKEN = {"en": "Your message answers this question: ", "ko": "이 메시지가 이 질문의 답변으로 쓰입니다: "}
+ABOVE = {"en": "Your next message answers the question above.", "ko": "다음 메시지가 위 질문의 답변으로 쓰입니다."}
 
 
 class Case(unittest.TestCase):
@@ -105,6 +107,36 @@ class Ask(Case):
         self.assertNotIn("? R", "\n".join(out))
 
 
+class AskEnds(Case):
+    def test_a_run_that_asks_back_ends_on_the_notice(self):
+        out = self.goa("ask", TRIP["en"], UMBRELLA["en"])
+        self.assertEqual(out[-3:], ["  Agent (interim)  " + QUESTION["en"], out[-2], LABEL + ABOVE["en"]])
+        self.assertEqual(sum("? R" in l for l in out), 1)
+        self.assertEqual(self.waiting()["n"], 2)
+        again = self.goa("ask", "yes, apply it")                         # the next ask takes it as the reply
+        self.assertEqual(again[0], LABEL + TAKEN["en"] + QUESTION["en"])
+        self.assertNotIn(ABOVE["en"], "\n".join(again))                 # answered: it ends without the notice
+        self.assertIsNone(self.waiting())
+
+    def test_one_message_on_a_conversation_with_work_open_ends_on_it_too(self):
+        first = Agent(self.repo, llm="offline", decision="local", lang=self.lang)
+        first.submit(TRIP[self.lang])
+        out = self.goa("ask", UMBRELLA["en"])
+        self.assertEqual(out[0], "  Agent (interim)  " + QUESTION["en"])
+        self.assertEqual(out[-1], LABEL + ABOVE["en"])
+
+
+class ChatAsks(Case):
+    def test_the_notice_follows_the_question_and_the_next_line_answers_it(self):
+        out = self.goa("chat", stdin=f"{TRIP['en']}\n{UMBRELLA['en']}\n\nyes, apply it\n")
+        at = out.index("  Agent (interim)  " + QUESTION["en"])
+        self.assertTrue(out[at + 1].startswith(HINT + "from "))
+        self.assertEqual(out[at + 2], LABEL + ABOVE["en"])               # right under it
+        self.assertEqual(sum(ABOVE["en"] in l for l in out), 1)          # the empty line does not repeat it
+        self.assertTrue(any("k1 supplement" in l for l in out[at + 3:]))
+        self.assertIsNone(self.waiting())
+
+
 class Quiet(Case):
     def test_chat_with_nothing_asked_prints_its_two_lines(self):
         out = self.goa("chat")
@@ -123,6 +155,11 @@ class Quiet(Case):
         self.assertEqual(events[1], {"type": "user", "n": None, "text": "yes, apply it"})
         self.assertFalse(any(TAKEN["en"].strip() in json.dumps(e) for e in events))
 
+    def test_json_lines_stay_json_when_ask_ends_on_a_question(self):
+        events = [json.loads(line) for line in self.goa("ask", "--json", TRIP["en"], UMBRELLA["en"])]
+        self.assertIn(QUESTION["en"], [e["text"] for e in events if e["type"] == "answer"])
+        self.assertFalse(any(ABOVE["en"] in json.dumps(e) for e in events))
+
 
 class Korean(Case):
     lang = "ko"
@@ -134,10 +171,16 @@ class Korean(Case):
         self.assertEqual(out[0], LABEL + TAKEN["ko"] + QUESTION["ko"])
         self.assertTrue(out[1].startswith("  Agent (interim)"))
 
+    def test_a_question_left_waiting_says_it_in_korean(self):
+        out = self.goa("ask", TRIP["ko"], UMBRELLA["ko"])
+        self.assertEqual(out[-1], LABEL + ABOVE["ko"])
+        chat = self.goa("chat", stdin=f"{UMBRELLA['ko']}\n")
+        self.assertNotIn(ABOVE["ko"], "\n".join(chat))                  # waiting already: this line is the reply
+
 
 class Strings(unittest.TestCase):
     def test_every_notice_is_written_in_every_supported_language(self):
-        self.assertEqual(set(i18n.NOTICES), {"reply_next", "reply_taken"})
+        self.assertEqual(set(i18n.NOTICES), {"reply_next", "reply_taken", "reply_above"})
         for key, by_lang in i18n.NOTICES.items():
             self.assertEqual(set(by_lang), set(i18n.SUPPORTED), key)
             fields = {lang: sorted(f for _, f, _, _ in string.Formatter().parse(text) if f)
@@ -148,13 +191,14 @@ class Strings(unittest.TestCase):
         for lang in i18n.SUPPORTED:
             self.assertEqual(i18n.notice("reply_next", lang), NEXT[lang])
             self.assertEqual(i18n.notice("reply_taken", lang, question="Q?"), TAKEN[lang] + "Q?")
+            self.assertEqual(i18n.notice("reply_above", lang), ABOVE[lang])
 
     def test_a_language_without_a_template_reads_the_english_notice(self):
         self.assertEqual(i18n.notice("reply_next", "ja"), NEXT["en"])
 
     def test_the_sentences_live_in_i18n_only(self):
         source = Path(cli.__file__).read_text(encoding="utf-8")
-        for text in (*NEXT.values(), *TAKEN.values()):
+        for text in (*NEXT.values(), *TAKEN.values(), *ABOVE.values()):
             self.assertNotIn(text.strip(), source)
 
     def test_a_question_whose_text_is_lost_leaves_no_trailing_space(self):

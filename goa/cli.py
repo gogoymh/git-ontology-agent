@@ -218,7 +218,12 @@ def _chat(args) -> int:
     try:
         for line in sys.stdin:
             with inbox.message():
-                agent.submit(line)
+                with agent.lock:  # the worker waits, so nothing prints between the question and the notice
+                    said = agent.submit(line)
+                    asked = pending(agent) if said else None
+                    if asked:
+                        _log.info("chat asked back for req.%d: the next line is its reply", asked["n"])
+                        _print_asked(asked["n"], i18n.notice("reply_above", agent.lang))
     except KeyboardInterrupt:
         pass
     stop.set()
@@ -266,6 +271,10 @@ def cmd_ask(args) -> int:
                 print(_c("31", f"error: {e}"), file=sys.stderr)
             return 1
         _live.clear()
+        left = None if ev else pending(agent)
+        if left:  # the run ends on a question: the next `goa ask` message is its reply, so say it last
+            _log.info("ask ends with a pending clarification for req.%d", left["n"])
+            _print_asked(left["n"], i18n.notice("reply_above", agent.lang))
     return 0
 
 

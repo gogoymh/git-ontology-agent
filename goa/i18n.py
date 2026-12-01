@@ -28,6 +28,9 @@ NOTICES = {
                    "ko": "다음 메시지가 이 질문의 답변으로 쓰입니다."},
     "reply_taken": {"en": "Your message answers this question: {question}",
                     "ko": "이 메시지가 이 질문의 답변으로 쓰입니다: {question}"},
+    # the question was just printed as an interim answer in the same run, so the notice only points up at it
+    "reply_above": {"en": "Your next message answers the question above.",
+                    "ko": "다음 메시지가 위 질문의 답변으로 쓰입니다."},
 }
 
 
