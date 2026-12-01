@@ -140,6 +140,32 @@ def same_latency(metric: str) -> str:
     return metric.replace("_cpu_p50_ms", "_p50_ms")
 
 
+def dismiss_deltas(
+    deltas: Dict[str, Any],
+    flagged: Sequence[str],
+    confirmed_latencies: Set[str],
+    best: Dict[str, Dict[str, float]],
+    prev_commit: str,
+) -> None:
+    """Mark each flagged latency the side-by-side run did not confirm as 'dismissed'.
+
+    The delta keeps the first sample it was flagged on, and 'judged_on' holds the side-by-side
+    values the verdict used, so a reader does not take the dismissed sample for a slowdown.
+    """
+    for metric in flagged:
+        if same_latency(metric) in confirmed_latencies or metric not in deltas:
+            continue
+        delta = deltas[metric]
+        delta["status"] = "dismissed"
+        delta["judged_on"] = {
+            "source": f"{prev_commit[:7]} re-measured side by side",
+            "previous_ms": best["previous"].get(metric),
+            "current_ms": best["current"].get(metric),
+        }
+        log(f"{metric}: flagged sample {delta.get('current_ms')}ms dismissed; side by side "
+            f"{delta['judged_on']['previous_ms']}ms -> {delta['judged_on']['current_ms']}ms")
+
+
 def kept_summary(summary: Dict[str, Any], best: Optional[Dict[str, float]]) -> Dict[str, Any]:
     """The scores the next merge is compared with.
 
@@ -307,6 +333,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           "flagged": flagged, "confirmed": [r["metric"] for r in confirmed]}
                 log(f"side by side: confirmed {paired['confirmed'] or 'none'} of {flagged}")
                 confirmed_latencies = {same_latency(r["metric"]) for r in confirmed}
+                dismiss_deltas(cmp["deltas"], flagged, confirmed_latencies, best, prev_commit)
                 cmp["regressions"] = [
                     r for r in cmp["regressions"]
                     if r["kind"] != "latency" or same_latency(r["metric"]) in confirmed_latencies

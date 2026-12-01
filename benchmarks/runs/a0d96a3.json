@@ -104,7 +104,12 @@
         "current_ms": 13774.889,
         "delta_ms": 13040.211,
         "delta_pct": 1774.96,
-        "status": "regression"
+        "status": "dismissed",
+        "judged_on": {
+          "source": "52faeea re-measured side by side",
+          "previous_ms": 794.96,
+          "current_ms": 804.722
+        }
       }
     },
     "regressions": []
