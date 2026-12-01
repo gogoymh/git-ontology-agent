@@ -1,0 +1,114 @@
+"""Run the unit tests and fail when one test module takes longer than a time limit.
+
+Same tests as `python -m unittest discover -s tests -t . -q`, run in this process one module
+at a time, so a module that grows slow (for example a full `--suite all` benchmark run sneaking
+back into tests/test_benchmark.py) fails CI with its name and seconds instead of passing quietly.
+
+    python scripts/test_timing.py                 # limit 30 s per module
+    python scripts/test_timing.py --limit 5 --top 10
+    python scripts/test_timing.py --module tests.test_benchmark
+
+Exit status: 0 when every test passes and every module is under the limit, 1 otherwise.
+"""
+import argparse
+import os
+import sys
+import time
+import unittest
+from collections import OrderedDict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# Seconds per module. CI's whole unit test step takes about 2 minutes, its heaviest modules about 10 s;
+# the full benchmark measurement GOA-35 removed from tests/test_benchmark.py took 80 s there.
+# A Mac runs these git-heavy tests about 5x slower than CI, so pass a larger --limit locally.
+DEFAULT_LIMIT = 30.0
+
+
+def _flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _flatten(item)
+        else:
+            yield item
+
+
+def _module_of(test):
+    mod = type(test).__module__
+    if mod == "unittest.loader":  # import error placeholder (_FailedTest): its id names the module
+        return test.id().rsplit(".", 1)[-1] if "." in test.id() else test.id()
+    return mod
+
+
+def _cpu():
+    """CPU seconds of this process and its finished children (git, the benchmark CLI)."""
+    t = os.times()
+    return t.user + t.system + t.children_user + t.children_system
+
+
+def group_by_module(suite):
+    groups = OrderedDict()
+    for test in _flatten(suite):
+        groups.setdefault(_module_of(test), []).append(test)
+    return groups
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--limit", type=float, default=DEFAULT_LIMIT, help="seconds allowed per test module (default: %(default)s)")
+    p.add_argument("--start", default="tests", help="discovery start directory (default: tests)")
+    p.add_argument("--top", default=str(ROOT), help="top-level directory (default: repository root)")
+    p.add_argument("--module", action="append", default=[], help="time only this module (repeatable)")
+    p.add_argument("--show", type=int, default=5, help="how many of the slowest modules to list (default: 5)")
+    args = p.parse_args(argv)
+
+    top = str(Path(args.top).resolve())
+    if top not in sys.path:
+        sys.path.insert(0, top)
+    start = Path(args.start)
+    if not start.is_absolute():
+        start = Path(top) / start
+    suite = unittest.defaultTestLoader.discover(str(start), top_level_dir=top)
+    groups = group_by_module(suite)
+    if args.module:
+        groups = OrderedDict((m, t) for m, t in groups.items() if m in args.module)
+        missing = [m for m in args.module if m not in groups]
+        if missing:
+            print("test_timing: no tests found in %s" % ", ".join(missing), file=sys.stderr)
+            return 1
+
+    result = unittest.TextTestResult(unittest.runner._WritelnDecorator(sys.stderr), True, 0)
+    timings = []
+    t_all = time.perf_counter()
+    result.startTestRun()
+    for mod, tests in groups.items():
+        t0, c0 = time.perf_counter(), _cpu()
+        unittest.TestSuite(tests).run(result)  # a top-level run: tears down this module's fixtures itself
+        result._previousTestClass = None  # so the next module does not tear them down a second time
+        result._moduleSetUpFailed = False
+        timings.append((time.perf_counter() - t0, mod, len(tests), _cpu() - c0))
+    result.stopTestRun()
+    total = time.perf_counter() - t_all
+
+    result.printErrors()
+    timings.sort(reverse=True)
+    slow = [t for t in timings if t[0] > args.limit]
+    print("test_timing: %d tests in %d modules, %.1fs total, limit %.1fs per module (wall clock; cpu includes child processes)"
+          % (result.testsRun, len(timings), total, args.limit), file=sys.stderr)
+    for secs, mod, n, cpu in timings[:max(args.show, len(slow))]:
+        mark = "  OVER LIMIT" if secs > args.limit else ""
+        print("  %6.2fs  %s (%d tests, cpu %.2fs)%s" % (secs, mod, n, cpu, mark), file=sys.stderr)
+
+    ok = True
+    if not result.wasSuccessful():
+        print("test_timing: FAILED (failures=%d, errors=%d)" % (len(result.failures), len(result.errors)), file=sys.stderr)
+        ok = False
+    if slow:
+        print("test_timing: FAILED, %d module(s) over %.1fs: %s" % (
+            len(slow), args.limit, ", ".join("%s %.2fs" % (t[1], t[0]) for t in slow)), file=sys.stderr)
+        ok = False
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
