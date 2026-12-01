@@ -200,7 +200,8 @@ class ServeResume(Base):
         # Starting `goa serve` with no new input resumes req/1, emits tasks, and produces the final answer.
         events = self.run_serve("--llm", "offline", "--decision", "local")
         self.assertEqual(events[0]["type"], "ready")
-        self.assertEqual(events[1], {"type": "tasks", "open": [{"n": 1, "title": "Busan trip plan", "branch": "req/1"}]})
+        self.assertEqual(events[1], {"type": "tasks", "open": [{"n": 1, "title": "Busan trip plan", "branch": "req/1"}],
+                                     "pending": None})
         answers = [e for e in events if e["type"] == "answer"]
         self.assertEqual([a["kind"] for a in answers], ["final"])
         self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", answers[0]["text"])

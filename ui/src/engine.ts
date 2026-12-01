@@ -6,7 +6,18 @@ import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
 import {log} from './log.js';
 
-export type Ready = {type: 'ready'; version: string; llm: string; model: string; decision: string; lang: string; repo: string};
+/** A clarifying question still waiting for a reply: the next message answers it instead of opening a request. */
+export type Pending = {n: number; question: string};
+export type Ready = {
+	type: 'ready';
+	version: string;
+	llm: string;
+	model: string;
+	decision: string;
+	lang: string;
+	repo: string;
+	pending?: Pending | null;
+};
 export type AnswerEvent = {
 	type: 'answer';
 	kind: 'interim' | 'final';
@@ -28,7 +39,7 @@ export type EngineEvent =
 	| AnswerEvent
 	| UserEvent
 	| {type: 'step'; branch: string; subject: string}
-	| {type: 'tasks'; open: OpenTask[]}
+	| {type: 'tasks'; open: OpenTask[]; pending?: Pending | null}
 	| {type: 'submitted'}
 	| {type: 'log'; text: string}
 	| {type: 'error'; message: string}
@@ -114,7 +125,8 @@ export function spawnEngine(args: string[], cwd = process.cwd(), stopMs = STOP_M
 		if (!line.trim()) return;
 		try {
 			const e = JSON.parse(line) as EngineEvent;
-			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'history' ? ` ${e.items.length} items` : ''}`);
+			const waits = (e.type === 'ready' || e.type === 'tasks') && e.pending ? ` pending R${e.pending.n}` : '';
+			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'history' ? ` ${e.items.length} items` : waits}`);
 			emit(e);
 		} catch {
 			log(`engine wrote a non-JSON line: ${line.slice(0, 200)}`);

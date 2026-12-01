@@ -312,3 +312,88 @@ test('slow stop: an engine replaced before it was ready never reaches the screen
 	assert.match(f, /claude-code · sonnet/);
 	ui.unmount();
 });
+
+const ASKED = {n: 2, question: 'Should I apply this to the Busan trip plan in progress, or handle it separately?'};
+const BUSAN = [{n: 1, title: 'Busan trip plan', branch: 'req/1'}];
+const offline = (engines: FakeEngine[], lang?: string) => {
+	let starts = 0;
+	return render(
+		<App boot={{llm: 'offline', lang}} deps={{listConnections: async () => auth('saved'), saveDefault: async () => {}, start: () => engines[starts++]!}} />,
+	);
+};
+/** The line right above the prompt: the prompt's box is the last one that opens in the frame. */
+const abovePrompt = (frame: string) => {
+	const lines = frame.split('\n');
+	return lines[lines.map(l => l.startsWith('╭')).lastIndexOf(true) - 1] ?? '';
+};
+
+test('shows the pending clarification above the prompt', async () => {
+	// after a restart: ready carries the question git still waits on
+	const restarted = new FakeEngine();
+	let ui = offline([restarted]);
+	restarted.emit({...READY, llm: 'offline', pending: ASKED} as typeof READY);
+	let f = await frameWith(ui.lastFrame, 'Your next message answers the question about R2');
+	assert.match(abovePrompt(f), /^ \? R2 Should I apply this to the Busan trip plan in progress, or handle it separately\?\s*$/);
+	assert.match(f, /│ ↳ › +Your next message answers the question about R2/);
+	assert.doesNotMatch(f, /Talk any time, even while it works/);
+	ui.unmount();
+
+	// asked while it runs: the tasks event brings it, under the open branch
+	const live = new FakeEngine();
+	ui = offline([live]);
+	live.emit({...READY, llm: 'offline'} as typeof READY);
+	f = await frameWith(ui.lastFrame, 'Talk any time, even while it works');
+	assert.doesNotMatch(f, /\? R2|↳/);
+	live.emit({type: 'tasks', open: BUSAN, pending: ASKED});
+	f = await frameWith(ui.lastFrame, 'Your next message answers the question about R2');
+	assert.match(abovePrompt(f), /^ \? R2 Should I apply this/);
+	assert.ok(f.indexOf('req/1 Busan trip plan') < f.indexOf('? R2'), f);
+	ui.unmount();
+
+	// Korean chrome around a Korean question
+	const ko = new FakeEngine();
+	ui = offline([ko], 'ko');
+	ko.emit({...READY, llm: 'offline', lang: 'ko', pending: {n: 3, question: '진행 중인 부산 출장 계획에 반영할까요, 따로 처리할까요?'}} as typeof READY);
+	f = await frameWith(ui.lastFrame, '다음 메시지는 R3 질문의 답변으로 쓰입니다');
+	assert.match(abovePrompt(f), /^ \? R3 진행 중인 부산 출장 계획에 반영할까요, 따로 처리할까요\?\s*$/);
+	assert.doesNotMatch(f, /작업 중에도 언제든 말을 걸 수 있습니다/);
+	ui.unmount();
+});
+
+test('clears the pending clarification once it is answered', async () => {
+	const engines = [new FakeEngine(), new FakeEngine()];
+	const ui = offline(engines);
+	engines[0]!.emit({...READY, llm: 'offline', pending: ASKED} as typeof READY);
+	engines[0]!.emit({type: 'tasks', open: BUSAN, pending: ASKED});
+	await frameWith(ui.lastFrame, 'Your next message answers the question about R2');
+	await type(ui.stdin, 'yes, apply it', KEY.enter);
+	assert.deepEqual(engines[0]!.sent, [{type: 'submit', text: 'yes, apply it'}]);
+	engines[0]!.emit({type: 'user', n: null, text: 'yes, apply it'});
+	engines[0]!.emit({type: 'answer', kind: 'interim', text: "Got it, I'll apply it.", request: 'req.2', relation: 'k1', relation_name: 'supplement', source: 'req/1@1111111', commit: 'p1'});
+	engines[0]!.emit({type: 'submitted'});
+	engines[0]!.emit({type: 'tasks', open: BUSAN, pending: null});
+	let f = await frameWith(ui.lastFrame, 'Talk any time, even while it works');
+	assert.match(f, /↳ › yes, apply it/); // drawn as a reply, not as a new request
+	assert.doesNotMatch(f, /\? R2|handle it separately|Your next message answers/);
+	assert.match(f, /│ › +Talk any time, even while it works/);
+
+	// asked again, then /connect: the old engine's question never stays over the new engine's prompt
+	engines[0]!.emit({type: 'tasks', open: BUSAN, pending: {n: 3, question: 'Or handle this one separately?'}});
+	await frameWith(ui.lastFrame, 'Your next message answers the question about R3');
+	await type(ui.stdin, '/connect', KEY.enter);
+	await frameWith(ui.lastFrame, 'Connect a model');
+	await type(ui.stdin, KEY.enter);
+	f = await frameWith(ui.lastFrame, 'Starting the engine');
+	assert.doesNotMatch(f, /\? R3|Your next message answers/);
+	engines[1]!.emit(READY);
+	f = await frameWith(ui.lastFrame, 'Connected');
+	assert.doesNotMatch(f, /\? R3|Your next message answers/);
+
+	// a stopped engine takes no reply
+	engines[1]!.emit({type: 'tasks', open: BUSAN, pending: ASKED});
+	await frameWith(ui.lastFrame, 'Your next message answers the question about R2');
+	engines[1]!.emit({type: 'exit', code: 1, stderr: ''});
+	f = await frameWith(ui.lastFrame, 'The engine stopped');
+	assert.doesNotMatch(f, /\? R2|Your next message answers/);
+	ui.unmount();
+});

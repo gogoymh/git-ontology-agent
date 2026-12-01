@@ -7,13 +7,16 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "quit"}                       stop now (end of input instead waits until the work is done)
 Out:
-    ready     {version, llm, model, decision, lang, repo}
+    ready     {version, llm, model, decision, lang, repo, pending}
+              pending: {n, question} while a clarifying question waits for a reply (the next message
+              answers it and gets no new number), also after a restart; null otherwise
     history   {items: [user|answer, ...], more}  recent turns read from git when the repo is not empty;
               older: true when it answers a history command (items may be [], more says if any remain)
     user      {n, text}                    n is the request number (null for a reply to a question)
     answer    {kind, text, request, relation, relation_name, source, commit}
     step      {branch, subject}            after every work commit
-    tasks     {open: [{n, title, branch}]} whenever the open requests change; [] means idle
+    tasks     {open: [{n, title, branch}], pending}  whenever the open requests or the pending question
+              change; open [] means idle, pending as in ready
     submitted {}                           the message is judged and applied
     log       {text}
     state     {ref, sha, claims, open, cancelled, policy}
@@ -27,7 +30,7 @@ import json
 import sys
 import threading
 import time
-from typing import IO, Any, Dict, Iterator, List, Optional
+from typing import IO, Any, Dict, Iterator, Optional
 
 from . import __version__, log
 from .agent import NAMES, Agent, Answer
@@ -81,9 +84,18 @@ class Events:
                   relation_name=NAMES.get(a.relation, ""), source=a.source, commit=a.commit)
 
 
+def pending(agent: Agent) -> Optional[Dict[str, Any]]:
+    """The clarifying question still waiting for a reply, so a front end can say the next message answers it."""
+    p = agent.pending
+    return {"n": p["n"], "question": p.get("question", "")} if p else None
+
+
 def ready(ev: Events, agent: Agent) -> None:
+    waiting = pending(agent)
+    if waiting:
+        _log.info("ready with a pending clarification for req.%d", waiting["n"])
     ev.emit("ready", version=__version__, llm=agent.llm.name, model=getattr(agent.llm, "model", ""),
-            decision=agent.decision.name, lang=agent.lang, repo=agent.repo.path)
+            decision=agent.decision.name, lang=agent.lang, repo=agent.repo.path, pending=waiting)
 
 
 def next_number(agent: Agent, text: str) -> Optional[int]:
@@ -98,7 +110,7 @@ class Server:
         self.agent: Agent = make_agent(self.ev.answer, lambda b, s: self.ev.emit("step", branch=b, subject=s))
         self.stop = threading.Event()
         self.inbox = Inbox()
-        self.last: List[Dict[str, Any]] = []
+        self.last: Dict[str, Any] = {"open": [], "pending": None}
         self.tasks_lock = threading.Lock()
         self.failed = False
         self.errors = 0   # consecutive failed ticks
@@ -126,10 +138,13 @@ class Server:
 
     def tasks(self) -> None:
         with self.tasks_lock:
-            now = [{"n": t.n, "title": t.title, "branch": t.branch} for t in self.agent.open_tasks()]
+            now = {"open": [{"n": t.n, "title": t.title, "branch": t.branch} for t in self.agent.open_tasks()],
+                   "pending": pending(self.agent)}
             if now != self.last:
+                if now["pending"] != self.last["pending"]:
+                    _log.info("pending clarification: %s", f"req.{now['pending']['n']}" if now["pending"] else "none")
                 self.last = now
-                self.ev.emit("tasks", open=now)
+                self.ev.emit("tasks", **now)
 
     def work(self) -> None:
         while not self.stop.is_set():
