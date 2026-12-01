@@ -363,6 +363,23 @@ After installing GOA, register `goa mcp` as a local stdio server in your MCP cli
 
 The example uses the offline demo skills. Choose `--llm auto --decision auto` to use your [configured provider](#providers). Use one running server per conversation repository. Omit `--repo` for a temporary conversation that is removed on normal shutdown.
 
+## Tool-use benchmarks (MultiVerse)
+
+`goa bench` serves GOA as an OpenAI-compatible model, so tool-use benchmarks such as Google DeepMind's [MultiVerse](https://github.com/google-deepmind/MultiVerse) can run against it. MultiVerse runs its own tool loop and calls a self-served model at `127.0.0.1:8777`, which is where `goa bench` listens. An upstream model with Chat Completions tool calling picks the tools. Each new user turn goes to a GOA agent first. The agent records the turn on git (`req/<n>`, `cancelled/req/<n>`) and judges how it relates to earlier turns (k1–k5). That routing reaches the upstream model as a short *GOA ledger* system message: the latest correction wins, and a cancelled request is never acted on.
+
+```bash
+# 1. In the MultiVerse checkout: register GOA as a model
+python3 -m goa bench --print-config > multiverse/model_registry/configs/goa.json
+
+# 2. Serve it (any OpenAI-compatible upstream: openai, xai, meta, openrouter, or --upstream URL --model M)
+python3 -m goa bench --llm openrouter:z-ai/glm-5.2 --repo ./bench-runs
+
+# 3. Evaluate (multi-turn settings exercise the routing)
+uv run multiverse eval --eval_name goa-debug --agent_model goa --settings ST --limit 1
+```
+
+`--repo` keeps one git repository per episode, so `goa log --repo bench-runs/<id>` and `goa state --repo bench-runs/<id>` show how GOA read each turn. `--decision` picks the model that routes the turns. The default is `local`, which makes no call. Requests with `stream: true` get server-sent events.
+
 ## Providers
 
 Two ways in: sign in with the plan you already pay for, or bring an API key. Any LLM does the work and writes the answers, any decision model judges. Mix freely: `--llm codex --decision openrouter`.
