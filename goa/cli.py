@@ -531,7 +531,10 @@ def main(argv=None) -> int:
     c = sub.add_parser("chat", help="interactive session, plain text")
     common(c, ".goa")
     c.set_defaults(fn=cmd_chat)
-    sv = sub.add_parser("serve", help="JSON lines over stdin/stdout, for the UI and other front ends")
+    sv = sub.add_parser("serve", help="JSON lines over stdin/stdout, for the UI and other front ends",
+                        description="The agent over JSON lines on stdin/stdout. End of input finishes the work in "
+                                    "progress first and a quit command stops now; both end on a done event that "
+                                    "carries the clarifying question still waiting for a reply.")
     common(sv, ".goa")
     sv.add_argument("--history", type=int, default=HISTORY_LIMIT, metavar="N",
                     help=f"answers replayed at start (default {HISTORY_LIMIT}; 0 = none)")

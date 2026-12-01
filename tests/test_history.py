@@ -31,7 +31,7 @@ class HistoryTests(unittest.TestCase):
     def test_serve_replays_completed_turns_in_order(self):
         # Empty repo emits no history event.
         empty_events = self.run_serve(os.path.join(self.dir, "empty"), "--llm", "offline", "--decision", "local", "--lang", "en")
-        self.assertEqual([e["type"] for e in empty_events], ["ready"])
+        self.assertEqual([e["type"] for e in empty_events], ["ready", "done"])   # done: serve's last line
 
         # Complete a multi-turn conversation (root + k1 supplement + k3 independent).
         first = Agent(self.repo_path, lang="en")
