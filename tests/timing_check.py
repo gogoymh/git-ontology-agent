@@ -2,7 +2,8 @@
 
     python3 tests/timing_check.py slow       # a module over the limit, or a failing test, fails the run
     python3 tests/timing_check.py benchmark  # a full `--suite all` run put back in test_benchmark is caught
-    python3 tests/timing_check.py ci         # CI's test job runs the unit tests through the script
+    python3 tests/timing_check.py gate       # the merge check runs the unit tests through the script
+    python3 tests/timing_check.py unbudgeted # a module with no cpu budget fails the run before any test runs
 """
 import re
 import shutil
@@ -108,23 +109,48 @@ def benchmark():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def ci():
-    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    runs, job = [], None
-    for line in text.splitlines():
-        m = re.match(r"^  (\S[^:]*):\s*$", line)
-        if m:
-            job = m.group(1)
-            continue
-        m = re.match(r"^\s*- run:\s*(.+?)\s*$", line)
-        if job == "test" and m:
-            runs.append(m.group(1))
-    if not any(re.match(r"python scripts/test_timing\.py --limit 30$", r) for r in runs):
-        fail("CI test job does not run python scripts/test_timing.py: %s" % runs)
-    if any("unittest discover" in r for r in runs):
-        fail("CI test job still runs unittest discover without a time limit")
+def gate():
+    # GitHub CI was removed on 2026-12-01 (550103d); Preconquer's merge check runs the timing script instead (PRE-1977).
+    text = (ROOT / ".preconquer" / "merge-check.sh").read_text(encoding="utf-8")
+    if not re.search(r"scripts/test_timing\.py --limit", text):
+        fail("the merge check does not run scripts/test_timing.py with a limit")
+    if "unittest discover" in text:
+        fail("the merge check runs unittest discover without a time limit")
+
+
+def unbudgeted():
+    tmp = Path(tempfile.mkdtemp(prefix="goa-timing-budget-"))
+    try:
+        t = tmp / "tests"
+        t.mkdir()
+        (t / "__init__.py").write_text("")
+        (t / "test_known.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n")
+        # A test that would leave a mark if it ran: the run must stop before it.
+        (t / "test_new.py").write_text(
+            "import pathlib, unittest\nclass T(unittest.TestCase):\n"
+            "    def test_mark(self):\n        (pathlib.Path(__file__).parent / 'ran').write_text('x')\n")
+        (t / "time_budgets.json").write_text('{"modules": {"tests.test_known": 2.0}}')
+        res = run("--top", str(tmp), "--limit", "30")
+        if res.returncode == 0:
+            fail("a module with no cpu budget did not fail the run", res)
+        if not re.search(r"no cpu budget in time_budgets\.json for: tests\.test_new \(", res.stderr):
+            fail("the failure line does not name tests.test_new alone", res)
+        if (t / "ran").exists() or "Ran " in res.stderr:
+            fail("tests ran before the missing budget was reported", res)
+        # With its budget recorded, the same suite passes.
+        (t / "time_budgets.json").write_text('{"modules": {"tests.test_known": 2.0, "tests.test_new": 2.0}}')
+        res = run("--top", str(tmp), "--limit", "30")
+        if res.returncode != 0:
+            fail("the suite with every budget recorded did not pass", res)
+        # --module picks only what it names, so an unbudgeted module elsewhere does not block recording one.
+        (t / "time_budgets.json").write_text('{"modules": {"tests.test_known": 2.0}}')
+        res = run("--top", str(tmp), "--limit", "30", "--module", "tests.test_known")
+        if res.returncode != 0:
+            fail("--module tests.test_known failed on a budget another module lacks", res)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    {"slow": slow, "benchmark": benchmark, "ci": ci}[sys.argv[1]]()
+    {"slow": slow, "benchmark": benchmark, "gate": gate, "unbudgeted": unbudgeted}[sys.argv[1]]()
     print("timing_check %s: ok" % sys.argv[1])

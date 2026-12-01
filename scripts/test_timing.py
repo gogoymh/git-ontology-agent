@@ -8,7 +8,7 @@ Two limits apply to each module:
   * --limit, wall-clock seconds, the same for every module (CI: 30 s);
   * its own budget in tests/time_budgets.json, CPU seconds of this process and its children.
     CPU time barely moves with the load of the rest of the machine, so a budget can sit close to
-    what the module really costs and still hold on a busy Mac. A module with no budget fails;
+    what the module really costs and still hold on a busy Mac. A module with no budget fails before any test runs;
     --record-budgets writes the table again from this run (CPU x 2 + 1 s, rounded up).
 
     python scripts/test_timing.py                 # limit 30 s per module, plus the budgets
@@ -99,6 +99,14 @@ def main(argv=None):
         if missing:
             print("test_timing: no tests found in %s" % ", ".join(missing), file=sys.stderr)
             return 1
+    if budgets is not None:
+        # Checked before any test runs: a new module with no budget fails in a second, not after a minute of tests.
+        unbudgeted = [m for m in groups if m not in budgets]
+        if unbudgeted:
+            print("test_timing: FAILED before running, no cpu budget in %s for: %s (add one, or record it with "
+                  "python scripts/test_timing.py --record-budgets --module <module>)" % (budgets_path.name, ", ".join(unbudgeted)),
+                  file=sys.stderr)
+            return 1
 
     result = unittest.TextTestResult(unittest.runner._WritelnDecorator(sys.stderr), True, 0)
     timings = []
@@ -117,7 +125,6 @@ def main(argv=None):
     timings.sort(reverse=True)
     slow = [t for t in timings if t[0] > args.limit]
     over_budget = [t for t in timings if budgets is not None and t[1] in budgets and t[3] > budgets[t[1]]]
-    unbudgeted = [t[1] for t in timings if budgets is not None and t[1] not in budgets]
     print("test_timing: %d tests in %d modules, %.1fs total, limit %.1fs per module (wall clock; cpu includes child processes)%s"
           % (result.testsRun, len(timings), total, args.limit,
              "; cpu budgets from %s" % budgets_path.name if budgets is not None else ""), file=sys.stderr)
@@ -139,10 +146,6 @@ def main(argv=None):
     if over_budget:
         print("test_timing: FAILED, %d module(s) over their cpu budget: %s" % (
             len(over_budget), ", ".join("%s cpu %.2fs > %.0fs" % (t[1], t[3], budgets[t[1]]) for t in over_budget)), file=sys.stderr)
-        ok = False
-    if unbudgeted:
-        print("test_timing: FAILED, no cpu budget in %s for: %s (add one, or rerun with --record-budgets)" % (
-            budgets_path.name, ", ".join(unbudgeted)), file=sys.stderr)
         ok = False
     if args.record_budgets:
         old = {}
