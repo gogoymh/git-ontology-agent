@@ -141,6 +141,16 @@ class State:
                         frontier.append(c.id)
         return [c.id for c in self if c.id in hit]
 
+    def held(self) -> List[Claim]:
+        """Conflicts the user is asked to settle: the ones built on no other conflict.
+
+        A conflict that depends (through any claim) on another one is settled by redoing it once
+        that one is picked, so only the roots are asked. With every conflict in a cycle, all are."""
+        held = [c for c in self if c.status == CONFLICT and len(c.alternatives) >= 2]
+        ids = {c.id for c in held}
+        roots = [c for c in held if not self.bases([c.id], ids - {c.id})]
+        return roots or held
+
     def invalidate(self, changed: Iterable[str], keep: Iterable[str] = ()) -> List[str]:
         ids = [i for i in self.dependents(changed, keep) if self.claims[i].type not in (REQUEST, PROGRESS)]
         for i in ids:

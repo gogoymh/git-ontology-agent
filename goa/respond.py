@@ -1,7 +1,7 @@
 """Answer writing. Facts come from git (branch head or merge commit); the claim status picks the phrasing:
 
 confirmed -> stated as decided, in_progress -> "working on", invalid -> never said,
-superseded -> what changed and which request changed it.
+superseded -> what changed and which request changed it, conflict -> both values and a question.
 An online LLM writes the prose; offline (or on LLM failure) the templates below do.
 """
 from __future__ import annotations
@@ -25,6 +25,8 @@ RULES = (
     "For kind idle, say only that nothing is in progress; when asked is cancel, add that there is nothing to stop. "
     "Interim answers make clear the work is still going. Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
+    "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
+    "value to keep. "
     "No headings, no bullet lists, at most three sentences."
 )
 
@@ -221,23 +223,45 @@ class Responder:
             return s + (f" 지금까지 찾은 {i18n.josa(kept, '은/는')} 기록으로만 남겨 두었습니다." if kept else "")
         return f"Stopped {_the(f['stopped'])}." + (f" What I found so far ({kept}) stays in history only." if kept else "")
 
+    def _disagree(self, f, ko) -> str:
+        return "".join(f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {i18n.josa(str(a), '과/와')} {b} 중 어느 쪽으로 할까요?" if ko
+                       else f" Your requests disagree on {_the(label)}: {a} or {b}?"
+                       for label, a, b in f.get("conflicts") or [])
+
+    def _picked(self, f, ko) -> str:
+        if ko:
+            return " ".join(f"{i18n.josa(l, '은/는')} {_to(v)} 정했습니다." for l, v in f.get("chosen") or [])
+        return " ".join(f"Going with {v} for {_the(l)}." for l, v in f.get("chosen") or [])
+
+    def _chosen(self, f, ko):
+        redo = f.get("redoing") or []
+        if not redo:
+            return self._picked(f, ko)
+        if ko:
+            return f"{self._picked(f, ko)} 이에 맞춰 {i18n.josa(i18n.join(redo, self.t), '을/를')} 다시 계산하고 있습니다."
+        return f"{self._picked(f, ko)} Redoing {_the(*redo)} to match."
+
+    def _choose(self, f, ko):
+        return ("어느 값으로 할지 확실하지 않습니다." if ko else "I'm not sure which value you meant.") + self._disagree(f, ko)
+
     def _clarify(self, f, ko):
         if ko:
             return f"지금 하던 {f['target']}에 반영할까요, 별도로 처리할까요?"
         return f"Should I apply this to {_the(f['target'])} in progress, or handle it separately?"
 
     def _final(self, f, ko):
+        picked = self._picked(f, ko)
+        out = self._final_body(f, ko)
+        return f"{picked} {out}" if picked else out
+
+    def _final_body(self, f, ko):
         unapplied, cannot = self._unapplied(f, ko), self._cannot(f, ko)
         if cannot and not f["plan"]:
             return cannot + unapplied
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
-            out = " ".join(p for p in (out, cannot) if p) + unapplied
-            for label, a, b in f.get("conflicts") or []:
-                out += (f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {a}와 {b} 중 어느 쪽으로 할까요?" if ko
-                        else f" Your requests disagree on {_the(label)}: {a} or {b}?")
-            return out
+            return " ".join(p for p in (out, cannot) if p) + unapplied + self._disagree(f, ko)
         plan = " → ".join(v for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
@@ -250,8 +274,4 @@ class Responder:
             else:
                 out += " " + _cap(f"{_the(label)} was changed to {value} in your {nth} request." if how == "changed"
                                   else f"{_the(label)} ({value}) came from your {nth} request.")
-        out += (f" {cannot}" if cannot else "") + unapplied
-        for label, a, b in f.get("conflicts") or []:
-            out += (f" {i18n.josa(label, '이/가')} 두 요청에서 다르게 나왔습니다. {a}와 {b} 중 어느 쪽으로 할까요?" if ko
-                    else f" Your requests disagree on {_the(label)}: {a} or {b}?")
-        return out
+        return out + (f" {cannot}" if cannot else "") + unapplied + self._disagree(f, ko)

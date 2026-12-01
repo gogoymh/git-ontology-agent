@@ -18,7 +18,7 @@ import json
 import math
 import os
 import re
-from typing import Any, Dict, Iterable, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import http, log
 from .llm import LLM, _is_local_url, gemini_schema, make_llm, parse_json
@@ -372,6 +372,55 @@ _SEPARATE = (r"별도|따로|새로|다른|아니|말고|안 ?해|하지 ?마|\b
 _YES = (r"반영|응|네|예|맞아|그래|여기|같이|합쳐|포함|진행 중"
         r"|\b(?:yes|yeah|yep|sure|ok|okay|apply|same|this one|current|merge|include|add it)\b")
 
+# Which of two values a reply picks: by naming one, by turning the other down, or by its place in the question.
+_FIRST = r"\b(?:the )?(?:first|former)(?: one| option| value)?\b|첫 ?번째|첫째|전자|앞(?:의|에| ?것| ?거)"
+_SECOND = r"\b(?:the )?(?:second|latter)(?: one| option| value)?\b|두 ?번째|둘째|후자|뒤(?:의|에| ?것| ?거)"
+_NOT_BEFORE = r"(?:\bnot|\binstead of|\brather than|\bno)\s+(?:the\s+)?$"
+_NOT_AFTER = r"\s*(?:은|는|이|가|을|를)?\s*(?:말고|아니고|아니라|빼고|대신)"
+
+
+def _names(value: Any, other: Any) -> List[str]:
+    """How a reply may name `value`: its head (before a parenthesis) and its words the other value lacks."""
+    v, o = str(value).lower(), str(other).lower()
+    head = v.split("(")[0].strip()
+    theirs = set(re.findall(r"[^\W_]+", o))
+    return _uniq_list([head] + [w for w in re.findall(r"[^\W_]+", v) if w not in theirs and len(w) >= 2])
+
+
+def _uniq_list(items: Iterable[str]) -> List[str]:
+    out: List[str] = []
+    for i in items:
+        if i and i not in out:
+            out.append(i)
+    return out
+
+
+def _said(text: str, names: List[str]) -> Tuple[bool, bool]:
+    """(named as wanted, named as turned down) for a value called by any of `names`."""
+    yes = no = False
+    for n in names:
+        for m in re.finditer(rf"(?<![^\W_]){re.escape(n)}(?![a-z0-9])", text):
+            if re.search(_NOT_BEFORE, text[:m.start()]) or re.match(_NOT_AFTER, text[m.end():]):
+                no = True
+            else:
+                yes = True
+    return yes, no
+
+
+def picked(text: str, first: Any, second: Any) -> int:
+    """0 when a reply picks neither of two values (or both), 1 for the first, 2 for the second."""
+    t = text.lower()
+    a_yes, a_no = _said(t, _names(first, second))
+    b_yes, b_no = _said(t, _names(second, first))
+    a, b = a_yes or b_no, b_yes or a_no
+    if a != b:
+        return 1 if a else 2
+    if not (a_yes or b_yes or a_no or b_no):
+        f, s = bool(re.search(_FIRST, t)), bool(re.search(_SECOND, t))
+        if f != s:
+            return 1 if f else 2
+    return 0
+
 
 class LocalDecision(DecisionModel):
     """Keyword + ontology-hint heuristic. Deterministic, offline, and good enough for demos/tests."""
@@ -407,6 +456,11 @@ class LocalDecision(DecisionModel):
                     k, c = "k3", 0.6
                 _log.debug("local relation %s: stop=%s asks=%s touches=%s", k, stopped, asks, touches)
                 out[name] = {"choice": k, "confidence": c}
+            elif name.startswith("pick") and name in (st.get("values") or {}):
+                # a question asks for something new; only a reply naming one value settles the conflict
+                first, second = st["values"][name]
+                n = 0 if asks else picked(text, first, second)
+                out[name] = {"choice": keys[n] if n < len(keys) else keys[0], "confidence": 0.9}
             elif name == "clarify":
                 pick = keys[-1] if re.search(_SEPARATE, text) else (keys[0] if re.search(_YES, text) else keys[-1])
                 out[name] = {"choice": pick, "confidence": 0.9}
