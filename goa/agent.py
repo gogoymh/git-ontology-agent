@@ -83,7 +83,7 @@ class Agent:
         self.skills = skills or default_skills(self.llm, self.lang)
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
-        # reopening reads refs and loose objects in Python; packed objects share one git process
+        # reopening reads refs, loose and packed objects in Python; a pack Python cannot read shares one git process
         with self.repo.reading():
             self.repo.ensure_main(DEFAULT_POLICY)
             self.policy = _policy(self._read_policy())

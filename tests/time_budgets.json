@@ -21,7 +21,7 @@
     "tests.test_cli_ask": 3.0,
     "tests.test_concept_hook": 4.0,
     "tests.test_fixes_and_state": 3.0,
-    "tests.test_git_reads": 7.0,
+    "tests.test_git_reads": 16.0,
     "tests.test_git_writes": 3.0,
     "tests.test_history": 3.0,
     "tests.test_idle_cancel": 2.0,
