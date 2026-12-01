@@ -11,3 +11,4 @@ CLAUDE.local.md
 AGENTS.override.md
 .claude/logs/
 node_modules/
+ui/.e2e-check-*/

@@ -75,4 +75,12 @@ jobs:
         with:
           node-version: "22"
       - run: npm --prefix ui ci --no-audit --no-fund
-      - run: npm --prefix ui run test:e2e
+      # GOA_UI_LOG and GOA_LOG=debug go to files; they are uploaded only when the job fails (GOA-91)
+      - run: node ui/scripts/e2e-logs.mjs "$RUNNER_TEMP/goa-e2e-logs" npm --prefix ui run test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-e2e-logs
+          path: ${{ runner.temp }}/goa-e2e-logs
+          if-no-files-found: warn
+          retention-days: 7

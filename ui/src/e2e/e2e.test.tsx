@@ -11,10 +11,13 @@ import {render} from 'ink-testing-library';
 import {App} from '../app.js';
 import type {Engine, EngineEvent} from '../engine.js';
 import {listConnections, python, saveDefault, spawnEngine} from '../engine.js';
+import {log} from '../log.js';
 import {KEY, auth, frameWith, type} from '../test/helpers.js';
 
-process.env['GOA_UI_LOG'] = '/dev/null';
-for (const k of Object.keys(process.env)) if (k.startsWith('GOA_') && k !== 'GOA_UI_LOG' && k !== 'GOA_PYTHON') delete process.env[k];
+// CI (ui/scripts/e2e-logs.mjs) sets GOA_UI_LOG to a file and GOA_LOG=debug, so engine stderr lands in that log.
+process.env['GOA_UI_LOG'] ||= '/dev/null';
+const KEEP = new Set(['GOA_UI_LOG', 'GOA_LOG', 'GOA_PYTHON']);
+for (const k of Object.keys(process.env)) if (k.startsWith('GOA_') && !KEEP.has(k)) delete process.env[k];
 process.env['GOA_ENV_FILE'] = '/dev/null'; // a developer's .env must not pick a provider here
 
 test('a real engine answers through the UI: started, final plan, independent request, git log', {timeout: 60_000}, async () => {
@@ -86,6 +89,10 @@ raise SystemExit(serve(lambda on_answer, on_step: Agent(
 )))
 `;
 	const child = spawn(py.cmd, ['-c', code, repo], {cwd, env: py.env, stdio: ['pipe', 'pipe', 'pipe']});
+	log('slow engine start');
+	createInterface({input: child.stderr}).on('line', line => {
+		if (line.trim()) log(`slow engine stderr: ${line}`);
+	});
 	const listeners = new Set<(e: EngineEvent) => void>();
 	const emit = (e: EngineEvent) => {
 		for (const fn of listeners) fn(e);
