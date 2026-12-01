@@ -1,7 +1,6 @@
 #!/bin/sh
-# Keeps the Preconquer workflows this repository defines registered on this Mac (GOA-89). On 2026-12-01 'Main into
-# preconquer' (GOA-12) was found missing; the logs kept only three hours, so when and why it went is unknown, and
-# without it external pull requests wait for the 02:00 run.
+# Keeps the Preconquer workflows this repository defines registered on this Mac (GOA-89). No routine runs it since
+# 'Main into preconquer' and 'Workflow guard' were removed on purpose (GOA-108); run it by hand when one goes missing.
 #
 # Meant to run as a step of a Preconquer workflow in the project folder, whatever branch that folder has checked out:
 #
