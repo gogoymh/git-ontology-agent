@@ -4,13 +4,23 @@ Same tests as `python -m unittest discover -s tests -t . -q`, run in this proces
 at a time, so a module that grows slow (for example a full `--suite all` benchmark run sneaking
 back into tests/test_benchmark.py) fails CI with its name and seconds instead of passing quietly.
 
-    python scripts/test_timing.py                 # limit 30 s per module
+Two limits apply to each module:
+  * --limit, wall-clock seconds, the same for every module (CI: 30 s);
+  * its own budget in tests/time_budgets.json, CPU seconds of this process and its children.
+    CPU time barely moves with the load of the rest of the machine, so a budget can sit close to
+    what the module really costs and still hold on a busy Mac. A module with no budget fails;
+    --record-budgets writes the table again from this run (CPU x 2 + 1 s, rounded up).
+
+    python scripts/test_timing.py                 # limit 30 s per module, plus the budgets
     python scripts/test_timing.py --limit 5 --top 10
     python scripts/test_timing.py --module tests.test_benchmark
+    python scripts/test_timing.py --limit 1000 --record-budgets
 
-Exit status: 0 when every test passes and every module is under the limit, 1 otherwise.
+Exit status: 0 when every test passes and every module is under both limits, 1 otherwise.
 """
 import argparse
+import json
+import math
 import os
 import sys
 import time
@@ -23,6 +33,13 @@ ROOT = Path(__file__).resolve().parent.parent
 # the full benchmark measurement GOA-35 removed from tests/test_benchmark.py took 80 s there.
 # A Mac runs these git-heavy tests about 5x slower than CI, so pass a larger --limit locally.
 DEFAULT_LIMIT = 30.0
+BUDGETS = "tests/time_budgets.json"  # relative to --top; no file there means no budgets
+BUDGET_HEADROOM, BUDGET_FLOOR_S = 2.0, 1.0
+
+
+def budget_for(cpu):
+    """The CPU budget recorded for a module that took `cpu` seconds."""
+    return float(math.ceil(cpu * BUDGET_HEADROOM + BUDGET_FLOOR_S))
 
 
 def _flatten(suite):
@@ -59,6 +76,8 @@ def main(argv=None):
     p.add_argument("--start", default="tests", help="discovery start directory (default: tests)")
     p.add_argument("--top", default=str(ROOT), help="top-level directory (default: repository root)")
     p.add_argument("--module", action="append", default=[], help="time only this module (repeatable)")
+    p.add_argument("--budgets", default=None, help="per-module CPU budget table (default: <top>/%s)" % BUDGETS)
+    p.add_argument("--record-budgets", action="store_true", help="write the budget table from this run's CPU times")
     p.add_argument("--show", type=int, default=5, help="how many of the slowest modules to list (default: 5)")
     args = p.parse_args(argv)
 
@@ -68,6 +87,10 @@ def main(argv=None):
     start = Path(args.start)
     if not start.is_absolute():
         start = Path(top) / start
+    budgets_path = Path(args.budgets) if args.budgets else Path(top) / BUDGETS
+    budgets = None
+    if budgets_path.is_file() and not args.record_budgets:
+        budgets = json.loads(budgets_path.read_text(encoding="utf-8"))["modules"]
     suite = unittest.defaultTestLoader.discover(str(start), top_level_dir=top)
     groups = group_by_module(suite)
     if args.module:
@@ -93,10 +116,16 @@ def main(argv=None):
     result.printErrors()
     timings.sort(reverse=True)
     slow = [t for t in timings if t[0] > args.limit]
-    print("test_timing: %d tests in %d modules, %.1fs total, limit %.1fs per module (wall clock; cpu includes child processes)"
-          % (result.testsRun, len(timings), total, args.limit), file=sys.stderr)
-    for secs, mod, n, cpu in timings[:max(args.show, len(slow))]:
+    over_budget = [t for t in timings if budgets is not None and t[1] in budgets and t[3] > budgets[t[1]]]
+    unbudgeted = [t[1] for t in timings if budgets is not None and t[1] not in budgets]
+    print("test_timing: %d tests in %d modules, %.1fs total, limit %.1fs per module (wall clock; cpu includes child processes)%s"
+          % (result.testsRun, len(timings), total, args.limit,
+             "; cpu budgets from %s" % budgets_path.name if budgets is not None else ""), file=sys.stderr)
+    flagged = {t[1] for t in slow + over_budget}
+    for secs, mod, n, cpu in [t for i, t in enumerate(timings) if i < args.show or t[1] in flagged]:
         mark = "  OVER LIMIT" if secs > args.limit else ""
+        if budgets is not None and mod in budgets:
+            mark += "  (budget cpu %.0fs%s)" % (budgets[mod], ", OVER BUDGET" if cpu > budgets[mod] else "")
         print("  %6.2fs  %s (%d tests, cpu %.2fs)%s" % (secs, mod, n, cpu, mark), file=sys.stderr)
 
     ok = True
@@ -107,6 +136,27 @@ def main(argv=None):
         print("test_timing: FAILED, %d module(s) over %.1fs: %s" % (
             len(slow), args.limit, ", ".join("%s %.2fs" % (t[1], t[0]) for t in slow)), file=sys.stderr)
         ok = False
+    if over_budget:
+        print("test_timing: FAILED, %d module(s) over their cpu budget: %s" % (
+            len(over_budget), ", ".join("%s cpu %.2fs > %.0fs" % (t[1], t[3], budgets[t[1]]) for t in over_budget)), file=sys.stderr)
+        ok = False
+    if unbudgeted:
+        print("test_timing: FAILED, no cpu budget in %s for: %s (add one, or rerun with --record-budgets)" % (
+            budgets_path.name, ", ".join(unbudgeted)), file=sys.stderr)
+        ok = False
+    if args.record_budgets:
+        old = {}
+        if budgets_path.is_file():
+            old = json.loads(budgets_path.read_text(encoding="utf-8")).get("modules", {})
+        mods = dict(old)
+        mods.update({mod: budget_for(cpu) for _, mod, _, cpu in timings})
+        budgets_path.write_text(json.dumps({
+            "note": "CPU seconds (this process and its children) each test module may take; "
+                    "written by scripts/test_timing.py --record-budgets as measured CPU x %.1f + %.0f s, rounded up"
+                    % (BUDGET_HEADROOM, BUDGET_FLOOR_S),
+            "modules": dict(sorted(mods.items())),
+        }, indent=2) + "\n", encoding="utf-8")
+        print("test_timing: wrote %d budgets to %s" % (len(mods), budgets_path), file=sys.stderr)
     return 0 if ok else 1
 
 

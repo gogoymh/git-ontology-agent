@@ -1,0 +1,34 @@
+{
+  "case": "e2e_cancel_en_offline",
+  "duty_cycle": {
+    "run_s": 0.01,
+    "stop_s": 0.03
+  },
+  "note": "Lowest of up to 3 alternating idle/starved harness runs; re-record with GOA_BENCH_LIVE=1 GOA_BENCH_RECORD=1 python3 -m unittest tests.test_benchmark.BusyMachineLiveTest",
+  "idle": {
+    "summary": {
+      "scenario_pass_rate": 1.0,
+      "submit_ack_p50_ms": 401.381,
+      "submit_ack_cpu_p50_ms": 273.08,
+      "tick_p50_ms": 149.913,
+      "tick_cpu_p50_ms": 108.515,
+      "scenario_total_p50_ms": 1607.272,
+      "scenario_total_cpu_p50_ms": 1139.22,
+      "serve_roundtrip_p50_ms": 0.0,
+      "serve_roundtrip_cpu_p50_ms": 0.0
+    }
+  },
+  "starved": {
+    "summary": {
+      "scenario_pass_rate": 1.0,
+      "submit_ack_p50_ms": 846.199,
+      "submit_ack_cpu_p50_ms": 219.279,
+      "tick_p50_ms": 359.543,
+      "tick_cpu_p50_ms": 91.897,
+      "scenario_total_p50_ms": 4361.894,
+      "scenario_total_cpu_p50_ms": 1012.691,
+      "serve_roundtrip_p50_ms": 0.0,
+      "serve_roundtrip_cpu_p50_ms": 0.0
+    }
+  }
+}

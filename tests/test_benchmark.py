@@ -372,13 +372,56 @@ class ComparisonTest(unittest.TestCase):
         self.assertIn("reproduce", res.stdout)
 
 
-@unittest.skipUnless(hasattr(os, "killpg") and hasattr(signal, "SIGSTOP"), "needs POSIX job control")
+BUSY_FIXTURE = ROOT / "benchmarks" / "busy_machine.json"
+BUSY_METRICS = [f"{n}{clock}_p50_ms" for n in bench.LATENCY_METRICS for clock in ("", "_cpu")]
+
+
+def _busy_verdict(idle: dict, starved: dict) -> tuple:
+    """The two judgements the busy-machine tests make: on the wall clock alone, and with CPU time."""
+    wall = [r["metric"] for r in bench.compare_results(_wall_only(idle), _wall_only(starved))["regressions"]]
+    cpu = [r["metric"] for r in bench.compare_results(idle, starved)["regressions"]]
+    return wall, cpu
+
+
 class BusyMachineTest(unittest.TestCase):
+    """The comparator on two results the real harness recorded, idle and starved (benchmarks/busy_machine.json).
+
+    Starving the harness live took about 5 s, a third of this module, so the runs are recorded once
+    by BusyMachineLiveTest (GOA_BENCH_LIVE=1 GOA_BENCH_RECORD=1) and only the comparison runs here.
+    """
+
+    def setUp(self) -> None:
+        self.rec = json.loads(BUSY_FIXTURE.read_text(encoding="utf-8"))
+
+    def test_recording_comes_from_the_harness(self) -> None:
+        self.assertEqual(self.rec["case"], BusyMachineLiveTest.CASE)
+        for side in ("idle", "starved"):
+            summary = self.rec[side]["summary"]
+            self.assertEqual(summary["scenario_pass_rate"], 1.0)
+            for m in BUSY_METRICS:  # the scenario case makes no serve round trips: 0 ms there
+                self.assertGreaterEqual(summary[m], 0.0, f"{side} {m}")
+            self.assertGreater(summary["scenario_total_cpu_p50_ms"], 0.0, side)
+
+    def test_starved_run_is_flagged_on_the_wall_clock_and_passes_on_cpu_time(self) -> None:
+        idle, starved = self.rec["idle"], self.rec["starved"]
+        wall_flags, cpu_flags = _busy_verdict(idle, starved)
+        note = f"idle {idle['summary']} starved {starved['summary']}"
+        # Judged on the wall clock, as before, the starved run looks like a regression.
+        self.assertIn("scenario_total_p50_ms", wall_flags, note)
+        self.assertGreater(starved["summary"]["scenario_total_p50_ms"], 2.0 * idle["summary"]["scenario_total_p50_ms"], note)
+        # Judged on CPU time, the same two runs pass: the false flags are gone.
+        self.assertEqual(cpu_flags, [], note)
+
+
+@unittest.skipUnless(os.environ.get("GOA_BENCH_LIVE") == "1", "live starvation run; set GOA_BENCH_LIVE=1")
+@unittest.skipUnless(hasattr(os, "killpg") and hasattr(signal, "SIGSTOP"), "needs POSIX job control")
+class BusyMachineLiveTest(unittest.TestCase):
     """The real harness on a machine that gives it the CPU only part of the time.
 
     A busy machine makes a process wait for its turn. The test does the same to the harness and
     its git children: it stops and resumes their process group in a duty cycle (as cpulimit
-    does), which costs no CPU and does not slow the rest of the machine.
+    does), which costs no CPU and does not slow the rest of the machine. With GOA_BENCH_RECORD=1
+    it writes the best idle and starved results to benchmarks/busy_machine.json for BusyMachineTest.
     """
 
     CASE = "e2e_cancel_en_offline"
@@ -419,8 +462,7 @@ class BusyMachineTest(unittest.TestCase):
         self.assertEqual(code, 0, err.read_text())
         return json.loads(out.read_text(encoding="utf-8"))
 
-    def test_starved_run_is_flagged_on_the_wall_clock_and_passes_on_cpu_time(self) -> None:
-        metrics = [f"{n}{clock}_p50_ms" for n in bench.LATENCY_METRICS for clock in ("", "_cpu")]
+    def test_live_starved_run_is_flagged_on_the_wall_clock_and_passes_on_cpu_time(self) -> None:
         best: dict = {"idle": {}, "starved": {}}
         wall_flags = cpu_flags = None
         for i in range(self.ROUNDS):
@@ -429,11 +471,10 @@ class BusyMachineTest(unittest.TestCase):
             for side in ("idle", "starved"):
                 summary = self._measure(f"{side}-{i}", starve=side == "starved")["summary"]
                 self.assertEqual(summary["scenario_pass_rate"], 1.0)
-                for m in metrics:
+                best[side]["scenario_pass_rate"] = 1.0
+                for m in BUSY_METRICS:
                     best[side][m] = min(best[side].get(m, summary[m]), summary[m])
-            idle, starved = {"summary": best["idle"]}, {"summary": best["starved"]}
-            wall_flags = [r["metric"] for r in bench.compare_results(_wall_only(idle), _wall_only(starved))["regressions"]]
-            cpu_flags = [r["metric"] for r in bench.compare_results(idle, starved)["regressions"]]
+            wall_flags, cpu_flags = _busy_verdict({"summary": best["idle"]}, {"summary": best["starved"]})
             if (
                 "scenario_total_p50_ms" in wall_flags
                 and best["starved"]["scenario_total_p50_ms"] > 2.0 * best["idle"]["scenario_total_p50_ms"]
@@ -441,11 +482,19 @@ class BusyMachineTest(unittest.TestCase):
             ):
                 break
         note = f"idle {best['idle']} starved {best['starved']}"
-        # Judged on the wall clock, as before, the starved run looks like a regression.
         self.assertIn("scenario_total_p50_ms", wall_flags, note)
         self.assertGreater(best["starved"]["scenario_total_p50_ms"], 2.0 * best["idle"]["scenario_total_p50_ms"], note)
-        # Judged on CPU time, the same two runs pass: the false flags are gone.
         self.assertEqual(cpu_flags, [], note)
+        if os.environ.get("GOA_BENCH_RECORD") == "1":
+            rec = {
+                "case": self.CASE,
+                "duty_cycle": {"run_s": self.RUN_S, "stop_s": self.STOP_S},
+                "note": "Lowest of up to %d alternating idle/starved harness runs; re-record with "
+                        "GOA_BENCH_LIVE=1 GOA_BENCH_RECORD=1 python3 -m unittest tests.test_benchmark.BusyMachineLiveTest" % self.ROUNDS,
+                "idle": {"summary": best["idle"]},
+                "starved": {"summary": best["starved"]},
+            }
+            BUSY_FIXTURE.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
