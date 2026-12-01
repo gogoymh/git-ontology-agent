@@ -31,6 +31,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const [reading, setReading] = useState(0);
 	const engine = useRef<Engine | null>(null);
 	const connSeq = useRef(0);
+	const stopping = useRef<Promise<void> | null>(null); // every engine still quitting: the next start waits for all
 	const ids = useRef(0);
 	const headers = useRef(0);
 	const shown = useRef(new Set<string>()); // answers commits on screen: history never draws one twice
@@ -108,8 +109,15 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		const seq = ++connSeq.current;
 		const old = engine.current;
 		engine.current = null;
-		const stopping = old?.stop();
-		log(`connect llm=${llm} decision=${decision}`);
+		const quit = old?.stop();
+		if (quit && typeof quit.then === 'function') {
+			const all: Promise<void> = Promise.all([stopping.current, quit]).then(() => {
+				if (stopping.current === all) stopping.current = null;
+			});
+			stopping.current = all;
+		}
+		const wait = stopping.current;
+		log(`connect llm=${llm} decision=${decision}${wait ? ' (waiting for the previous engine to stop)' : ''}`);
 		setPhase('starting');
 		setTasks([]);
 		setSteps({});
@@ -122,8 +130,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				if (engine.current === e) handle(ev);
 			});
 		};
-		if (stopping && typeof stopping.then === 'function') {
-			void stopping.then(launch);
+		if (wait) {
+			void wait.then(launch, launch);
 		} else {
 			launch();
 		}
