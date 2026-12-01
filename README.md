@@ -296,7 +296,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 ## Quick start
 
 ```bash
-git clone https://github.com/gogoymh/git-ontology-agent && cd git-ontology-agent && pip install -e .
+git clone https://github.com/gogoymh/git-ontology-agent && cd git-ontology-agent && python3 -m goa install   # puts `goa` on PATH, no pip
 goa demo                                      # the budget example above, offline
 goa demo --mock                               # same, through simulated Anthropic + Typesafe APIs
 goa demo --delay 0                            # no pauses between turns (default 0.8s on a terminal)

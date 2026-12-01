@@ -1,5 +1,5 @@
 """Command line: `goa` (the React terminal UI), `goa ask`, `goa chat`, `goa serve`, `goa mcp`, `goa auth`, `goa login`,
-`goa demo`, `goa log`, `goa state`."""
+`goa demo`, `goa log`, `goa state`, `goa install`."""
 from __future__ import annotations
 
 import argparse
@@ -494,6 +494,11 @@ def cmd_state(args) -> int:
     return 0
 
 
+def cmd_install(args) -> int:
+    from .install import install
+    return install(args.bin, args.remove)
+
+
 def main(argv=None) -> int:
     env.load(os.environ.get("GOA_ENV_FILE", ".env"))
     p = argparse.ArgumentParser(prog="goa", description="Git Ontology Agent: talk to an agent mid-task; "
@@ -569,6 +574,10 @@ def main(argv=None) -> int:
     st.add_argument("--ref", default="main", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)
+    ins = sub.add_parser("install", help="put the `goa` command on PATH (no pip needed)")
+    ins.add_argument("--bin", metavar="DIR", help="folder for the command (default: ~/.local/bin or ~/bin on PATH)")
+    ins.add_argument("--remove", action="store_true", help="remove the command goa install wrote")
+    ins.set_defaults(fn=cmd_install)
     args = p.parse_args(argv)
     if args.cmd is None:   # bare `goa`: the terminal UI on a terminal, help otherwise
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
