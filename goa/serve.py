@@ -21,6 +21,8 @@ Out:
     log       {text}
     state     {ref, sha, claims, open, cancelled, policy}
     error     {message}
+    done      {pending}                    `goa ask --json` only: its last line when the run ends without an
+              error; pending as in ready, so the next message is known to answer it
 Logs go to stderr, so stdout stays pure JSON.
 """
 from __future__ import annotations

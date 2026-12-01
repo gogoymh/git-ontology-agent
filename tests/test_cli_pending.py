@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from goa import Agent, cli, i18n
 
@@ -159,6 +160,68 @@ class Quiet(Case):
         events = [json.loads(line) for line in self.goa("ask", "--json", TRIP["en"], UMBRELLA["en"])]
         self.assertIn(QUESTION["en"], [e["text"] for e in events if e["type"] == "answer"])
         self.assertFalse(any(ABOVE["en"] in json.dumps(e) for e in events))
+
+
+class Done(Case):
+    """`goa ask --json` ends on one `done` line that says whether the next message answers a question."""
+
+    def events(self, *args, code=0):
+        p = subprocess.run([sys.executable, "-m", "goa", "ask", "--json", "--lang", self.lang, "--llm", "offline",
+                            "--decision", "local", "--repo", self.repo, *args], capture_output=True, text=True,
+                           encoding="utf-8", env=self.env, cwd=self.tmp, timeout=120)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return [json.loads(line) for line in p.stdout.splitlines()]                   # every line parses
+
+    def test_a_run_that_asks_back_ends_on_done_with_the_question(self):
+        events = self.events(TRIP["en"], UMBRELLA["en"])
+        self.assertEqual(events[-1], {"type": "done", "pending": {"n": 2, "question": QUESTION["en"]}})
+        self.assertEqual([e["type"] for e in events].count("done"), 1)
+        self.assertEqual(self.waiting()["n"], 2)
+
+    def test_the_question_in_done_is_in_the_conversation_language(self):
+        self.lang = "ko"
+        events = self.events(TRIP["ko"], UMBRELLA["ko"])
+        self.assertEqual(events[-1], {"type": "done", "pending": {"n": 2, "question": QUESTION["ko"]}})
+
+    def test_a_run_with_nothing_left_ends_on_done_with_null(self):
+        events = self.events(MEETING)
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+        self.assertEqual([e["type"] for e in events].count("done"), 1)
+
+    def test_a_reply_that_settles_the_question_ends_on_done_with_null(self):
+        self.asked()
+        events = self.events("yes, apply it")
+        self.assertEqual(events[0]["pending"], {"n": 2, "question": QUESTION["en"]})   # ready: waiting
+        self.assertTrue(any(e["type"] == "answer" and e["kind"] == "final" for e in events))
+        self.assertEqual(events[-1], {"type": "done", "pending": None})
+        self.assertIsNone(self.waiting())
+
+    def test_a_failed_run_ends_on_error_without_done(self):
+        self.env.update(GOA_CLAUDE_BIN="goa-missing-claude")
+        p = subprocess.run([sys.executable, "-m", "goa", "ask", "--json", "--lang", "en", "--llm", "claude-code",
+                            "--decision", "local", "--repo", self.repo, MEETING], capture_output=True, text=True,
+                           encoding="utf-8", env=self.env, cwd=self.tmp, timeout=120)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        events = [json.loads(line) for line in p.stdout.splitlines()]
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertNotIn("done", [e["type"] for e in events])
+
+
+class DoneDocs(unittest.TestCase):
+    def test_readme_says_ask_json_ends_on_done(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn('`goa ask --json` writes the same events and ends on `{"type": "done", "pending": ...}`', readme)
+
+    def test_serve_lists_the_done_event(self):
+        from goa import serve
+        self.assertRegex(serve.__doc__, r"\n    done      \{pending\}\s+`goa ask --json` only")
+
+    def test_ask_help_names_the_done_event(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
+                mock.patch.object(cli.env, "load", lambda p: []):          # keep a local .env out of os.environ
+            cli.main(["ask", "--help"])
+        self.assertIn("done event", " ".join(out.getvalue().split()))
 
 
 class Korean(Case):
