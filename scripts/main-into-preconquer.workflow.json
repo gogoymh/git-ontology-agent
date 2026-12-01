@@ -1,0 +1,22 @@
+{
+ "name": "Main into preconquer",
+ "folder": "릴리스",
+ "routine": {
+  "kind": "every",
+  "minutes": 15
+ },
+ "suggests": false,
+ "steps": [
+  {
+   "kind": "shell",
+   "command": "if git cat-file -e preconquer-gogoymh:scripts/main_to_work.sh 2>/dev/null; then git show preconquer-gogoymh:scripts/main_to_work.sh | WORK_BRANCH=preconquer-gogoymh sh; else echo \"[main-to-work] preconquer-gogoymh has no scripts/main_to_work.sh yet, skipping\"; fi"
+  },
+  {
+   "kind": "agent",
+   "engine": "claude",
+   "effort": "low",
+   "unless": "[ ! -f \"$(git rev-parse --git-common-dir)/goa-main-to-work/clash.md\" ] || Preconquer-cua mission open \"Settle nightly clash\"",
+   "prompt": "Queue a mission that settles a clash of main with preconquer-gogoymh, found by the step before. Do not edit, commit, stash, merge, switch branches or push in this folder: the clash is settled by a mission in a worktree of its own, which Preconquer checks and merges into preconquer-gogoymh. 1) Read the clash report: cat \"$(git rev-parse --git-common-dir)/goa-main-to-work/clash.md\". It names the clashing files, the pull requests and missions only on main, and for each file the commits each side made there. If it is missing, report in one sentence that main no longer clashes and stop. 2) Call mission_list. If a mission whose title starts with \"Settle nightly clash\" is still planning or running, report its number and stop without making another or posting: the nightly 'Preconquer to main' run looks for the same title, so one mission serves both. 3) Call mission_create with the title \"Settle nightly clash: <the files, shortened>\" and a goal that names the clashing files, the pull requests and missions only on main, and what each side changed there, and says: this worktree starts from preconquer-gogoymh; run git fetch origin main and git merge origin/main, settle every conflict so the changes of both sides survive (CLAUDE.md is the user's own: take main's version of it), and commit the merge; do not push and do not touch main, because Preconquer merges this mission into preconquer-gogoymh and the next 'Main into preconquer' run pushes it; run python3 -m unittest discover -s tests -t . -q before finishing. Give it these criteria, with <files> the clashing files: \"main is merged into this branch\" with the check git fetch -q origin main && git merge-base --is-ancestor origin/main HEAD; \"no conflict marker is left in the clashing files\" with the check ! git grep -nE '^(<<<<<<<|>>>>>>>)( |$)' -- <files>; and, when tests cover a clashing file, one that runs those tests by name. 4) Call message_post with one sentence for the user: main clashes with preconquer-gogoymh after the pull requests named in the report, and the mission queued to settle it. 5) End with one sentence: the mission number and the clashing files."
+  }
+ ]
+}
