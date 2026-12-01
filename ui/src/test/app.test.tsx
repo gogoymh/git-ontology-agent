@@ -194,3 +194,121 @@ test('history command loads older turns once and says when none are left', async
 	assert.equal(engine.sent.filter(c => c.type === 'history').length, 2);
 	ui.unmount();
 });
+
+/** An app whose engines all quit slowly, and whose connection listing waits until the test lets it answer. */
+function slowSetup() {
+	const first = new FakeEngine(true);
+	const engines = [first];
+	const started: string[] = [];
+	const listings: (() => void)[] = [];
+	const ui = render(
+		<App
+			boot={{llm: 'offline'}}
+			deps={{
+				listConnections: () => new Promise(r => listings.push(() => r(auth()))),
+				saveDefault: async () => {},
+				start: l => {
+					started.push(l);
+					if (started.length === 1) return first;
+					const e = new FakeEngine(true);
+					engines.push(e);
+					return e;
+				},
+			}}
+		/>,
+	);
+	const answerListing = async (n: number) => {
+		for (const end = Date.now() + 5000; listings.length < n; ) {
+			if (Date.now() > end) throw new Error(`only ${listings.length} connection listings were asked for`);
+			await new Promise(r => setTimeout(r, 20));
+		}
+		listings[n - 1]!();
+		await frameWith(ui.lastFrame, 'Connect a model');
+	};
+	return {ui, engines, started, answerListing};
+}
+
+const settle = () => new Promise(r => setTimeout(r, 100));
+const stale = (source: string) => ({type: 'answer' as const, kind: 'final' as const, text: `Stale answer from ${source}`, request: 'req.9', relation: '', relation_name: '', source, commit: `stale-${source}`});
+
+test('slow stop: the next engine waits and the old engine stays off screen', async () => {
+	const {ui, engines, started, answerListing} = slowSetup();
+	engines[0]!.emit({...READY, llm: 'offline'} as typeof READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	await type(ui.stdin, '/connect', KEY.enter);
+	await answerListing(1);
+	await type(ui.stdin, KEY.enter); // claude-code
+	await frameWith(ui.lastFrame, 'Starting the engine');
+	await settle();
+	assert.equal(engines[0]!.stopped, true);
+	assert.deepEqual(started, ['offline'], 'the new engine started before the old one stopped');
+
+	engines[0]!.emit({...READY, llm: 'old-engine'} as typeof READY);
+	engines[0]!.emit(stale('old-engine'));
+	engines[0]!.emit({type: 'tasks', open: [{n: 9, title: 'Old engine task', branch: 'req/9'}]});
+	engines[0]!.emit({type: 'exit', code: 1, stderr: 'old engine crashed'});
+	await settle();
+	engines[0]!.release();
+	await frameWith(ui.lastFrame, () => started.length === 2);
+	assert.deepEqual(started, ['offline', 'claude-code']);
+	engines[1]!.emit(READY);
+	const f = await frameWith(ui.lastFrame, 'Connected');
+	for (const bad of ['old-engine', 'Stale answer', 'Old engine task', 'engine stopped', 'old engine crashed']) assert.ok(!f.includes(bad), `"${bad}" from the old engine reached the screen:\n${f}`);
+	assert.match(f, /claude-code · sonnet/);
+	ui.unmount();
+});
+
+test('slow stop: two picks in a row start only the last connection', async () => {
+	const {ui, engines, started, answerListing} = slowSetup();
+	engines[0]!.emit({...READY, llm: 'offline'} as typeof READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	await type(ui.stdin, '/connect\r/connect\r'); // two /connect before the first listing answers
+	await answerListing(1);
+	await type(ui.stdin, KEY.down, KEY.enter); // codex
+	await frameWith(ui.lastFrame, 'Starting the engine');
+	await answerListing(2);
+	await type(ui.stdin, KEY.enter); // claude-code
+	await frameWith(ui.lastFrame, 'Starting the engine');
+	await settle();
+	assert.deepEqual(started, ['offline'], 'a pick started before the old engine stopped');
+
+	engines[0]!.release();
+	await frameWith(ui.lastFrame, () => started.length > 1);
+	await settle();
+	assert.deepEqual(started, ['offline', 'claude-code'], 'only the last pick may start');
+	engines[1]!.emit(READY);
+	const f = await frameWith(ui.lastFrame, 'Connected');
+	assert.equal(f.split('Connected').length - 1, 1, f);
+	assert.ok(!f.includes('codex'), f);
+	ui.unmount();
+});
+
+test('slow stop: an engine replaced before it was ready never reaches the screen', async () => {
+	const {ui, engines, started, answerListing} = slowSetup();
+	engines[0]!.emit({...READY, llm: 'offline'} as typeof READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	await type(ui.stdin, '/connect\r/connect\r');
+	await answerListing(1);
+	await type(ui.stdin, KEY.down, KEY.enter); // codex
+	await frameWith(ui.lastFrame, 'Starting the engine');
+	engines[0]!.release();
+	await frameWith(ui.lastFrame, () => started.length === 2);
+	assert.deepEqual(started, ['offline', 'codex']);
+
+	await answerListing(2);
+	await type(ui.stdin, KEY.enter); // claude-code replaces codex before codex said ready
+	await frameWith(ui.lastFrame, 'Starting the engine');
+	assert.equal(engines[1]!.stopped, true);
+	engines[1]!.emit({...READY, llm: 'codex', model: 'late-middle'} as typeof READY);
+	engines[1]!.emit(stale('middle-engine'));
+	await settle();
+	assert.deepEqual(started, ['offline', 'codex'], 'the last pick started before the middle engine stopped');
+	engines[1]!.release();
+	await frameWith(ui.lastFrame, () => started.length === 3);
+	engines[2]!.emit(READY);
+	const f = await frameWith(ui.lastFrame, 'Connected');
+	assert.equal(f.split('Connected').length - 1, 1, `more than one engine connected:\n${f}`);
+	for (const bad of ['late-middle', 'Stale answer', 'middle-engine']) assert.ok(!f.includes(bad), `"${bad}" from the middle engine reached the screen:\n${f}`);
+	assert.match(f, /claude-code · sonnet/);
+	ui.unmount();
+});
