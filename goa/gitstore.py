@@ -12,7 +12,10 @@ import heapq
 import io
 import os
 import re
+import secrets
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zlib
@@ -24,6 +27,11 @@ from .ontology import STATE_FILE, State
 _log = log.get("git")
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
+# what git writes as the first line of packed-refs every time it rewrites the file
+_PACKED_HEADER = b"# pack-refs with: peeled fully-peeled sorted \n"
+# environment that changes where or how `git init` makes a repository: those stay git's
+_INIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_DEFAULT_HASH",
+             "GIT_DEFAULT_REF_FORMAT", "GIT_TEMPLATE_DIR")
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Git Ontology Agent", "GIT_AUTHOR_EMAIL": "goa@localhost",
@@ -37,8 +45,11 @@ class Repo:
         self.path = os.path.abspath(path)
         os.makedirs(self.path, exist_ok=True)
         if not os.path.isdir(os.path.join(self.path, ".git")) and not os.path.exists(os.path.join(self.path, "HEAD")):
-            self.git("init", "-q", "-b", "main")
-            _log.info("initialized repo at %s", self.path)
+            if self._init_plain():
+                _log.info("initialized repo at %s without git", self.path)
+            else:
+                self.git("init", "-q", "-b", "main")
+                _log.info("initialized repo at %s", self.path)
         self.policy = ""
         self._logs_refs = False
         self._gitdir = self._plain_gitdir()
@@ -55,6 +66,39 @@ class Repo:
         if res.returncode != 0:
             raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
         return res.stdout.strip()
+
+    def _init_plain(self) -> bool:
+        """`git init -q -b main --template=` without starting git: HEAD on main, the core config git probes
+        for this file system, and empty objects/ and refs/. Built in a scratch folder and renamed to .git, so a
+        reader never sees half a repository. False leaves it to git (Windows, or GIT_* settings that change
+        what init makes)."""
+        if os.name == "nt" or any(k in os.environ for k in _INIT_ENV):
+            return False
+        tmp = os.path.join(self.path, ".git-init-%d-%s" % (os.getpid(), secrets.token_hex(4)))
+        try:
+            os.mkdir(tmp)
+            for sub in ("objects/info", "objects/pack", "refs/heads", "refs/tags"):
+                os.makedirs(os.path.join(tmp, *sub.split("/")))
+            with open(os.path.join(tmp, "HEAD"), "w", encoding="ascii") as f:
+                f.write("ref: refs/heads/main\n")
+            config = os.path.join(tmp, "config")
+            with open(config, "w", encoding="ascii") as f:
+                f.write("[core]\n\trepositoryformatversion = 0\n")
+            core = {"filemode": _probe_filemode(config), "bare": "false", "logallrefupdates": "true"}
+            if not _probe_symlinks(tmp):
+                core["symlinks"] = "false"
+            if os.path.exists(os.path.join(tmp, "CoNfIg")):
+                core["ignorecase"] = "true"
+            if sys.platform == "darwin":
+                core["precomposeunicode"] = _probe_precompose(tmp)
+            with open(config, "a", encoding="ascii") as f:
+                f.write("".join("\t%s = %s\n" % kv for kv in core.items()))
+            os.rename(tmp, os.path.join(self.path, ".git"))
+            return True
+        except OSError as e:
+            _log.debug("plain init of %s left to git: %s", self.path, e)
+            shutil.rmtree(tmp, ignore_errors=True)
+            return False
 
     def _plain_gitdir(self) -> Optional[str]:
         """The git directory when Python may read its refs and write its loose objects itself: a plain
@@ -254,8 +298,20 @@ class Repo:
             return head
         self.policy = policy
         sha = self.commit_state("main", State(), "C0: empty conversation state", {"Answer": "none"})
-        self.git("symbolic-ref", "HEAD", "refs/heads/main")
+        if self._head() != "refs/heads/main":  # a repository GOA made has HEAD on main from the start
+            self.git("symbolic-ref", "HEAD", "refs/heads/main")
         return sha
+
+    def _head(self) -> Optional[str]:
+        """The ref HEAD points at, read from the HEAD file; None when Python cannot tell."""
+        if not self._gitdir:
+            return None
+        try:
+            with open(os.path.join(self._gitdir, "HEAD"), encoding="ascii") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+        return text[5:].strip() if text.startswith("ref: ") and text.endswith("\n") else None
 
     def branch(self, name: str, from_ref: str = "main") -> str:
         sha = self.rev(from_ref)
@@ -270,8 +326,47 @@ class Repo:
         sha = self.rev(name)
         if sha:
             self._set(to, sha, None)
-            self.git("update-ref", "-d", f"refs/heads/{name}")
+            if not self._delete_plain(name):
+                self.git("update-ref", "-d", f"refs/heads/{name}")
             _log.info("closed %s as %s", name, to)
+
+    def _delete_plain(self, ref: str) -> bool:
+        """`git update-ref -d refs/heads/<ref>` without starting git, under the locks git takes: `<ref>.lock`,
+        then `packed-refs.lock` (git takes it for every delete). When packed-refs holds the ref, its line goes
+        through `packed-refs.new`; then the loose file, its reflog and the folders they leave empty go. False
+        hands it back to git: a lock someone else holds (git waits for it and reports it), a packed-refs git
+        did not write sorted and fully peeled, or the branch HEAD is on."""
+        if not self._gitdir or not _SAFE_REF.match(ref) or ".." in ref or ref.endswith(".lock"):
+            return False
+        full = f"refs/heads/{ref}"
+        if self._head() in (None, full):
+            return False
+        heads = os.path.join(self._gitdir, "refs", "heads")
+        path = os.path.join(heads, *ref.split("/"))
+        packed = os.path.join(self._gitdir, "packed-refs")
+        held: List[str] = []
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            for lock in (path + ".lock", packed + ".lock"):
+                os.close(os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+                held.append(lock)
+            if not _unpack(packed, full):
+                return False
+            logs = os.path.join(self._gitdir, "logs", *full.split("/"))
+            for gone in (path, logs):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(gone)
+            _prune(os.path.dirname(logs), os.path.join(self._gitdir, "logs", "refs", "heads"))
+            _log.debug("deleted %s without git", full)
+            return True
+        except OSError as e:
+            _log.debug("deleting %s left to git: %s", full, e)
+            return False
+        finally:
+            for lock in reversed(held):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(lock)
+            _prune(os.path.dirname(path), heads)
 
     def _ref(self, name: str) -> str:
         return f"refs/heads/{name}" if self.rev(name) is not None else name
@@ -608,6 +703,93 @@ class Repo:
                     (found if p in theirs else stack).append(p)
         best = [c for c in found if not any(c != d and self._reaches(d, c) for d in found)]
         return best[0] if len(best) == 1 else None
+
+
+def _unpack(packed: str, full: str) -> bool:
+    """With packed-refs.lock held, drop `full` (and its peeled line) from packed-refs as git does: write
+    packed-refs.new with git's header and rename it over. Nothing to do when the ref is not packed. False when
+    the file is not one Python rewrites byte for byte as git would."""
+    try:
+        with open(packed, "rb") as f:
+            lines = f.read().splitlines(keepends=True)
+    except FileNotFoundError:
+        return True
+    target = b" " + full.encode("ascii") + b"\n"
+    hit = lambda line: line.endswith(target) and len(line) == 40 + len(target)
+    if not any(hit(line) for line in lines):
+        return True
+    head = lines[0]
+    traits = head[len(b"# pack-refs with:"):].split() if head.startswith(b"# pack-refs with:") else []
+    if b"sorted" not in traits or b"fully-peeled" not in traits or not lines[-1].endswith(b"\n"):
+        _log.debug("packed-refs header %r left to git", head)
+        return False
+    kept, drop = [_PACKED_HEADER], False
+    for line in lines[1:]:
+        if not line.startswith(b"^"):
+            drop = hit(line)
+        if not drop:
+            kept.append(line)
+    new = packed + ".new"
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"".join(kept))
+        os.replace(new, packed)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(new)
+        raise
+    return True
+
+
+def _prune(folder: str, stop: str) -> None:
+    """Remove `folder` and its parents while empty, up to but not including `stop`, as git does after a delete."""
+    stop = os.path.abspath(stop)
+    folder = os.path.abspath(folder)
+    while folder != stop and folder.startswith(stop + os.sep):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        folder = os.path.dirname(folder)
+
+
+def _probe_filemode(path: str) -> str:
+    """git init's core.filemode probe: does flipping the owner's execute bit stick?"""
+    try:
+        before = os.lstat(path).st_mode
+        os.chmod(path, before ^ 0o100)
+        after = os.lstat(path).st_mode
+        os.chmod(path, before)
+        return "true" if after != before else "false"
+    except OSError:
+        return "false"
+
+
+def _probe_symlinks(folder: str) -> bool:
+    """git init's core.symlinks probe: can this file system hold a symbolic link?"""
+    link = os.path.join(folder, "tXXXXXX")
+    try:
+        os.symlink("testing", link)
+        os.lstat(link)
+        os.unlink(link)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+
+
+def _probe_precompose(folder: str) -> str:
+    """git init's core.precomposeunicode probe on macOS: is a file made as NFC "ä" found by its NFD name?"""
+    nfc, nfd = os.path.join(folder, "\u00e4"), os.path.join(folder, "a\u0308")
+    try:
+        os.close(os.open(nfc, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    except OSError:
+        return "false"
+    try:
+        return "true" if os.access(nfd, os.R_OK) else "false"
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(nfc)
 
 
 def _message(subject: str, trailers: Dict[str, str]) -> str:
