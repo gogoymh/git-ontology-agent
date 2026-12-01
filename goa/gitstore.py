@@ -28,6 +28,7 @@ from .ontology import STATE_FILE, State
 _log = log.get("git")
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 _HEX40 = re.compile(r"[0-9a-f]{40}")
+_HEX40_BYTES = re.compile(rb"[0-9a-f]{40}")
 # what git writes as the first line of packed-refs every time it rewrites the file
 _PACKED_HEADER = b"# pack-refs with: peeled fully-peeled sorted \n"
 # environment that changes where or how `git init` makes a repository: those stay git's
@@ -58,6 +59,7 @@ class Repo:
         self._commits: Dict[str, Tuple[str, Tuple[str, ...], int, str]] = {}  # sha -> tree, parents, time, message
         self._cat: Optional[subprocess.Popen] = None  # the `git cat-file --batch` shared inside reading()
         self._packs: Optional[Packs] = None  # packs mapped for a whole reading() block
+        self._refs: Optional[Dict[str, Optional[str]]] = None  # every branch and its sha, read once a reading() block
         self._depth = 0
         self._written = 0  # loose objects this process wrote since it last looked whether to pack them
 
@@ -125,10 +127,15 @@ class Repo:
         self._logs_refs = setting.group(1) in ("true", "always", "yes", "on", "1") if setting else not bare
         return gitdir
 
-    def _read_ref(self, ref: str) -> Optional[str]:
-        """refs/heads/<ref> read from the loose ref file or packed-refs; '' when Python cannot tell."""
+    def _read_ref(self, ref: str, fresh: bool = False) -> Optional[str]:
+        """refs/heads/<ref> read from the loose ref file or packed-refs; '' when Python cannot tell. Inside a
+        reading() block the answer comes from the one read of all refs (see _heads), unless `fresh`: a writer
+        checking the old value under its lock looks at the file itself."""
         if not self._gitdir or not _SAFE_REF.match(ref) or ".." in ref or ref.endswith(".lock"):
             return ""
+        heads = None if fresh else self._heads()
+        if heads is not None:
+            return (heads[ref] or "") if ref in heads else None
         try:
             with open(os.path.join(self._gitdir, "refs", "heads", *ref.split("/")), encoding="ascii") as f:
                 sha = f.read().strip()
@@ -148,6 +155,22 @@ class Repo:
         except OSError:
             return ""
         return None
+
+    def _heads(self) -> Optional[Dict[str, Optional[str]]]:
+        """Every branch and its sha as one read of packed-refs and the refs folder found them, kept for the
+        whole reading() block: reopening a conversation asks for the branch list twice and for each head
+        several times, and none of that opens a ref file again. What this process writes to a ref meanwhile is
+        written here too. None outside a block, and when the refs cannot be read: then each ref is read on its
+        own."""
+        if not self._depth or not self._gitdir:
+            return None
+        if self._refs is None:
+            try:
+                self._refs = _scan_heads(self._gitdir)
+                _log.debug("read %d branch head(s) of %s once for this block", len(self._refs), self.path)
+            except (OSError, UnicodeDecodeError) as e:
+                _log.debug("refs of %s are read one by one: %s: %s", self.path, type(e).__name__, e)
+        return self._refs
 
     def _write_object(self, kind: str, data: bytes) -> str:
         """Write a loose object as `git hash-object -w` / `git mktree` would, without starting git."""
@@ -229,9 +252,14 @@ class Repo:
         return self.git(*args, "-F", "-", input=message)
 
     def _set(self, ref: str, sha: str, old: Optional[str]) -> None:
-        if self._gitdir and self._read_ref(ref) != "" and self._set_loose(ref, sha, old):
-            return
-        self.git("update-ref", f"refs/heads/{ref}", sha, *( [old] if old else [] ))
+        try:
+            if not (self._gitdir and self._read_ref(ref) != "" and self._set_loose(ref, sha, old)):
+                self.git("update-ref", f"refs/heads/{ref}", sha, *( [old] if old else [] ))
+        except BaseException:
+            self._refs = None  # someone else moved the ref: the next read looks at the disk again
+            raise
+        if self._refs is not None:
+            self._refs[ref] = sha  # a reading() block goes on with what was just written
 
     def _set_loose(self, ref: str, sha: str, old: Optional[str]) -> bool:
         """`git update-ref refs/heads/<ref> sha [old]` without starting git: take `<ref>.lock` as git does,
@@ -245,7 +273,7 @@ class Repo:
             _log.debug("loose ref %s left to git: %s", ref, e)
             return False
         try:
-            current = self._read_ref(ref)
+            current = self._read_ref(ref, fresh=True)
             if old and current != old:
                 raise RuntimeError(f"git update-ref refs/heads/{ref} failed: is at {current} but expected {old}")
             with os.fdopen(fd, "w", encoding="ascii") as f:
@@ -349,6 +377,8 @@ class Repo:
             self._set(to, sha, None)
             if not self._delete_plain(name):
                 self.git("update-ref", "-d", f"refs/heads/{name}")
+            if self._refs is not None:
+                self._refs.pop(name, None)
             _log.info("closed %s as %s", name, to)
 
     def _delete_plain(self, ref: str) -> bool:
@@ -507,36 +537,16 @@ class Repo:
         return out
 
     def branches(self, prefix: str = "") -> List[str]:
-        """`git for-each-ref refs/heads/<prefix>` short names, read from the refs folder and packed-refs."""
+        """`git for-each-ref refs/heads/<prefix>` short names, read from the refs folder and packed-refs: once
+        for a whole reading() block, together with the shas rev() answers from."""
         if not self._gitdir or any(ch in prefix for ch in "*?[\\"):
             out = self.git("for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}")
             return [l for l in out.splitlines() if l]
-        full = "refs/heads/" + prefix
-        under = full if full.endswith("/") else full + "/"
-        names = set()
-        try:
-            with open(os.path.join(self._gitdir, "packed-refs"), encoding="utf-8") as f:
-                for line in f:
-                    sha, _, name = line.strip().partition(" ")
-                    if _HEX40.fullmatch(sha) and name.startswith("refs/heads/"):
-                        names.add(name)
-        except FileNotFoundError:
-            pass
-        heads = os.path.join(self._gitdir, "refs", "heads")
-        for folder, _, files in os.walk(heads):
-            rel = os.path.relpath(folder, heads).replace(os.sep, "/")
-            for fname in files:
-                if fname.endswith(".lock"):
-                    continue
-                name = "refs/heads/" + (fname if rel == "." else f"{rel}/{fname}")
-                try:
-                    with open(os.path.join(folder, fname), encoding="ascii") as f:
-                        content = f.read().strip()
-                except (OSError, UnicodeDecodeError):
-                    continue
-                if _HEX40.fullmatch(content) or content.startswith("ref: "):
-                    names.add(name)
-        return sorted(n[len("refs/heads/"):] for n in names if n == full or n.startswith(under))
+        heads = self._heads()
+        if heads is None:
+            heads = _scan_heads(self._gitdir)
+        under = prefix if not prefix or prefix.endswith("/") else prefix + "/"
+        return sorted(n for n, sha in heads.items() if sha is not None and (n == prefix or n.startswith(under)))
 
     def log(self, ref: str = "main", n: int = 50) -> List[Tuple[str, str]]:
         rows = self._log(ref, n)
@@ -581,12 +591,15 @@ class Repo:
     # process for a whole reading() block.
     @contextlib.contextmanager
     def reading(self):
-        """Keep the packs mapped, and share one `git cat-file --batch` if one is needed, for the whole block."""
+        """Read the refs once, keep the packs mapped, and share one `git cat-file --batch` if one is needed,
+        for the whole block. A ref another process moves meanwhile is seen by the next block."""
         self._depth += 1
         try:
             yield self
         finally:
             self._depth -= 1
+            if not self._depth:
+                self._refs = None
             if not self._depth and self._packs is not None:
                 packs, self._packs = self._packs, None
                 packs.close()
@@ -618,7 +631,10 @@ class Repo:
         return sha or None
 
     def _object(self, sha: str) -> Tuple[str, bytes]:
-        return self._loose(sha) or self._from_pack(sha) or self._packed(sha)
+        # inside a reading() block the packs are mapped: looking there first costs no file, where trying the
+        # loose file first opened one in vain for every packed object
+        got = self._from_pack(sha, rescan=False) if self._depth else None
+        return got or self._loose(sha) or self._from_pack(sha) or self._packed(sha)
 
     def _loose(self, sha: str) -> Optional[Tuple[str, bytes]]:
         try:
@@ -632,11 +648,12 @@ class Repo:
             pass
         return None
 
-    def _from_pack(self, sha: str) -> Optional[Tuple[str, bytes]]:
-        """A packed object read by Python; None hands it to git (not packed here, or a pack we do not read)."""
+    def _from_pack(self, sha: str, rescan: bool = True) -> Optional[Tuple[str, bytes]]:
+        """A packed object read by Python; None hands it on (not packed here, or a pack we do not read).
+        Without `rescan` only the packs already mapped are asked, and the pack folder is not listed again."""
         packs = self._packs or Packs(os.path.join(self._gitdir, "objects", "pack"), self._loose)
         try:
-            return packs.read(sha)
+            return packs.read(sha, rescan)
         except Exception as e:  # any failure is git's to answer: it reads every pack it writes
             _log.debug("pack read of %s in %s left to git: %s: %s", sha, self.path, type(e).__name__, e)
             packs.close()
@@ -767,6 +784,42 @@ class Repo:
                     (found if p in theirs else stack).append(p)
         best = [c for c in found if not any(c != d and self._reaches(d, c) for d in found)]
         return best[0] if len(best) == 1 else None
+
+
+def _scan_heads(gitdir: str) -> Dict[str, Optional[str]]:
+    """Every branch under refs/heads and its sha, from one read of packed-refs and one of each loose ref file
+    (a loose ref wins, as in git). '' stands for a branch git must resolve (a symbolic ref, or a broken file
+    over a packed ref) and None for a file that is no ref: it is not listed, and git decides what it is."""
+    heads: Dict[str, Optional[str]] = {}
+    try:
+        with open(os.path.join(gitdir, "packed-refs"), encoding="utf-8") as f:
+            for line in f:
+                sha, _, name = line.strip().partition(" ")
+                if name.startswith("refs/heads/"):
+                    heads[name[len("refs/heads/"):]] = sha if _HEX40.fullmatch(sha) else None
+    except FileNotFoundError:
+        pass
+    top = os.path.join(gitdir, "refs", "heads")
+    for folder, _, files in os.walk(top):
+        rel = os.path.relpath(folder, top).replace(os.sep, "/")
+        for fname in files:
+            if fname.endswith(".lock"):
+                continue
+            name = fname if rel == "." else f"{rel}/{fname}"
+            try:  # a sha and a newline, or `ref: <branch>`: read from the descriptor, no file object for each
+                fd = os.open(os.path.join(folder, fname), os.O_RDONLY)
+                try:
+                    text = os.read(fd, 512).strip()
+                finally:
+                    os.close(fd)
+            except OSError:
+                text = b""
+            if _HEX40_BYTES.fullmatch(text):
+                heads[name] = text.decode("ascii")
+            else:
+                symbolic = text.startswith(b"ref: ") and text.isascii()
+                heads[name] = "" if symbolic or heads.get(name) else None
+    return heads
 
 
 def _unpack(packed: str, full: str) -> bool:

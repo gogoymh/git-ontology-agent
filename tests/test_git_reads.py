@@ -296,9 +296,13 @@ class PackShapes(unittest.TestCase):
             repo._object(head)
             self.history_more(path, 2)
             git(path, "repack", "-adq")  # the pack mapped above is gone, a new one holds everything
-            got, started = git_processes(lambda: repo._object(repo.rev("main")))
+            self.assertEqual(repo.rev("main"), head)  # the block keeps the refs it read once (GOA-97)
+            moved = git(path, "rev-parse", "refs/heads/main").decode().strip()
+            got, started = git_processes(lambda: repo._object(moved))
         self.assertEqual(started, [])
-        self.assertEqual(got, every_object(path)[repo.rev("main")])
+        self.assertEqual(repo.rev("main"), moved)  # outside the block the ref is read from the disk again
+        self.assertNotEqual(moved, head)
+        self.assertEqual(got, every_object(path)[moved])
 
 
 class Fallback(Case):

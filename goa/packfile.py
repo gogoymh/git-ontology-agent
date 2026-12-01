@@ -218,11 +218,13 @@ class Packs:
         _log.debug("mapped %d pack(s) in %s", len(packs), self.folder)
         return packs
 
-    def read(self, sha: str) -> Optional[Tuple[str, bytes]]:
-        """(type, content) of `sha`, or None when no pack holds it. PackError when a pack is not one we read."""
+    def read(self, sha: str, rescan: bool = True) -> Optional[Tuple[str, bytes]]:
+        """(type, content) of `sha`, or None when no pack holds it. PackError when a pack is not one we read.
+        Without `rescan` a miss is final for the packs mapped now: the folder is not listed again."""
         raw = bytes.fromhex(sha)
-        for rescan in (False, True):  # a `git gc` meanwhile writes new packs and removes the old ones
-            for pack in self._open(rescan):
+        # a `git gc` meanwhile writes new packs and removes the old ones: a miss looks at the folder again
+        for again in ((False, True) if rescan else (False,)):
+            for pack in self._open(again):
                 off = pack.find(raw)
                 if off is not None:
                     kind, data = self._at(pack, off)
