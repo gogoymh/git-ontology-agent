@@ -21,7 +21,7 @@ import time
 import zlib
 from typing import Dict, List, Optional, Tuple
 
-from . import log
+from . import log, packfile
 from .packfile import Packs
 from .ontology import STATE_FILE, State
 
@@ -59,6 +59,7 @@ class Repo:
         self._cat: Optional[subprocess.Popen] = None  # the `git cat-file --batch` shared inside reading()
         self._packs: Optional[Packs] = None  # packs mapped for a whole reading() block
         self._depth = 0
+        self._written = 0  # loose objects this process wrote since it last looked whether to pack them
 
     # --- low level ----------------------------------------------------------
     def git(self, *args: str, input: Optional[str] = None) -> str:
@@ -162,11 +163,29 @@ class Repo:
                     f.write(zlib.compress(raw))
                 os.chmod(tmp, 0o444)
                 os.replace(tmp, target)
+                self._written += 1
             except BaseException:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
                 raise
         return sha
+
+    def pack_loose(self, opening: bool = False) -> int:
+        """Bundle the loose objects into one pack once more than packfile.LOOSE_LIMIT have piled up, so a long
+        conversation keeps a few files instead of one per object and reopens without opening each of them.
+        Looks at the disk when a conversation is opened, and afterwards only once this process has written
+        that many itself. Returns how many loose objects went; a repository git must handle, or any failure,
+        leaves every object where it is."""
+        limit = packfile.LOOSE_LIMIT
+        if not self._gitdir or self._depth or limit <= 0 or not (opening or self._written > limit):
+            return 0
+        self._written = 0
+        try:
+            return packfile.pack_loose(self._gitdir, limit)
+        except Exception as e:  # packing only saves files and time: the loose objects are all still there
+            _log.warning("packing loose objects of %s failed, they stay loose: %s: %s", self.path,
+                         type(e).__name__, e)
+            return 0
 
     def rev(self, ref: str) -> Optional[str]:
         sha = self._read_ref(ref)
@@ -536,9 +555,9 @@ class Repo:
             return None
 
     # --- reading without git ----------------------------------------------------
-    # Commits, trees and blobs are read by Python from loose objects and from packs (after `git gc`, see
-    # packfile.py). Only a pack Python does not read goes to `git cat-file --batch`: one process for a whole
-    # reading() block.
+    # Commits, trees and blobs are read by Python from loose objects and from packs (written by pack_loose()
+    # or by `git gc`, see packfile.py). Only a pack Python does not read goes to `git cat-file --batch`: one
+    # process for a whole reading() block.
     @contextlib.contextmanager
     def reading(self):
         """Keep the packs mapped, and share one `git cat-file --batch` if one is needed, for the whole block."""

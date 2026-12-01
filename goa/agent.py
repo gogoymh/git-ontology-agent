@@ -83,6 +83,7 @@ class Agent:
         self.skills = skills or default_skills(self.llm, self.lang)
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
+        self.repo.pack_loose(opening=True)  # a long conversation's loose objects go into a pack before they are read
         # reopening reads refs, loose and packed objects in Python; a pack Python cannot read shares one git process
         with self.repo.reading():
             self.repo.ensure_main(DEFAULT_POLICY)
@@ -156,6 +157,7 @@ class Agent:
                 else:
                     out += self._merge(task)
                     self._progressed = True
+            self.repo.pack_loose()
             return out
 
     def run(self, max_ticks: int = 200) -> List[Answer]:
