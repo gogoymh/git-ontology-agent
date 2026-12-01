@@ -271,9 +271,12 @@ def cmd_ask(args) -> int:
                 print(_c("31", f"error: {e}"), file=sys.stderr)
             return 1
         _live.clear()
-        left = None if ev else pending(agent)
+        left = pending(agent)
         if left:  # the run ends on a question: the next `goa ask` message is its reply, so say it last
             _log.info("ask ends with a pending clarification for req.%d", left["n"])
+        if ev:  # the last line: a front end knows whether its next message answers a question
+            ev.emit("done", pending=left)
+        elif left:
             _print_asked(left["n"], i18n.notice("reply_above", agent.lang))
     return 0
 
@@ -522,7 +525,7 @@ def main(argv=None) -> int:
     u.set_defaults(fn=cmd_ui)
     a = sub.add_parser("ask", help="one shot: send messages, print the answers when the work is merged")
     a.add_argument("message", nargs="*", help="message(s); read from stdin when none are given")
-    a.add_argument("--json", action="store_true", help="print JSON lines (same events as goa serve)")
+    a.add_argument("--json", action="store_true", help="print JSON lines (same events as goa serve), ending on a done event")
     common(a, ".goa")
     a.set_defaults(fn=cmd_ask)
     c = sub.add_parser("chat", help="interactive session, plain text")

@@ -21,7 +21,7 @@
     "tests.test_city_turned_into": 3.0,
     "tests.test_clarify_resume": 2.0,
     "tests.test_cli_ask": 3.0,
-    "tests.test_cli_pending": 4.0,
+    "tests.test_cli_pending": 5.0,
     "tests.test_concept_hook": 4.0,
     "tests.test_conflict_choice": 2.0,
     "tests.test_fixes_and_state": 3.0,
