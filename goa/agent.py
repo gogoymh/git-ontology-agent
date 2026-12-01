@@ -77,21 +77,24 @@ class Agent:
         # on_step(branch, subject) fires after every work commit, so a UI can show it is alive.
         self.on_answer, self.on_step = on_answer, on_step
         self.repo = Repo(repo)
-        self.repo.ensure_main(DEFAULT_POLICY)
-        self.policy = _policy(self._read_policy())
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
         self.lang = i18n.detect(lang)
         self.skills = skills or default_skills(self.llm, self.lang)
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
-        self._restore()
-        main = self.repo.read_state("main")
-        states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
-        # answered numbers count too: a progress check with nothing open leaves no claim and no branch
-        self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] + [self._max_answered("answers")] +
-                     [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
-        self.clock = max((st.clock() for st in states), default=0)
+        # reopening reads refs and loose objects in Python; packed objects share one git process
+        with self.repo.reading():
+            self.repo.ensure_main(DEFAULT_POLICY)
+            self.policy = _policy(self._read_policy())
+            self._restore()
+            main = self.repo.read_state("main")
+            states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
+            # answered numbers count too: a progress check with nothing open leaves no claim and no branch
+            self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] +
+                         [self._max_answered("answers")] +
+                         [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
+            self.clock = max((st.clock() for st in states), default=0)
         self.pending: Optional[Dict[str, Any]] = None
         self._incoming: Optional[Tuple[str, str]] = None
         self._progressed = False
@@ -181,7 +184,7 @@ class Agent:
         to reading the one branch the answer names, never every cancelled branch."""
         if limit <= 0:
             return []
-        with self.lock:
+        with self.lock, self.repo.reading():
             if not self.repo.rev("answers"):
                 return []
             try:
@@ -233,7 +236,7 @@ class Agent:
     def has_older(self, sha: str) -> bool:
         """Whether the `answers` commit `sha` has older answers behind it."""
         try:
-            return bool(sha) and bool(self.repo.git("rev-parse", "-q", "--verify", f"{sha}^"))
+            return bool(sha) and bool(self.repo.resolve(f"{sha}^"))
         except RuntimeError:
             return False
 
@@ -558,7 +561,7 @@ class Agent:
         if self.repo.policy:
             return self.repo.policy
         try:
-            return self.repo.git("show", "main:policy.yaml")
+            return self.repo.show("main", "policy.yaml")
         except RuntimeError:
             return DEFAULT_POLICY
 
@@ -580,12 +583,14 @@ class Agent:
         if not open_branches:
             return
         finalized = self._finalized_requests()
-        merge_bases = {p2: self.repo.merge_base(p1, p2) for _, p1, p2 in self.repo.merges("main")}
+        merged_from = {p2: p1 for _, p1, p2 in self.repo.merges("main")}  # an older merge of the same head wins
         for n, branch in merged_branches:
             if f"req.{n}" in finalized:
                 continue
             sha = self.repo.rev(branch)
-            base = merge_bases.get(sha or "")
+            if not sha or sha not in merged_from:
+                continue
+            base = self.repo.merge_base(merged_from[sha], sha)
             if not base:
                 continue
             task = self._restore_task(n, branch, base, status="merged")
@@ -645,12 +650,13 @@ class Agent:
         return done
 
     def _max_answered(self, rev: str) -> int:
-        """The highest request number answered up to `rev`: one `git log` of trailers, no blobs, no states."""
+        """The highest request number answered up to `rev`, from the Request trailers of its commits."""
         try:
-            out = self.repo.git("log", "--format=%(trailers:key=Request,valueonly,separator=%x2C)", rev)
+            commits = self.repo.log(rev, n=1 << 30)
         except RuntimeError:  # no such commit: nothing answered
             return 0
-        return max((_req_num(r.strip()) for r in out.replace("\n", ",").split(",")), default=0)
+        return max((_req_num(r.strip()) for _, body in commits for r in _trailers(body).get("Request", "").split(",")),
+                   default=0)
 
     def _legacy_request_text(self, rid: str, source: str, states: Dict[str, State]) -> str:
         """Text of a request whose answer has no user.txt (written before every request kept one).
