@@ -22,6 +22,7 @@ import zlib
 from typing import Dict, List, Optional, Tuple
 
 from . import log
+from .packfile import Packs
 from .ontology import STATE_FILE, State
 
 _log = log.get("git")
@@ -56,6 +57,7 @@ class Repo:
         self._states: Dict[str, str] = {}  # commit sha -> its state.yaml text
         self._commits: Dict[str, Tuple[str, Tuple[str, ...], int, str]] = {}  # sha -> tree, parents, time, message
         self._cat: Optional[subprocess.Popen] = None  # the `git cat-file --batch` shared inside reading()
+        self._packs: Optional[Packs] = None  # packs mapped for a whole reading() block
         self._depth = 0
 
     # --- low level ----------------------------------------------------------
@@ -534,16 +536,20 @@ class Repo:
             return None
 
     # --- reading without git ----------------------------------------------------
-    # Commits, trees and blobs are read from loose objects by Python. An object git keeps in a pack (after
-    # `git gc`) comes from `git cat-file --batch`: one process for a whole reading() block.
+    # Commits, trees and blobs are read by Python from loose objects and from packs (after `git gc`, see
+    # packfile.py). Only a pack Python does not read goes to `git cat-file --batch`: one process for a whole
+    # reading() block.
     @contextlib.contextmanager
     def reading(self):
-        """Share one `git cat-file --batch` among every packed object read inside the block."""
+        """Keep the packs mapped, and share one `git cat-file --batch` if one is needed, for the whole block."""
         self._depth += 1
         try:
             yield self
         finally:
             self._depth -= 1
+            if not self._depth and self._packs is not None:
+                packs, self._packs = self._packs, None
+                packs.close()
             if not self._depth and self._cat is not None:
                 cat, self._cat = self._cat, None
                 cat.stdin.close()
@@ -572,6 +578,9 @@ class Repo:
         return sha or None
 
     def _object(self, sha: str) -> Tuple[str, bytes]:
+        return self._loose(sha) or self._from_pack(sha) or self._packed(sha)
+
+    def _loose(self, sha: str) -> Optional[Tuple[str, bytes]]:
         try:
             with open(os.path.join(self._gitdir, "objects", sha[:2], sha[2:]), "rb") as f:
                 raw = zlib.decompress(f.read())
@@ -581,7 +590,22 @@ class Repo:
                 return kind.decode("ascii"), data
         except (OSError, zlib.error, UnicodeDecodeError):
             pass
-        return self._packed(sha)
+        return None
+
+    def _from_pack(self, sha: str) -> Optional[Tuple[str, bytes]]:
+        """A packed object read by Python; None hands it to git (not packed here, or a pack we do not read)."""
+        packs = self._packs or Packs(os.path.join(self._gitdir, "objects", "pack"), self._loose)
+        try:
+            return packs.read(sha)
+        except Exception as e:  # any failure is git's to answer: it reads every pack it writes
+            _log.debug("pack read of %s in %s left to git: %s: %s", sha, self.path, type(e).__name__, e)
+            packs.close()
+            return None
+        finally:
+            if self._depth and packs._packs is not None:
+                self._packs = packs
+            elif not self._depth:
+                packs.close()
 
     def _packed(self, sha: str) -> Tuple[str, bytes]:
         if self._depth:

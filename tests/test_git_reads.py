@@ -1,7 +1,10 @@
 """Reopening a conversation reads branch heads, history, merge bases and states without starting git: refs come
 from the refs folder and packed-refs, loose objects are read by Python, and objects git packed (after `git gc`)
-come from one shared `git cat-file --batch`. Every value must be the one git itself gives."""
+are read from the .idx/.pack files by Python too. Only a pack Python does not read goes to one shared
+`git cat-file --batch`. Every value must be the one git itself gives."""
+import io
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -9,7 +12,8 @@ import unittest
 from unittest import mock
 
 from goa.agent import Agent
-from goa.gitstore import Repo
+from goa import packfile
+from goa.gitstore import Repo, _batch_entry
 
 _REAL_POPEN = subprocess.Popen
 
@@ -153,17 +157,193 @@ class Packed(Case):
         self.pack(self.path)
         self.assert_same_as_git(self.path)
 
-    def test_reopening_a_packed_repository_starts_one_git_process(self):
+    def test_reopening_a_packed_repository_starts_no_git_process(self):
         before = Agent(self.path, lang="en")
         expect = ([(t.branch, t.requests, t.title) for t in before.open_tasks()], before.n, before.clock,
                   before.history())
         self.pack(self.path)
         agent, started = self.reopen(self.path)
-        self.assertEqual(started, [["cat-file", "--batch"]])
+        self.assertEqual(started, [])
         self.assertIsNone(agent.repo._cat)
-        self.assertEqual(([(t.branch, t.requests, t.title) for t in agent.open_tasks()], agent.n, agent.clock,
-                          agent.history()), expect)
+        self.assertIsNone(agent.repo._packs)  # the packs are unmapped when reopening is done
+        got, started = git_processes(lambda: ([(t.branch, t.requests, t.title) for t in agent.open_tasks()],
+                                              agent.n, agent.clock, agent.history()))
+        self.assertEqual(started, [])
+        self.assertEqual(got, expect)
         self.assertEqual(agent.run()[-1].kind, "final")
+
+
+_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def git(path, *args, **kw):
+    return subprocess.run(["git", "-C", path, *args], check=True, capture_output=True, env=_ENV, **kw).stdout
+
+
+def every_object(path):
+    """{sha: (type, content)} of every object in the repository, as `git cat-file --batch` gives it."""
+    shas = git(path, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split()
+    stream = io.BytesIO(git(path, "cat-file", "--batch", input=b"\n".join(shas) + b"\n"))
+    return {sha.decode(): _batch_entry(stream) for sha in shas}
+
+
+def delta_kinds(path):
+    """The entry types (1-4 whole, 6 OFS_DELTA, 7 REF_DELTA) stored in each pack."""
+    kinds = []
+    for idx in sorted(glob_packs(path)):
+        pack = packfile._Pack(idx)
+        try:
+            shas = [pack.idx[pack._shas + i * 20:pack._shas + i * 20 + 20] for i in range(pack.count)]
+            kinds.append({pack.entry(pack.find(sha))[0] for sha in shas})
+        finally:
+            pack.close()
+    return kinds
+
+
+def glob_packs(path):
+    folder = os.path.join(path, ".git", "objects", "pack")
+    return [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".idx")]
+
+
+class PackShapes(unittest.TestCase):
+    """Repositories whose packs hold OFS and REF deltas, several packs, and blobs over 64 KiB (delta copies of
+    0x10000 bytes and multi-byte sizes): every object Python reads is the one git gives, and git never starts."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="goa-packs-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def history(self, path, commits, seed):
+        os.makedirs(path)
+        git(path, "init", "-q", "-b", "main")
+        rnd = random.Random(seed)
+        big = bytearray(rnd.getrandbits(8) for _ in range(150_000))
+        lines = ["line %d %s" % (i, "x" * (i % 37)) for i in range(400)]
+        for n in range(commits):
+            for _ in range(5):
+                big[rnd.randrange(len(big))] = rnd.getrandbits(8)
+            lines[rnd.randrange(len(lines))] = "changed %d" % n
+            lines.insert(rnd.randrange(len(lines)), "added %d" % n)
+            with open(os.path.join(path, "big.bin"), "wb") as f:
+                f.write(big)
+            with open(os.path.join(path, "notes.txt"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+            os.makedirs(os.path.join(path, "dir"), exist_ok=True)
+            with open(os.path.join(path, "dir", "f%d.txt" % (n % 3)), "w") as f:
+                f.write("\n".join(lines[n:]) + "\n")
+            git(path, "add", "-A")
+            git(path, "commit", "-q", "-m", "commit %d\n\nbody %d" % (n, n))
+
+    def assert_python_reads_like_git(self, path):
+        expect = every_object(path)
+        self.assertGreater(len(expect), 20)
+        repo = Repo(path)
+        loose = [d for d in os.listdir(os.path.join(path, ".git", "objects")) if len(d) == 2]
+        self.assertEqual(loose, [])
+        got, started = git_processes(lambda: self._read_all(repo, expect))
+        self.assertEqual(started, [])
+        self.assertIsNone(repo._cat)
+        self.assertEqual(got, expect)
+        return expect
+
+    @staticmethod
+    def _read_all(repo, shas):
+        with repo.reading():
+            return {sha: repo._object(sha) for sha in shas}
+
+    def test_ofs_deltas(self):
+        path = os.path.join(self.dir, "ofs")
+        self.history(path, 12, 1)
+        git(path, "repack", "-adfq", "--depth=50")
+        self.assertIn(6, set().union(*delta_kinds(path)))
+        self.assert_python_reads_like_git(path)
+
+    def test_ref_deltas(self):
+        path = os.path.join(self.dir, "ref")
+        self.history(path, 12, 2)
+        git(path, "-c", "repack.useDeltaBaseOffset=false", "repack", "-adfq")
+        kinds = set().union(*delta_kinds(path))
+        self.assertIn(7, kinds)
+        self.assertNotIn(6, kinds)
+        self.assert_python_reads_like_git(path)
+
+    def test_several_packs(self):
+        path = os.path.join(self.dir, "multi")
+        self.history(path, 6, 3)
+        git(path, "repack", "-adq")
+        self.history_more(path, 6)
+        self.assertEqual(len(glob_packs(path)), 2)
+        self.assert_python_reads_like_git(path)
+
+    def history_more(self, path, commits):
+        with open(os.path.join(path, "big.bin"), "rb") as f:
+            big = bytearray(f.read())
+        for n in range(commits):
+            big[n * 1000] ^= 0xFF
+            with open(os.path.join(path, "big.bin"), "wb") as f:
+                f.write(big)
+            git(path, "commit", "-qam", "more %d" % n)
+        git(path, "repack", "-dq")  # a second pack next to the first
+
+    def test_new_pack_after_gc_is_found(self):
+        path = os.path.join(self.dir, "regc")
+        self.history(path, 4, 4)
+        git(path, "repack", "-adq")
+        repo = Repo(path)
+        with repo.reading():
+            head = repo.rev("main")
+            repo._object(head)
+            self.history_more(path, 2)
+            git(path, "repack", "-adq")  # the pack mapped above is gone, a new one holds everything
+            got, started = git_processes(lambda: repo._object(repo.rev("main")))
+        self.assertEqual(started, [])
+        self.assertEqual(got, every_object(path)[repo.rev("main")])
+
+
+class Fallback(Case):
+    """A pack Python does not read (an index version 1, or any read that fails) is handed to git."""
+
+    def setUp(self):
+        super().setUp()
+        Packed.pack(self, self.path)
+
+    def test_index_version_1_goes_to_git(self):
+        for idx in glob_packs(self.path):
+            os.chmod(idx, 0o644)
+            v1 = os.path.join(self.dir, "v1.idx")
+            git(self.path, "index-pack", "--index-version=1", "-o", v1, idx[:-4] + ".pack")
+            os.replace(v1, idx)
+            with open(idx, "rb") as f:
+                self.assertNotEqual(f.read(4), b"\377tOc")
+        ours, started = git_processes(lambda: self.assert_same_as_git(self.path))
+        self.assertIn(["cat-file", "--batch"], started)
+        self.assertIsNone(ours._cat)
+        agent, started = self.reopen(self.path)
+        self.assertEqual(started, [["cat-file", "--batch"]])
+        self.assertEqual([(t.branch, t.requests) for t in agent.open_tasks()], [("req/2", ["req.2", "req.3"])])
+
+    def test_failing_pack_read_goes_to_git(self):
+        expect = every_object(self.path)
+        boom = mock.patch.object(packfile._Pack, "inflate", side_effect=packfile.PackError("broken"))
+        with boom:
+            repo = Repo(self.path)
+            got, started = git_processes(lambda: PackShapes._read_all(repo, expect))
+            self.assertEqual(started, [["cat-file", "--batch"]])
+            self.assertEqual(got, expect)
+            agent, started = self.reopen(self.path)
+            self.assertEqual(started, [["cat-file", "--batch"]])
+            self.assertEqual(agent.n, 3)
+
+    def test_corrupt_object_data_goes_to_git(self):
+        expect = every_object(self.path)
+        real = packfile._Pack.inflate
+        zeros = lambda pack, pos, size: b"\0" * size if size else real(pack, pos, size)
+        with mock.patch.object(packfile._Pack, "inflate", zeros):
+            repo = Repo(self.path)
+            got, started = git_processes(lambda: PackShapes._read_all(repo, expect))
+        self.assertEqual(started, [["cat-file", "--batch"]])  # every read fails its hash check
+        self.assertEqual(got, expect)
 
 
 if __name__ == "__main__":
