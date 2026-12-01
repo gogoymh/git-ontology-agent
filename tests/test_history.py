@@ -113,7 +113,8 @@ class HistoryTests(unittest.TestCase):
         events = self.run_serve(self.repo_path, "--llm", "offline", "--decision", "local", "--lang", "en")
         types = [e["type"] for e in events]
         self.assertEqual(events[0]["type"], "ready")
-        self.assertEqual(events[1], {"type": "tasks", "open": [{"n": 4, "title": "Daegu trip plan", "branch": "req/4"}]})
+        self.assertEqual(events[1], {"type": "tasks", "open": [{"n": 4, "title": "Daegu trip plan", "branch": "req/4"}],
+                                     "pending": None})
         self.assertEqual(events[2]["type"], "history")
 
         items = events[2]["items"]

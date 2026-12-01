@@ -110,18 +110,37 @@ export function Note({text, color}: {text: string; color?: string}) {
 	);
 }
 
+/** The clarifying question still waiting for a reply, pinned right above the prompt that answers it. */
+export function Asked({n, question}: {n: number; question: string}) {
+	return (
+		<Box paddingLeft={1}>
+			<Box flexShrink={0}>
+				<Text color={theme.interim} bold>
+					? R{n}{' '}
+				</Text>
+			</Box>
+			<Box flexShrink={1}>
+				<Text>{question}</Text>
+			</Box>
+		</Box>
+	);
+}
+
 /** One line of input with a cursor, history and paste. Enter sends. */
 /** `history` is newest first and owned by the caller, so it survives /connect and is seeded from git on restart. */
+/** `reply`: the next message answers a pending question, so the prompt wears the reply mark of UserLine. */
 export function Prompt({
 	onSubmit,
 	placeholder,
 	active,
 	history = [],
+	reply = false,
 }: {
 	onSubmit: (text: string) => void;
 	placeholder: string;
 	active: boolean;
 	history?: string[];
+	reply?: boolean;
 }) {
 	const [value, setValue] = useState('');
 	const [cursor, setCursor] = useState(0);
@@ -184,8 +203,8 @@ export function Prompt({
 	);
 	const at = value[cursor] ?? ' ';
 	return (
-		<Box borderStyle="round" borderColor={active ? theme.accent : theme.muted} paddingX={1}>
-			<Text color={theme.accent}>› </Text>
+		<Box borderStyle="round" borderColor={!active ? theme.muted : reply ? theme.interim : theme.accent} paddingX={1}>
+			<Text color={reply ? theme.interim : theme.accent}>{reply ? '↳ › ' : '› '}</Text>
 			{value ? (
 				<Text>
 					{value.slice(0, cursor)}

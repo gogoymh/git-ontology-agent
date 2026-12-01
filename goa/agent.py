@@ -133,10 +133,12 @@ class Agent:
                 return self._start(text, self.n, independent=False)[1]
             target, rel, conf, probed = self._judge(text, open_)
             if conf < self.policy["relation_confidence"]:
-                self.pending = {"text": text, "n": self.n, "target": target}
                 # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
-                return [self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
-                                  user_text=text, extra={"Clarify": target.branch})]
+                ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
+                                user_text=text, extra={"Clarify": target.branch})
+                # `question` is what a front end shows while the reply is awaited (serve: ready and tasks events)
+                self.pending = {"text": text, "n": self.n, "target": target, "question": ask.text}
+                return [ask]
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self) -> List[Answer]:
@@ -781,9 +783,14 @@ class Agent:
                 except RuntimeError:
                     _log.warning("clarification for req.%d has no user.txt; not restored", n)
                     return None
+                try:
+                    question = self.repo.show(sha, "answer.txt")
+                except RuntimeError:
+                    _log.warning("clarification for req.%d has no answer.txt; restored without its question", n)
+                    question = ""
                 target = next((t for t in self.open_tasks() if t.branch == branch), None)
                 _log.info("restored pending clarification req.%d -> %s%s", n, branch, "" if target else " (closed)")
-                return {"text": text, "n": n, "target": target}
+                return {"text": text, "n": n, "target": target, "question": question}
             later = max(later, n)
         return None
 

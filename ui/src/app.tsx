@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
-import {AnswerLine, Header, Note, Picker, Prompt, Spinner, UserLine, theme} from './components.js';
-import type {AnswerEvent, AuthInfo, Connection, Engine, EngineEvent, OpenTask, Ready} from './engine.js';
+import {AnswerLine, Asked, Header, Note, Picker, Prompt, Spinner, UserLine, theme} from './components.js';
+import type {AnswerEvent, AuthInfo, Connection, Engine, EngineEvent, OpenTask, Pending, Ready} from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
 
@@ -27,6 +27,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const [auth, setAuth] = useState<AuthInfo | null>(null);
 	const [ready, setReady] = useState<Ready | null>(null);
 	const [tasks, setTasks] = useState<OpenTask[]>([]);
+	const [pending, setPending] = useState<Pending | null>(null); // the question the next message answers
 	const [steps, setSteps] = useState<Record<string, string>>({});
 	const [reading, setReading] = useState(0);
 	const engine = useRef<Engine | null>(null);
@@ -45,6 +46,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		switch (e.type) {
 			case 'ready':
 				setReady(e);
+				setPending(e.pending ?? null); // asked before a restart: git still waits for the reply
 				add({kind: 'header', ready: e, first: headers.current++ === 0});
 				setPhase('ready');
 				break;
@@ -83,6 +85,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				break;
 			case 'tasks':
 				setTasks(e.open);
+				setPending(e.pending ?? null);
 				break;
 			case 'submitted':
 				setReading(r => Math.max(0, r - 1));
@@ -99,6 +102,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				add({kind: 'note', text: [strings(detectLang(boot.lang)).exited(e.code), tail].filter(Boolean).join('\n'), color: theme.error});
 				setPhase('stopped');
 				setTasks([]);
+				setPending(null);
 				setReading(0);
 				break;
 			}
@@ -120,6 +124,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		log(`connect llm=${llm} decision=${decision}${wait ? ' (waiting for the previous engine to stop)' : ''}`);
 		setPhase('starting');
 		setTasks([]);
+		setPending(null);
 		setSteps({});
 		setReading(0);
 		const launch = () => {
@@ -236,7 +241,16 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						</Box>
 					</Box>
 				))}
-				{phase !== 'pick' && <Prompt active={phase === 'ready'} placeholder={t.placeholder} onSubmit={submit} history={recall} />}
+				{phase !== 'pick' && pending && <Asked n={pending.n} question={pending.question} />}
+				{phase !== 'pick' && (
+					<Prompt
+						active={phase === 'ready'}
+						placeholder={pending ? t.replyTo(pending.n) : t.placeholder}
+						reply={!!pending}
+						onSubmit={submit}
+						history={recall}
+					/>
+				)}
 				<Box paddingX={1} justifyContent="space-between">
 					<Text color={theme.muted}>{t.hints}</Text>
 					<Text color={theme.muted}>

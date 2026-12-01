@@ -257,3 +257,53 @@ test('restores previous turns in order after UI restart and appends resumed and 
 		rmSync(dir, {recursive: true, force: true});
 	}
 });
+
+test('shows a pending clarification after a restart and continues the request on reply', {timeout: 60_000}, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'goa-ui-pending-'));
+	const repo = join(dir, 'conv');
+	process.env['GOA_CONFIG'] = join(dir, 'config');
+	const py = python();
+	// the local judge is unsure where the umbrella belongs, so GOA asks back; then that agent is gone
+	execFileSync(
+		py.cmd,
+		[
+			'-c',
+			[
+				'import sys',
+				'from goa import Agent',
+				'a = Agent(sys.argv[1], llm="offline", decision="local", lang="en")',
+				'a.submit("Plan my Busan business trip next week")',
+				'a.submit("Remember to bring umbrella")',
+				'assert a.pending',
+			].join('; '),
+			repo,
+		],
+		{cwd: dir, env: py.env},
+	);
+	const ui = render(
+		<App
+			boot={{llm: 'offline', decision: 'local', lang: 'en'}}
+			deps={{listConnections, saveDefault, start: (l, d) => spawnEngine(['--llm', l, '--decision', d, '--lang', 'en', '--repo', repo], dir)}}
+		/>,
+	);
+	try {
+		let f = await frameWith(ui.lastFrame, 'Your next message answers the question about R2', 20_000);
+		assert.match(f, /\? R2 Should I apply this to the Busan trip plan in progress, or handle it separately\?/);
+		assert.match(f, /│ ↳ › +Your next message answers the question about R2/);
+		await frameWith(ui.lastFrame, 'R2 › Remember to bring umbrella', 20_000); // the held message is back from git
+		await new Promise(r => setTimeout(r, 500));
+		assert.doesNotMatch(ui.lastFrame() ?? '', /Here is your plan/, 'merged while the question was still open');
+
+		await type(ui.stdin, 'yes, apply it', KEY.enter);
+		f = await frameWith(ui.lastFrame, 'Here is your plan', 30_000);
+		assert.match(f, /↳ › yes, apply it/);
+		assert.match(f.slice(f.indexOf('Here is your plan')), /umbrella/i);
+		assert.match(f, /final · main@[0-9a-f]{7}/);
+		f = await frameWith(ui.lastFrame, /│ › +Talk any time, even while it works/, 20_000);
+		assert.doesNotMatch(f, /\? R2 Should I apply|Your next message answers/);
+	} finally {
+		ui.unmount();
+		await new Promise(r => setTimeout(r, 300));
+		rmSync(dir, {recursive: true, force: true});
+	}
+});

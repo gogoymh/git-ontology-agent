@@ -2,6 +2,7 @@
 const en = {
 	tagline: 'every request is a branch, every answer is a merge',
 	placeholder: 'Talk any time, even while it works',
+	replyTo: (n: number) => `Your next message answers the question about R${n}`,
 	hints: 'enter send · /connect · /log · /help · ctrl+c quit',
 	starting: 'Starting the engine…',
 	checking: 'Checking your sign-ins and API keys…',
@@ -36,6 +37,7 @@ const en = {
 const ko: typeof en = {
 	tagline: '요청마다 브랜치, 답마다 머지',
 	placeholder: '작업 중에도 언제든 말을 걸 수 있습니다',
+	replyTo: (n: number) => `다음 메시지는 R${n} 질문의 답변으로 쓰입니다`,
 	hints: 'enter 보내기 · /connect · /log · /help · ctrl+c 종료',
 	starting: '엔진을 시작하는 중…',
 	checking: '로그인과 API 키를 확인하는 중…',
