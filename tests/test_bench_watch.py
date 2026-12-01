@@ -401,16 +401,21 @@ import bench_watch
 tree, preload = Path(sys.argv[1]), sys.argv[2] == "preload"
 if preload:
     import goa
+def new_modules(before):
+    # Modules without a file are built into the interpreter, which loads some lazily on first use
+    # (sys.monitoring on 3.12+, an attribute of sys before it enters sys.modules): they hold no code from the exported tree, so they cannot leak it.
+    return sorted(n for n in set(sys.modules) - set(before) if getattr(sys.modules[n], "__file__", None))
 path, modules = list(sys.path), dict(sys.modules)
 compare = bench_watch.load_compare(tree)
 out = {
-    "new_modules": sorted(set(sys.modules) - set(modules)),
+    "new_modules": new_modules(modules),
     "replaced_modules": sorted(n for n, m in modules.items() if sys.modules.get(n) is not m),
     "path_unchanged": sys.path == path,
     # Submodules dropped from sys.modules but still reachable through a package that stayed.
     "stale_attrs": sorted(
         f"{n}.{k}" for n, m in modules.items() for k, v in list(getattr(m, "__dict__", {}).items())
-        if type(v) is type(sys) and v.__name__ == f"{n}.{k}" and v.__name__ not in sys.modules),
+        if type(v) is type(sys) and v.__name__ == f"{n}.{k}" and v.__name__ not in sys.modules
+        and getattr(v, "__file__", None)),
 }
 harness_goa = compare.__globals__["Agent"].__init__.__code__.co_filename
 out["harness_goa_from_tree"] = tree.resolve() in Path(harness_goa).resolve().parents
@@ -419,6 +424,9 @@ verdict = compare({"summary": {"overall_accuracy": 1.0}}, {"summary": {"overall_
 out["regressed"] = [r["metric"] for r in verdict["regressions"]]
 import goa.cli
 out["cli_file"] = str(Path(goa.cli.__file__).resolve())
+before = dict(sys.modules)
+import wave  # control: a stdlib module read from disk must still count as new
+out["control_new_modules"] = new_modules(before)
 print("RESULT " + json.dumps(out))
 """
 
@@ -449,6 +457,9 @@ class HarnessLeakTest(unittest.TestCase):
                 self.assertEqual(out["replaced_modules"], [])
                 self.assertEqual(out["stale_attrs"], [])
                 self.assertTrue(out["path_unchanged"])
+
+    def test_probe_still_counts_modules_loaded_from_disk(self):
+        self.assertIn("wave", self._probe()["control_new_modules"])
 
     def test_compare_still_judges_after_the_tree_is_deleted(self):
         out = self._probe()
