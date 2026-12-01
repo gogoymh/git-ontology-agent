@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from goa.agent import Agent
+from tests.agent_template import fresh_agent
 from goa.ontology import INVALID
 from goa.skills import TripSkill
 
@@ -42,11 +43,7 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
 
     def agent(self, lang="en", *first):
-        shutil.rmtree(self.dir, ignore_errors=True)
-        agent = Agent(self.dir, lang=lang)
-        for text in first:
-            agent.submit(text)
-        return agent
+        return fresh_agent(self.dir, lang, *first)     # copied from a template built once per process
 
     def held(self, agent, ref, prefix=("trip.", "constraint.", "plan.", "hotel.")):
         """What `ref` holds of a trip plan: its city, its budget and the plan itself."""
