@@ -25,6 +25,7 @@ def _is_local_url(url: str) -> bool:
 class LLM:
     name = "offline"
     offline = True
+    reads = False   # can read the user's working folder with its own read-only tools (the sign-in CLIs)
 
     def complete(self, system: str, prompt: str, schema: Optional[Dict[str, Any]] = None,
                  max_tokens: int = 1024) -> str:
@@ -32,6 +33,11 @@ class LLM:
 
     def json(self, system: str, prompt: str, schema: Dict[str, Any], max_tokens: int = 1024) -> Any:
         return parse_json(self.complete(system, prompt, schema, max_tokens))
+
+    def work(self, system: str, prompt: str, schema: Dict[str, Any], max_tokens: int = 1024,
+             folder: str = "") -> Any:
+        """A work step. A provider that `reads` may look at `folder` (read-only); the others ignore it."""
+        return self.json(system, prompt, schema, max_tokens)
 
 
 class Offline(LLM):

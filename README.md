@@ -391,7 +391,7 @@ Two ways in: sign in with the plan you already pay for, or bring an API key. Any
 | `claude-code` | your Claude subscription, through Claude Code (`claude -p`) | `goa login claude` |
 | `codex` | your ChatGPT plan, through the Codex CLI (`codex exec`) | `goa login codex` |
 
-goa never reads or stores an OAuth token. The official CLI signs in and keeps its own credentials, and goa only hands it a prompt on stdin. It runs with no tools, no saved session and an empty working folder, and it withholds `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` so the subscription is billed rather than a key in `.env`. `goa auth` lists every sign-in and key with what `auto` would pick; `goa auth --use codex` saves the default.
+goa never reads or stores an OAuth token. The official CLI signs in and keeps its own credentials, and goa only hands it a prompt on stdin. Routing, judging and replies run with no tools, no saved session and an empty working folder. A work step reads the folder you started `goa` in (the one holding `.goa`, or `GOA_WORKSPACE`) with read-only tools only (`Read`, `Glob`, `Grep` for Claude; Codex's read-only sandbox), so "explain this repo" is answered from its files. It withholds `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` so the subscription is billed rather than a key in `.env`. `goa auth` lists every sign-in and key with what `auto` would pick; `goa auth --use codex` saves the default.
 
 With `--llm auto` (the default for `goa`, `ask`, `chat` and `serve`) the order is: `GOA_LLM`, then the default you saved, then a ready sign-in (Claude, then Codex), then the first API key, then offline. The judge follows the model you connected (`llm:claude-code`), uses Jev on OpenRouter for `openrouter`, and stays `local` offline.
 

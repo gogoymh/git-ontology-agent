@@ -18,11 +18,13 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import log
-from .llm import LLM
+from .llm import LLM, parse_json
 
 _log = log.get("oauth")
 
 TIMEOUT = 300.0
+READ_TOOLS = ("Read", "Glob", "Grep")   # what a work step may use in the user's folder: reading only
+MAX_TURNS = 16
 # A sign-in provider must bill the subscription, never an API key that happens to sit in .env.
 _DROP = {"claude": ("ANTHROPIC_API_KEY",), "codex": ("OPENAI_API_KEY",)}
 INSTALL = {"claude": "curl -fsSL https://claude.ai/install.sh | bash   (or: npm i -g @anthropic-ai/claude-code)",
@@ -75,23 +77,29 @@ def _tail(text: str, n: int = 300) -> str:
 
 
 class ClaudeCode(LLM):
-    """Claude through Claude Code's print mode. Structured output uses `--json-schema`."""
-    name, offline = "claude-code", False
+    """Claude through Claude Code's print mode. Structured output uses `--json-schema`.
+
+    Routing and replies run with no tools in an empty folder. A work step may read the user's working
+    folder: then only the read-only tools (READ_TOOLS) are offered, and claude runs in that folder."""
+    name, offline, reads = "claude-code", False, True
 
     def __init__(self, model: str = "sonnet"):
         self.model = model
 
-    def command(self, system: str, schema: Optional[Dict[str, Any]] = None) -> List[str]:
+    def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
+        tools = ",".join(READ_TOOLS) if folder else ""
         argv = [binary("claude"), "-p", "--output-format", "json", "--model", self.model,
-                "--system-prompt", system, "--tools", "", "--no-session-persistence",
+                "--system-prompt", system, "--tools", tools, "--no-session-persistence",
                 "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
+        if folder:
+            argv += ["--allowedTools", tools, "--max-turns", str(MAX_TURNS)]
         if schema:
             argv += ["--json-schema", json.dumps(schema)]
         return argv
 
-    def complete(self, system, prompt, schema=None, max_tokens=1024):
-        argv = self.command(system, schema)
-        code, out, err = runner(argv, prompt, TIMEOUT, _cwd(), _env("claude"))
+    def complete(self, system, prompt, schema=None, max_tokens=1024, folder=""):
+        argv = self.command(system, schema, folder)
+        code, out, err = runner(argv, prompt, TIMEOUT, folder or _cwd(), _env("claude"))
         try:
             data = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
         except ValueError:
@@ -100,11 +108,17 @@ class ClaudeCode(LLM):
             why = data.get("result") or _tail(err) or _tail(out) or f"exit {code}"
             _log.warning("claude-code failed (exit %s): %s", code, why)
             raise RuntimeError(f"Claude Code: {why}. Sign in with `goa login claude`.")
-        _log.debug("claude-code/%s ok turns=%s cost_usd=%s", self.model, data.get("num_turns"),
-                   data.get("total_cost_usd"))
+        _log.debug("claude-code/%s ok turns=%s cost_usd=%s folder=%s", self.model, data.get("num_turns"),
+                   data.get("total_cost_usd"), bool(folder))
         if schema and data.get("structured_output") is not None:
             return json.dumps(data["structured_output"], ensure_ascii=False)
         return str(data.get("result") or "")
+
+    def work(self, system, prompt, schema, max_tokens=1024, folder=""):
+        if not folder or not os.path.isdir(folder):
+            return self.json(system, prompt, schema, max_tokens)
+        _log.info("claude-code work step reads %s", folder)
+        return parse_json(self.complete(system, prompt, schema, max_tokens, folder))
 
 
 def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -122,7 +136,7 @@ def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
 
 class Codex(LLM):
     """GPT through `codex exec`: read-only sandbox, no session files, reply read from `-o`."""
-    name, offline = "codex", False
+    name, offline, reads = "codex", False, True
 
     def __init__(self, model: str = ""):
         self.model = model or "default"
@@ -144,7 +158,7 @@ class Codex(LLM):
     def stdin(system: str, prompt: str) -> str:
         return f"<instructions>\n{system}\n</instructions>\n\n{prompt}"
 
-    def complete(self, system, prompt, schema=None, max_tokens=1024):
+    def complete(self, system, prompt, schema=None, max_tokens=1024, folder=""):
         with tempfile.TemporaryDirectory(prefix="goa-codex-") as d:
             out_file, schema_file = os.path.join(d, "reply.txt"), ""
             if schema:
@@ -152,7 +166,7 @@ class Codex(LLM):
                 with open(schema_file, "w", encoding="utf-8") as f:
                     json.dump(strict(schema), f)
             code, out, err = runner(self.command(out_file, schema_file), self.stdin(system, prompt), TIMEOUT,
-                                    _cwd(), _env("codex"))
+                                    folder or _cwd(), _env("codex"))
             text = ""
             if os.path.isfile(out_file):
                 with open(out_file, encoding="utf-8") as f:
@@ -161,8 +175,15 @@ class Codex(LLM):
             why = _tail(err) or _tail(out) or f"exit {code}"
             _log.warning("codex failed (exit %s): %s", code, why)
             raise RuntimeError(f"Codex: {why}. Sign in with `goa login codex`.")
-        _log.debug("codex/%s ok chars=%d", self.model, len(text))
+        _log.debug("codex/%s ok chars=%d folder=%s", self.model, len(text), bool(folder))
         return text
+
+    def work(self, system, prompt, schema, max_tokens=1024, folder=""):
+        """codex runs in a read-only sandbox already: a work step only moves it into the user's folder."""
+        if not folder or not os.path.isdir(folder):
+            return self.json(system, prompt, schema, max_tokens)
+        _log.info("codex work step reads %s", folder)
+        return parse_json(self.complete(system, prompt, schema, max_tokens, folder))
 
 
 # --- sign-in status ---------------------------------------------------------------

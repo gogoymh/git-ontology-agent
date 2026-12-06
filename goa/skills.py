@@ -8,6 +8,7 @@ request with a real model.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import List, Optional, Tuple
 
@@ -395,6 +396,11 @@ _SYS = ("You are the worker of a git-backed agent. Work state is a list of typed
         "prefix). Write labels and values in language '{lang}'.")
 
 
+_READS = (" You can read the user's working folder {folder} with read-only tools (Read, Glob, Grep). When a "
+          "request is about this folder, its repository, files or code, read them first (README, manifests, "
+          "the directory tree, then key sources) and record what you read as Finding claims with file paths. "
+          "Never ask the user to paste files or run commands you can read yourself.")
+
 MAX_STEPS = 8
 
 
@@ -420,9 +426,10 @@ def _new(c: Claim, old: Optional[Claim]) -> bool:
 class LLMSkill(Skill):
     name = "llm"
 
-    def __init__(self, llm: LLM, lang: str = "en"):
+    def __init__(self, llm: LLM, lang: str = "en", workspace: str = ""):
         super().__init__(lang)
         self.llm, self.full_lang = llm, lang
+        self.workspace = workspace if workspace and getattr(llm, "reads", False) else ""
 
     def owns(self, text):
         return True
@@ -468,7 +475,12 @@ class LLMSkill(Skill):
                   "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note +
                   " Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
                   "when nothing is missing or invalid. Do not add claims that only check or restate others.")
-        data = self.llm.json(_SYS.format(lang=self.full_lang), prompt, _STEP_SCHEMA, 1500)
+        system = _SYS.format(lang=self.full_lang)
+        if self.workspace:
+            data = self.llm.work(system + _READS.format(folder=self.workspace), prompt, _STEP_SCHEMA, 1500,
+                                 self.workspace)
+        else:
+            data = self.llm.json(system, prompt, _STEP_SCHEMA, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]
         remaining = [str(x) for x in data.get("remaining") or []]
         invalid_left = [c for c in invalid if c.id not in {x.id for x in claims}]
@@ -494,7 +506,16 @@ class LLMSkill(Skill):
         return redo + [x for x in left if x not in redo]
 
 
-def default_skills(llm: LLM, lang: str) -> List[Skill]:
+def workspace(repo: str) -> str:
+    """The user's working folder: GOA_WORKSPACE, else the folder that holds a `.goa` conversation repo."""
+    env = os.environ.get("GOA_WORKSPACE", "")
+    if env:
+        return os.path.abspath(env)
+    repo = os.path.abspath(repo)
+    return os.path.dirname(repo) if os.path.basename(repo) == ".goa" else ""
+
+
+def default_skills(llm: LLM, lang: str, folder: str = "") -> List[Skill]:
     if llm.offline:
         return [TripSkill(lang), CalendarSkill(lang), UnownedSkill(lang)]
-    return [LLMSkill(llm, lang)]
+    return [LLMSkill(llm, lang, folder)]

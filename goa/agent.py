@@ -23,7 +23,7 @@ from .llm import LLM, make_llm
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
-from .skills import Skill, UnownedSkill, default_skills
+from .skills import Skill, UnownedSkill, default_skills, workspace
 
 _log = log.get("agent")
 
@@ -83,7 +83,7 @@ class Agent:
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
         self.lang = i18n.detect(lang)
-        self.skills = skills or default_skills(self.llm, self.lang)
+        self.skills = skills or default_skills(self.llm, self.lang, workspace(repo))
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
