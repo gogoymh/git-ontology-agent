@@ -123,3 +123,33 @@ test('a restored model and effort show in the status line, and /help lists both'
 	assert.match(f, /\/model {5}list models/);
 	ui.unmount();
 });
+
+test('a Korean session (ready.lang=ko, no boot lang) answers /model and /effort in Korean', async () => {
+	const {ui, engines} = setup();
+	engines[0]!.emit({...READY, lang: 'ko'} as typeof READY);
+	await frameWith(ui.lastFrame, '대기 중');
+	await type(ui.stdin, '/model', KEY.enter);
+	let f = await frameWith(ui.lastFrame, '모델 · claude-code');
+	assert.match(f, /● sonnet\s+현재/);
+	assert.doesNotMatch(f, /Models ·|current/);
+	await type(ui.stdin, '/effort high', KEY.enter);
+	f = await frameWith(ui.lastFrame, '다음 요청부터 적용');
+	assert.match(f, /claude-code · sonnet · 노력 high · 대기 중/);
+	ui.unmount();
+});
+
+test('/model or /effort with extra words is refused with the usage line, not cut to the first word', async () => {
+	const {ui, engines} = setup();
+	engines[0]!.emit(READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	await type(ui.stdin, '/model opus extra', KEY.enter);
+	let f = await frameWith(ui.lastFrame, 'Usage: /model [name]');
+	assert.deepEqual(engines[0]!.sent, [{type: 'tune', model: 'opus extra'}]);
+	assert.equal(engines[0]!.model, 'sonnet');
+	await type(ui.stdin, '/effort high now', KEY.enter);
+	f = await frameWith(ui.lastFrame, 'Usage: /effort [level]');
+	assert.equal(engines[0]!.effort, '');
+	assert.match(f, /claude-code · sonnet · idle/);
+	assert.doesNotMatch(f, /✓/);
+	ui.unmount();
+});

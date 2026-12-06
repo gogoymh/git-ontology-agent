@@ -206,6 +206,12 @@ class Serve(ChatCase):
         self.assertEqual((m["changed"], e["changed"], e["model"]), ("", "", "sonnet"))
         self.assertFalse(os.path.exists(tuning.path(Agent(self.repo, llm="offline", decision="local").repo)))
 
+    def test_tune_values_with_extra_words_are_refused_whole(self):
+        m, e = self.tunes(self.serve("claude-code", {"type": "tune", "model": "opus extra"},
+                                     {"type": "tune", "effort": "high now"}))
+        self.assertEqual((m["changed"], e["changed"], e["model"], e["effort"]), ("", "", "sonnet", ""))
+        self.assertTrue(m["error"] and e["error"])
+
     def test_tune_effort_on_an_engine_without_it(self):
         [t] = self.tunes(self.serve("offline", {"type": "tune", "effort": "high"}))
         self.assertIsNone(t["efforts"])

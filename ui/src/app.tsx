@@ -44,6 +44,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const model = useRef({llm: boot.llm ?? 'auto', decision: boot.decision ?? 'auto'}); // what the engine runs on
 	const [recall, setRecall] = useState<string[]>([]); // prompt ↑↓, newest first
 	const t = strings(ready?.lang ?? detectLang(boot.lang));
+	// The engine's events reach `handle` through the listener set at launch, a closure of that render: it reads the
+	// strings of the language the engine said in `ready` through this ref, not the `t` of before `ready`.
+	const strs = useRef(t);
+	strs.current = t;
 
 	const add = (...items: NewItem[]) =>
 		setItems(xs => [...xs, ...items.map(i => ({...i, id: ids.current++}) as Item)]);
@@ -75,8 +79,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setRecall(r => uniq(e.older ? [...r, ...asked] : [...r, ...asked.filter(x => !r.includes(x))]));
 				log(`history ${e.older ? 'page' : 'start'}: ${e.items.length} items, ${fresh.length} new, more=${e.more ?? '?'}`);
 				if (e.older) {
-					if (fresh.length) add({kind: 'note', text: t.earlier}, ...fresh, {kind: 'note', text: t.earlierEnd(!!e.more)});
-					else add({kind: 'note', text: t.noOlder});
+					if (fresh.length) add({kind: 'note', text: strs.current.earlier}, ...fresh, {kind: 'note', text: strs.current.earlierEnd(!!e.more)});
+					else add({kind: 'note', text: strs.current.noOlder});
 				} else if (fresh.length) add(...fresh);
 				break;
 			}
@@ -121,6 +125,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 
 	/** The engine's answer to `/model` or `/effort`: the choices, the switch, or a usage line. */
 	const tune = (e: TuneEvent) => {
+		const t = strs.current;
 		setTuned({model: e.model, effort: e.effort});
 		const what = e.ask === 'effort' ? 'effort' : 'model';
 		const choices = what === 'model' ? e.models : e.efforts ?? [];
@@ -266,8 +271,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			}
 			else if (cmd === '/connect') void choose(true);
 			else if (cmd === '/resume') void resume(arg);
-			else if (cmd === '/model') engine.current?.send({type: 'tune', model: arg ?? ''});
-			else if (cmd === '/effort') engine.current?.send({type: 'tune', effort: arg ?? ''});
+			// the whole rest of the line: `/model opus extra` is refused as a whole, never cut to `opus`
+			else if (cmd === '/model') engine.current?.send({type: 'tune', model: text.slice(head!.length).trim()});
+			else if (cmd === '/effort') engine.current?.send({type: 'tune', effort: text.slice(head!.length).trim()});
 			else if (cmd === '/quit' || cmd === '/exit') exit();
 			else add({kind: 'note', text: t.unknown(cmd), color: theme.error});
 			return;
