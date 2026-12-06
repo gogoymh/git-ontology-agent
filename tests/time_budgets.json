@@ -56,6 +56,7 @@
     "tests.test_reopen_refs": 8.0,
     "tests.test_restated_supplement": 2.0,
     "tests.test_resume": 3.0,
+    "tests.test_resume_list": 6.0,
     "tests.test_scenarios": 2.0,
     "tests.test_scout_watch": 3.0,
     "tests.test_serve": 3.0,

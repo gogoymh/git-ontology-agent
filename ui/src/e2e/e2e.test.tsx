@@ -10,7 +10,7 @@ import {createInterface} from 'node:readline';
 import {render} from 'ink-testing-library';
 import {App} from '../app.js';
 import type {Engine, EngineEvent} from '../engine.js';
-import {listConnections, python, saveDefault, spawnEngine} from '../engine.js';
+import {listConnections, listConversations, python, saveDefault, spawnEngine} from '../engine.js';
 import {log} from '../log.js';
 import {KEY, auth, frameWith, type} from '../test/helpers.js';
 
@@ -47,6 +47,44 @@ test('a real engine answers through the UI: started, final plan, independent req
 	} finally {
 		ui.unmount();
 		await new Promise(r => setTimeout(r, 300)); // the engine reads "quit" and exits
+		rmSync(dir, {recursive: true, force: true});
+	}
+});
+
+test('/resume reopens an earlier real conversation with its turns and carries on in it', {timeout: 60_000}, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'goa-ui-resume-'));
+	process.env['GOA_CONFIG'] = join(dir, 'config'); // the list of conversations sits beside it
+	const older = join(dir, 'older');
+	const py = python();
+	execFileSync(py.cmd, ['-m', 'goa', 'ask', '--repo', older, '--llm', 'offline', '--decision', 'local', '--lang', 'en', 'Plan my Busan business trip next week'], {env: py.env, cwd: dir, stdio: 'ignore'});
+	const ui = render(
+		<App
+			boot={{llm: 'offline', decision: 'local', lang: 'en'}}
+			deps={{
+				listConnections,
+				saveDefault,
+				listConversations,
+				start: (l, d, repo) => spawnEngine(['--llm', l, '--decision', d, '--lang', 'en', '--repo', repo ?? join(dir, 'fresh')], dir),
+			}}
+		/>,
+	);
+	try {
+		await frameWith(ui.lastFrame, 'Git Ontology Agent', 20_000);
+		await type(ui.stdin, '/resume', KEY.enter);
+		let f = await frameWith(ui.lastFrame, 'Resume a conversation', 20_000);
+		assert.match(f, /❯ 1\s+Plan my Busan business trip next week\s+just now · 1 request/);
+		await type(ui.stdin, KEY.enter);
+		f = await frameWith(ui.lastFrame, /● Here is your plan/, 20_000);
+		assert.match(f, /Resuming “Plan my Busan business trip next week”/);
+		assert.match(f, /R1 › Plan my Busan business trip next week/);
+		await type(ui.stdin, "What time is tomorrow's meeting?", KEY.enter);
+		f = await frameWith(ui.lastFrame, /R2 › What time is tomorrow's meeting\?/, 20_000);
+		await frameWith(ui.lastFrame, /Tomorrow's meeting at 2:00 PM/, 20_000);
+		const log = execFileSync(py.cmd, ['-m', 'goa', 'log', '--repo', older], {env: py.env, cwd: dir, encoding: 'utf8'});
+		assert.match(log, /Merge req\/2/, 'the new turn landed in the resumed conversation');
+	} finally {
+		ui.unmount();
+		await new Promise(r => setTimeout(r, 300));
 		rmSync(dir, {recursive: true, force: true});
 	}
 });

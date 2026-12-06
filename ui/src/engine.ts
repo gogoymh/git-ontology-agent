@@ -204,3 +204,14 @@ export async function saveDefault(spec: string): Promise<void> {
 	await goa(['auth', '--use', spec, '--json']);
 	log(`saved default ${spec}`);
 }
+
+/** One earlier conversation that `/resume` can open again (`goa resume --json`). */
+export type Conversation = {repo: string; title: string; updated: number; requests: number};
+
+/** `goa resume --json`: the conversations that can be resumed, newest first, without the one already open. */
+export async function listConversations(exclude = ''): Promise<Conversation[]> {
+	const args = ['resume', '--json', ...(exclude ? ['--exclude', exclude] : [])];
+	const {conversations} = JSON.parse(await goa(args)) as {conversations: Conversation[]};
+	log(`conversations: ${conversations.length} to resume`);
+	return conversations;
+}

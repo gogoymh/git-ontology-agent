@@ -333,7 +333,7 @@ class CLIStateAndLog(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="goa-state-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo = os.path.join(self.tmp, "conv")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_") or k == "GOA_CONVERSATIONS"}
         self.env.update(GOA_ENV_FILE=os.devnull, PYTHONPATH=str(ROOT), NO_COLOR="1")
 
     def run_cli(self, *args):

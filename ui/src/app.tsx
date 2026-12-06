@@ -1,14 +1,16 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
-import {AnswerLine, Asked, Header, Note, Picker, Prompt, Spinner, UserLine, theme} from './components.js';
-import type {AnswerEvent, AuthInfo, Connection, Engine, EngineEvent, OpenTask, Pending, Ready} from './engine.js';
+import {AnswerLine, Asked, Header, Note, Picker, Prompt, ResumePicker, Spinner, UserLine, theme} from './components.js';
+import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, OpenTask, Pending, Ready} from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
 
 export type Deps = {
 	listConnections(): Promise<AuthInfo>;
 	saveDefault(spec: string): Promise<void>;
-	start(llm: string, decision: string): Engine;
+	/** `repo`: a resumed conversation to open instead of the one the UI started on. */
+	start(llm: string, decision: string, repo?: string): Engine;
+	listConversations?(exclude: string): Promise<Conversation[]>;
 };
 export type Boot = {llm?: string; decision?: string; lang?: string};
 
@@ -18,7 +20,7 @@ type Item =
 	| {id: number; kind: 'answer'; a: AnswerEvent}
 	| {id: number; kind: 'note'; text: string; color?: string};
 type NewItem = Item extends infer I ? (I extends {id: number} ? Omit<I, 'id'> : never) : never;
-type Phase = 'checking' | 'pick' | 'starting' | 'ready' | 'stopped';
+type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'starting' | 'ready' | 'stopped';
 
 export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const {exit} = useApp();
@@ -36,6 +38,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const ids = useRef(0);
 	const headers = useRef(0);
 	const shown = useRef(new Set<string>()); // answers commits on screen: history never draws one twice
+	const [earlier, setEarlier] = useState<Conversation[]>([]); // the /resume list on screen
+	const repo = useRef<string | undefined>(undefined); // the conversation /resume opened; /connect keeps it
+	const model = useRef({llm: boot.llm ?? 'auto', decision: boot.decision ?? 'auto'}); // what the engine runs on
 	const [recall, setRecall] = useState<string[]>([]); // prompt ↑↓, newest first
 	const t = strings(ready?.lang ?? detectLang(boot.lang));
 
@@ -121,7 +126,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			stopping.current = all;
 		}
 		const wait = stopping.current;
-		log(`connect llm=${llm} decision=${decision}${wait ? ' (waiting for the previous engine to stop)' : ''}`);
+		model.current = {llm, decision};
+		log(`connect llm=${llm} decision=${decision}${repo.current ? ` repo=${repo.current}` : ''}${wait ? ' (waiting for the previous engine to stop)' : ''}`);
 		setPhase('starting');
 		setTasks([]);
 		setPending(null);
@@ -129,7 +135,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		setReading(0);
 		const launch = () => {
 			if (connSeq.current !== seq) return;
-			const e = deps.start(llm, decision);
+			const e = deps.start(llm, decision, repo.current);
 			engine.current = e;
 			e.on(ev => {
 				if (engine.current === e) handle(ev);
@@ -177,6 +183,47 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		connect(c.id, boot.decision ?? 'auto');
 	};
 
+	/** `/resume`: the earlier conversations to pick from, or straight to the Nth with `/resume N`. */
+	const resume = async (arg?: string) => {
+		const back = phase;
+		const n = arg === undefined ? 0 : Number(arg);
+		if (arg !== undefined && !(Number.isInteger(n) && n > 0)) {
+			add({kind: 'note', text: t.resumeUsage(Math.max(1, earlier.length)), color: theme.error});
+			return;
+		}
+		if (!deps.listConversations) return;
+		setPhase('finding');
+		let list: Conversation[];
+		try {
+			list = await deps.listConversations(ready?.repo ?? '');
+		} catch (err) {
+			log(`listing conversations failed: ${(err as Error).message}`);
+			add({kind: 'note', text: `✕ ${(err as Error).message}`, color: theme.error});
+			setPhase(back);
+			return;
+		}
+		log(`resume: ${list.length} conversations${n ? `, asked for #${n}` : ''}`);
+		if (!list.length) {
+			add({kind: 'note', text: t.resumeNone});
+			setPhase(back);
+		} else if (n > list.length) {
+			add({kind: 'note', text: t.resumeUsage(list.length), color: theme.error});
+			setPhase(back);
+		} else if (n) {
+			reopen(list[n - 1]!);
+		} else {
+			setEarlier(list);
+			setPhase('resume');
+		}
+	};
+
+	const reopen = (c: Conversation) => {
+		log(`resume ${c.repo}`);
+		repo.current = c.repo;
+		add({kind: 'note', text: `↺ ${t.resuming(c.title || t.untitled)}`, color: theme.accent});
+		connect(model.current.llm, model.current.decision);
+	};
+
 	const submit = (raw: string) => {
 		const text = raw.trim();
 		setRecall(r => uniq([raw, ...r]));
@@ -192,6 +239,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				else add({kind: 'note', text: t.historyUsage, color: theme.error});
 			}
 			else if (cmd === '/connect') void choose(true);
+			else if (cmd === '/resume') void resume(arg);
 			else if (cmd === '/quit' || cmd === '/exit') exit();
 			else add({kind: 'note', text: t.unknown(cmd), color: theme.error});
 			return;
@@ -218,6 +266,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			</Static>
 			<Box flexDirection="column" marginTop={1}>
 				{phase === 'checking' && <Busy text={t.checking} />}
+				{phase === 'finding' && <Busy text={t.resumeLoading} />}
+				{phase === 'resume' && (
+					<ResumePicker conversations={earlier} t={t} onPick={reopen} onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')} />
+				)}
 				{phase === 'starting' && <Busy text={t.starting} />}
 				{phase === 'pick' && auth && (
 					<Picker
@@ -241,8 +293,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						</Box>
 					</Box>
 				))}
-				{phase !== 'pick' && pending && <Asked n={pending.n} question={pending.question} />}
-				{phase !== 'pick' && (
+				{phase !== 'pick' && phase !== 'resume' && pending && <Asked n={pending.n} question={pending.question} />}
+				{phase !== 'pick' && phase !== 'resume' && (
 					<Prompt
 						active={phase === 'ready'}
 						placeholder={pending ? t.replyTo(pending.n) : t.placeholder}

@@ -2,7 +2,7 @@
 // goa-ui: the React (Ink) terminal UI for Git Ontology Agent. `goa` (Python) opens it; it runs `goa serve`.
 import {render} from 'ink';
 import {App, type Boot} from './app.js';
-import {listConnections, saveDefault, spawnEngine} from './engine.js';
+import {listConnections, listConversations, saveDefault, spawnEngine} from './engine.js';
 import {log, logPath} from './log.js';
 
 const USAGE = `goa-ui [--llm provider[:model]] [--decision provider[:model]] [--lang xx] [--repo DIR] [--mock]
@@ -38,6 +38,16 @@ function parse(argv: string[]): {boot: Boot; engineArgs: string[]} {
 	return {boot, engineArgs};
 }
 
+function withRepo(args: string[], repo?: string): string[] {
+	if (!repo) return args;
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--repo') i++;
+		else out.push(args[i]!);
+	}
+	return [...out, '--repo', repo];
+}
+
 const {boot, engineArgs} = parse(process.argv.slice(2));
 log(`ui start argv=${JSON.stringify(process.argv.slice(2))} log=${logPath()}`);
 const app = render(
@@ -46,7 +56,9 @@ const app = render(
 		deps={{
 			listConnections,
 			saveDefault,
-			start: (llm, decision) => spawnEngine(['--llm', llm, '--decision', decision, ...engineArgs]),
+			listConversations,
+			// a resumed conversation replaces the --repo this UI was opened with
+			start: (llm, decision, repo) => spawnEngine(['--llm', llm, '--decision', decision, ...withRepo(engineArgs, repo)]),
 		}}
 	/>,
 );

@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {Box, Text, useAnimation, useInput, usePaste} from 'ink';
-import type {AnswerEvent, Connection, Ready} from './engine.js';
+import type {AnswerEvent, Connection, Conversation, Ready} from './engine.js';
 import type {Strings} from './i18n.js';
 
 // Colors chosen to read on both dark and light terminals.
@@ -281,6 +281,57 @@ export function Picker({connections, initial, t, onPick, onCancel}: {
 			<Box marginTop={1} flexDirection="column">
 				<Text color={theme.muted}>{t.signInHelp}</Text>
 				<Text color={theme.muted}>{t.pickHint}</Text>
+			</Box>
+		</Box>
+	);
+}
+
+/** Earlier conversations, newest first: the first request, when it last answered, how many requests. */
+export function ResumePicker({conversations, t, onPick, onCancel}: {
+	conversations: Conversation[];
+	t: Strings;
+	onPick: (c: Conversation) => void;
+	onCancel: () => void;
+}) {
+	const [i, setI] = useState(0);
+	const n = conversations.length;
+	useInput((_input, key) => {
+		if (key.upArrow) setI(x => (x - 1 + n) % n);
+		else if (key.downArrow || key.tab) setI(x => (x + 1) % n);
+		else if (key.return && conversations[i]) onPick(conversations[i]!);
+		else if (key.escape) onCancel();
+	});
+	const now = Date.now() / 1000;
+	return (
+		<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
+			<Text bold>
+				<Text color={theme.accent}>◆ </Text>
+				{t.resumeTitle}
+			</Text>
+			<Box flexDirection="column" marginTop={1}>
+				{conversations.map((c, k) => {
+					const on = k === i;
+					return (
+						<Box key={c.repo}>
+							<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+							<Box width={4} flexShrink={0}>
+								<Text color={theme.muted}>{k + 1}</Text>
+							</Box>
+							<Box flexShrink={1}>
+								<Text wrap="truncate-end" bold={on}>
+									{c.title || t.untitled}
+									<Text color={theme.muted}>
+										{'  '}
+										{t.ago(now - c.updated)} · {t.requests(c.requests)}
+									</Text>
+								</Text>
+							</Box>
+						</Box>
+					);
+				})}
+			</Box>
+			<Box marginTop={1}>
+				<Text color={theme.muted}>{t.resumeHint}</Text>
 			</Box>
 		</Box>
 	);

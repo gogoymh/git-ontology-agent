@@ -1,5 +1,5 @@
 """Command line: `goa` (the React terminal UI), `goa ask`, `goa chat`, `goa serve`, `goa mcp`, `goa auth`, `goa login`,
-`goa demo`, `goa log`, `goa state`, `goa install`."""
+`goa demo`, `goa log`, `goa state`, `goa resume`, `goa install`."""
 from __future__ import annotations
 
 import argparse
@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, connect, env, i18n, log, mock, oauth, term, tuning
+from . import __version__, connect, env, i18n, log, mock, oauth, recent, term, tuning
 from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
 from .llm import PROVIDERS as LLMS
@@ -242,7 +242,8 @@ def cmd_chat(args) -> int:
         return _chat(args)
 
 
-HELP = (("/model", "list models · /model <name> switches the next request"),
+HELP = (("/resume", "earlier conversations · /resume <number> carries on in one"),
+        ("/model", "list models · /model <name> switches the next request"),
         ("/effort", "list effort levels · /effort <level> switches the next request"),
         ("/help", "these commands"))
 
@@ -310,20 +311,59 @@ def _slash(agent: Agent, line: str) -> bool:
 def _banner(agent: Agent) -> None:
     if not _tty():
         print(f"Git Ontology Agent {__version__} · llm {_engine(agent.llm)} · decision {agent.decision.name}")
-        print("Talk any time, even while it works. /model, /effort, /help. Ctrl-D to quit.")
+        print("Talk any time, even while it works. /resume, /model, /effort, /help. Ctrl-D to quit.")
         return
     print(_c("1", f"  ◆ Git Ontology Agent") + _c("2", f" {__version__}"))
     print(f"    {_engine(agent.llm)}" + _c("2", f"  ·  decision {agent.decision.name}"))
-    print(_c("2", "    Talk any time, even while it works.  /model  /effort  /help  ·  Ctrl-D quits"), flush=True)
+    print(_c("2", "    Talk any time, even while it works.  /resume  /model  /effort  /help  ·  Ctrl-D quits"), flush=True)
+
+
+REPLAY = 10   # answers a resumed chat shows again
+
+
+def _chat_resume(args, agent: Agent, arg: str) -> Agent:
+    """`/resume` in the chat: the earlier conversations, numbered; `/resume N` carries on in the Nth one, with its
+    last turns shown again. The conversation left keeps its open work in git and finishes it when it is reopened."""
+    rows = recent.conversations(exclude=agent.repo.path)
+    if not arg:
+        if not rows:
+            _say("no earlier conversation to resume yet", ok=False)
+            return agent
+        now = time.time()
+        for i, r in enumerate(rows, 1):
+            print(f"  {_c('1;35', f'{i:>3}')}  {r['title'] or '(untitled)'}" + _c("2", f"  {_ago(now - r['updated'])}"))
+        print(_c("2", "  /resume <number> carries on in that conversation"), flush=True)
+        return agent
+    if not arg.isdigit() or not 1 <= int(arg) <= len(rows):
+        _say(f"no conversation {arg}: /resume lists {len(rows)}", ok=False)
+        return agent
+    row = rows[int(arg) - 1]
+    _log.info("chat resumes %s (leaving %s)", row["repo"], agent.repo.path)
+    nxt = _tuned(_streaming_agent(args, row["repo"], args.lang), args)
+    recent.remember(row["repo"])
+    _say(f"resumed: {row['title'] or row['repo']}")
+    for item in nxt.history(limit=REPLAY):
+        if item["type"] == "user":
+            _print_user(item["n"], item["text"])
+        else:
+            _print_answers([Answer(item["kind"], item["text"], item["request"], item["relation"], item["source"],
+                                   item["commit"])])
+    asked = pending(nxt)
+    if asked:
+        _print_asked(asked["n"], asked["question"], i18n.notice("reply_next", nxt.lang))
+    return nxt
 
 
 def _chat(args) -> int:
     agent = _tuned(_streaming_agent(args, args.repo, args.lang), args)
+    recent.remember(args.repo)
+    cur = {"agent": agent}   # /resume swaps the conversation the worker ticks and the lines go to
     stop, inbox = threading.Event(), Inbox()
 
     def worker():
         while not stop.is_set():
             inbox.let_in()
+            agent = cur["agent"]
             if agent.busy():
                 try:
                     agent.tick()
@@ -345,7 +385,12 @@ def _chat(args) -> int:
         _print_asked(asked["n"], asked["question"], i18n.notice("reply_next", agent.lang))
     try:
         for line in sys.stdin:
+            agent = cur["agent"]
             if _slash(agent, line):
+                continue
+            if line.strip().split(" ")[0].lower() == "/resume":
+                with inbox.message(), agent.lock:   # the worker waits: nothing of the old conversation prints after
+                    cur["agent"] = _chat_resume(args, agent, line.strip()[len("/resume"):].strip())
                 continue
             with inbox.message():
                 with agent.lock:  # the worker waits, so nothing prints between the question and the notice
@@ -382,6 +427,7 @@ def cmd_ask(args) -> int:
                       on_step=(lambda b, s: ev.emit("step", branch=b, subject=s)) if ev
                       else lambda b, s: _live.show(f"{b} · {s}"))
         _tuned(agent, args)
+        recent.remember(args.repo)
         if ev:
             emit_ready(ev, agent)
         # asked before this process started: the first message is its reply (--json says so in `ready`)
@@ -420,6 +466,7 @@ def cmd_ask(args) -> int:
 
 def cmd_serve(args) -> int:
     _resolve(args)
+    recent.remember(args.repo)
     with _mock(args):
         return serve(lambda on_answer, on_step: _tuned(Agent(args.repo, llm=args.llm, decision=args.decision,
                                                              lang=args.lang, on_answer=on_answer, on_step=on_step),
@@ -653,6 +700,48 @@ def cmd_state(args) -> int:
     return 0
 
 
+def _ago(seconds: float) -> str:
+    s = max(0, int(seconds))
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= size:
+            return f"{s // size}{unit} ago"
+    return "just now"
+
+
+def cmd_resume(args) -> int:
+    """The conversations that can be resumed; with a number (or a folder), open the terminal UI on that one."""
+    rows = recent.conversations(limit=args.n, exclude=args.exclude)
+    if args.json:
+        print(json.dumps({"conversations": rows}, ensure_ascii=False))
+        return 0
+    if args.which:
+        if args.which.isdigit():
+            i = int(args.which)
+            if not 1 <= i <= len(rows):
+                print(f"goa resume: no conversation {i} (there {'is' if len(rows) == 1 else 'are'} {len(rows)})",
+                      file=sys.stderr)
+                return 1
+            repo = rows[i - 1]["repo"]
+        else:
+            repo = os.path.abspath(args.which)
+            if _existing_repo(repo) is None:
+                print(f"goa resume: no conversation repository at {args.which}", file=sys.stderr)
+                return 1
+        _log.info("resuming conversation %s", repo)
+        return cmd_ui(argparse.Namespace(cmd="resume", llm=args.llm, decision=args.decision, lang=args.lang,
+                                         repo=repo, mock=args.mock), bare=True)
+    if not rows:
+        print("No conversation to resume yet.")
+        return 0
+    now = time.time()
+    for i, r in enumerate(rows, 1):
+        meta = f"{_ago(now - r['updated'])} · {r['requests']} request{'' if r['requests'] == 1 else 's'} · {r['repo']}"
+        print(f"{_c('1;35', f'{i:>3}')}  {r['title'] or '(untitled)'}")
+        print(_c("2", f"     {meta}"))
+    print(_c("2", "\nOpen one: goa resume <number>   (in the terminal UI: /resume)"))
+    return 0
+
+
 def cmd_install(args) -> int:
     from .install import install
     return install(args.bin, args.remove)
@@ -739,6 +828,13 @@ def main(argv=None) -> int:
     st.add_argument("--ref", default="main", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)
+    rs = sub.add_parser("resume", help="list earlier conversations; goa resume <number> opens one in the terminal UI")
+    rs.add_argument("which", nargs="?", default="", help="the number from the list, or a conversation folder")
+    rs.add_argument("-n", type=int, default=20, help="how many to list (default 20)")
+    rs.add_argument("--exclude", default="", metavar="REPO", help="leave this conversation out (the one already open)")
+    rs.add_argument("--json", action="store_true", help="machine-readable")
+    common(rs)
+    rs.set_defaults(fn=cmd_resume)
     ins = sub.add_parser("install", help="put the `goa` command on PATH (no pip needed)")
     ins.add_argument("--bin", metavar="DIR", help="folder for the command (default: ~/.local/bin or ~/bin on PATH)")
     ins.add_argument("--remove", action="store_true", help="remove the command goa install wrote")

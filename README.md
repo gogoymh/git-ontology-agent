@@ -305,6 +305,7 @@ goa                                           # the terminal UI: talk to it whil
 goa ask "Plan my Busan business trip next week"   # one shot for scripts; --json for JSON lines
 goa log                                       # the conversation as a git graph
 goa state                                     # inspect ontology claims, branches, and policy
+goa resume                                    # earlier conversations; goa resume 1 reopens the newest
 ```
 
 The engine is Python 3.9+ with zero dependencies, standard library only. Answers follow your system language (`--lang ko`, `--lang en`, ...). As a library: `Agent(".goa", llm=..., decision=...)` with `submit()`, `tick()` and `run()`; add skills by subclassing `goa.skills.Skill`.
@@ -333,13 +334,14 @@ R2 › Oh, keep the budget under 500,000 won
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ›  Talk any time, even while it works                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- enter send · /connect · /log · /help · ctrl+c quit                    claude-code · 1 open request
+ enter send · /resume · /connect · /help · ctrl+c quit                 claude-code · 1 open request
 ```
 
 - **The prompt never locks.** A message sent mid-task gets in between two work steps, and every open `req/<n>` shows its latest commit live.
 - **It reads like a chat.** Interim answers are amber `◐`, final answers green `●`, and each names the commit it was written from.
 - **Connect once.** The first run lists your sign-ins and API keys; pick one with ↑↓ and enter and it is remembered. `/connect` switches later, `/log` shows the git graph.
 - **Picks up where you left off.** A restart replays the last 50 turns from git and fills ↑↓ with your past messages; `/history [N]` loads older ones. A question GOA asked that you have not answered yet stays pinned above the prompt, which says your next message answers it.
+- **Resume any conversation.** `/resume` lists your earlier conversations, newest first, with their first request; pick one and it opens with its turns replayed, ready for the next message. `/resume 2` opens the second at once, and `goa resume` does the same from the shell.
 - **No surprises.** Without Node.js 22+ or a built UI, `goa` falls back to the plain-text `goa chat`, which opens with any question you have not answered yet; `goa ask` says in one line when it takes your message as that reply, and both say so when they ask back and leave the question waiting. From a clone, `goa ui` builds it once (`npm --prefix ui install`). The UI logs to `GOA_UI_LOG` (default `<tmp>/goa-ui.log`).
 - **Switch models mid-chat.** In `goa chat`, `/model` lists the models of the engine you run and `/model opus` switches the next request; `/effort high` sets Claude Code's `--effort` or Codex's `model_reasoning_effort`. Both are kept for the next run, and answers wrap to your terminal by display width, so Korean, Chinese and Japanese stay tidy.
 
