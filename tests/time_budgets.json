@@ -11,6 +11,8 @@
     "tests.test_budget_from": 3.0,
     "tests.test_budget_instead": 2.0,
     "tests.test_budget_negated": 3.0,
+    "tests.test_chat_model_effort": 2.0,
+    "tests.test_chat_wrap": 1.0,
     "tests.test_city_dropped": 3.0,
     "tests.test_city_dropped_clause": 2.0,
     "tests.test_city_from": 3.0,
