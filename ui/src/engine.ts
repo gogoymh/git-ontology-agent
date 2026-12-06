@@ -13,6 +13,8 @@ export type Ready = {
 	version: string;
 	llm: string;
 	model: string;
+	/** The effort level the engine's LLM runs at; empty for its default or an engine without one. */
+	effort?: string;
 	decision: string;
 	lang: string;
 	repo: string;
@@ -34,6 +36,19 @@ export type UserEvent = {type: 'user'; n: number | null; text: string};
 export type HistoryItem = UserEvent | AnswerEvent;
 /** `older` marks a page asked for with a history command; `more` says whether older turns remain. */
 export type HistoryEvent = {type: 'history'; items: HistoryItem[]; more?: boolean; older?: boolean};
+/** The answer to a tune command: the current model and effort, the choices, and what changed or why not. */
+export type TuneEvent = {
+	type: 'tune';
+	llm: string;
+	model: string;
+	models: string[];
+	effort: string;
+	/** null: this engine has no effort setting. */
+	efforts: string[] | null;
+	ask: 'model' | 'effort' | '';
+	changed: 'model' | 'effort' | '';
+	error: string;
+};
 export type OpenTask = {n: number; title: string; branch: string};
 export type EngineEvent =
 	| Ready
@@ -42,6 +57,7 @@ export type EngineEvent =
 	| UserEvent
 	| {type: 'step'; branch: string; subject: string}
 	| {type: 'tasks'; open: OpenTask[]; pending?: Pending | null}
+	| TuneEvent
 	| {type: 'submitted'}
 	| {type: 'log'; text: string}
 	| {type: 'error'; message: string}
@@ -49,7 +65,9 @@ export type EngineEvent =
 	| {type: 'done'; pending?: Pending | null}
 	| {type: 'exit'; code: number | null; stderr: string};
 
-export type Command = {type: 'submit'; text: string} | {type: 'log'} | {type: 'history'; limit: number} | {type: 'quit'};
+/** `/model` and `/effort`: a value switches the next LLM call and is saved for the next run; '' only asks. */
+export type Tune = {type: 'tune'; model: string} | {type: 'tune'; effort: string};
+export type Command = {type: 'submit'; text: string} | Tune | {type: 'log'} | {type: 'history'; limit: number} | {type: 'quit'};
 
 export interface Engine {
 	on(fn: (e: EngineEvent) => void): () => void;
@@ -130,7 +148,7 @@ export function spawnEngine(args: string[], cwd = process.cwd(), stopMs = STOP_M
 		try {
 			const e = JSON.parse(line) as EngineEvent;
 			const waits = (e.type === 'ready' || e.type === 'tasks' || e.type === 'done') && e.pending ? ` pending R${e.pending.n}` : '';
-			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'history' ? ` ${e.items.length} items` : waits}`);
+			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'history' ? ` ${e.items.length} items` : e.type === 'tune' ? ` ${e.llm} model=${e.model} effort=${e.effort || 'default'}${e.changed ? ` changed ${e.changed}` : ''}${e.error ? ` refused: ${e.error}` : ''}` : waits}`);
 			emit(e);
 		} catch {
 			log(`engine wrote a non-JSON line: ${line.slice(0, 200)}`);
@@ -168,7 +186,7 @@ export function spawnEngine(args: string[], cwd = process.cwd(), stopMs = STOP_M
 		},
 		send(cmd) {
 			if (exited || !child.stdin.writable) return;
-			log(`command ${cmd.type}`);
+			log(`command ${cmd.type}${cmd.type === 'tune' ? ` ${'model' in cmd ? `model=${cmd.model}` : `effort=${cmd.effort}`}` : ''}`);
 			child.stdin.write(JSON.stringify(cmd) + '\n');
 		},
 		stop() {

@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
 import {AnswerLine, Asked, Header, Note, Picker, Prompt, ResumePicker, Spinner, UserLine, theme} from './components.js';
-import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, OpenTask, Pending, Ready} from './engine.js';
+import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, OpenTask, Pending, Ready, TuneEvent} from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
 
@@ -32,6 +32,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const [pending, setPending] = useState<Pending | null>(null); // the question the next message answers
 	const [steps, setSteps] = useState<Record<string, string>>({});
 	const [reading, setReading] = useState(0);
+	const [tuned, setTuned] = useState<{model: string; effort: string}>({model: '', effort: ''}); // the status line's model · effort
 	const engine = useRef<Engine | null>(null);
 	const connSeq = useRef(0);
 	const stopping = useRef<Promise<void> | null>(null); // every engine still quitting: the next start waits for all
@@ -52,6 +53,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'ready':
 				setReady(e);
 				setPending(e.pending ?? null); // asked before a restart: git still waits for the reply
+				setTuned({model: e.model ?? '', effort: e.effort ?? ''});
 				add({kind: 'header', ready: e, first: headers.current++ === 0});
 				setPhase('ready');
 				break;
@@ -92,6 +94,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setTasks(e.open);
 				setPending(e.pending ?? null);
 				break;
+			case 'tune':
+				tune(e);
+				break;
 			case 'submitted':
 				setReading(r => Math.max(0, r - 1));
 				break;
@@ -111,6 +116,27 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setReading(0);
 				break;
 			}
+		}
+	};
+
+	/** The engine's answer to `/model` or `/effort`: the choices, the switch, or a usage line. */
+	const tune = (e: TuneEvent) => {
+		setTuned({model: e.model, effort: e.effort});
+		const what = e.ask === 'effort' ? 'effort' : 'model';
+		const choices = what === 'model' ? e.models : e.efforts ?? [];
+		const current = what === 'model' ? e.model : e.effort;
+		if (e.error) {
+			log(`${what} refused: ${e.error}`);
+			const usage = what === 'model' ? t.modelUsage(choices) : t.effortUsage(choices);
+			add({kind: 'note', text: choices.length ? usage : `✕ ${e.error}`, color: theme.error});
+		} else if (e.changed) {
+			log(`${what} changed to ${current} on ${e.llm}`);
+			add({kind: 'note', text: `✓ ${engineLine(e.llm, e.model, e.effort, t)}  ${t.fromNext}`, color: theme.accent});
+		} else if (!choices.length) {
+			add({kind: 'note', text: what === 'model' ? t.noModel(e.llm) : t.noEffort(e.llm), color: theme.error});
+		} else {
+			const rows = choices.map(c => (c === current ? `  ● ${c}  ${t.current}` : `  ○ ${c}`));
+			add({kind: 'note', text: [`${what === 'model' ? t.modelTitle : t.effortTitle} · ${e.llm}`, ...rows, what === 'model' ? t.modelHint : t.effortHint].join('\n')});
 		}
 	};
 
@@ -240,6 +266,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			}
 			else if (cmd === '/connect') void choose(true);
 			else if (cmd === '/resume') void resume(arg);
+			else if (cmd === '/model') engine.current?.send({type: 'tune', model: arg ?? ''});
+			else if (cmd === '/effort') engine.current?.send({type: 'tune', effort: arg ?? ''});
 			else if (cmd === '/quit' || cmd === '/exit') exit();
 			else add({kind: 'note', text: t.unknown(cmd), color: theme.error});
 			return;
@@ -304,15 +332,26 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 					/>
 				)}
 				<Box paddingX={1} justifyContent="space-between">
-					<Text color={theme.muted}>{t.hints}</Text>
-					<Text color={theme.muted}>
-						{ready ? `${ready.llm} · ` : ''}
+					<Box flexShrink={1} marginRight={2}>
+						<Text color={theme.muted} wrap="truncate-end">
+							{t.hints}
+						</Text>
+					</Box>
+					<Box flexShrink={0}>
+					<Text color={theme.muted} wrap="truncate-end">
+						{ready ? `${engineLine(ready.llm, tuned.model, tuned.effort, t)} · ` : ''}
 						{tasks.length ? t.open(tasks.length) : t.idle}
 					</Text>
+					</Box>
 				</Box>
 			</Box>
 		</>
 	);
+}
+
+/** `claude-code · opus · effort high`: what the status line and a switch say the engine runs on. */
+function engineLine(llm: string, model: string, effort: string, t: {effort: string}): string {
+	return [llm, model && model !== 'default' && llm !== 'offline' ? model : '', effort ? `${t.effort} ${effort}` : ''].filter(Boolean).join(' · ');
 }
 
 const RECALL = 200;

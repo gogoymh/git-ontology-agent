@@ -158,5 +158,59 @@ class Effort(ChatCase):
         self.assertNotIn("goa-settings", agent.repo.git("ls-tree", "-r", "--name-only", "main"))
 
 
+class Serve(ChatCase):
+    """`/model` and `/effort` typed into the React UI: a `tune` command to `goa serve` (PRE-2325)."""
+
+    def serve(self, llm, *cmds):
+        """One `goa serve` (in this process) fed these commands; its events."""
+        out = io.StringIO()
+        lines = "".join(json.dumps(c) + "\n" for c in cmds)
+        with um.patch.object(sys, "stdin", io.StringIO(lines)), um.patch.object(sys, "stdout", out):
+            self.assertEqual(cli.main(["serve", "--llm", llm, "--decision", "local", "--repo", self.repo,
+                                       "--lang", "en"]), 0)
+        return [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+
+    def tunes(self, events):
+        return [e for e in events if e["type"] == "tune"]
+
+    def test_tune_without_a_value_reports_the_choices(self):
+        [t] = self.tunes(self.serve("claude-code", {"type": "tune", "model": ""}))
+        self.assertEqual((t["llm"], t["model"], t["ask"], t["changed"], t["error"]), ("claude-code", "sonnet", "model", "", ""))
+        self.assertEqual(t["models"], list(tuning.CLAUDE_MODELS))
+        self.assertEqual(t["efforts"], list(tuning.CLAUDE_EFFORTS))
+
+    def test_tune_model_and_effort_reach_the_next_argv_and_the_next_session(self):
+        events = self.serve("claude-code", {"type": "tune", "model": "opus"}, {"type": "tune", "effort": "high"})
+        m, e = self.tunes(events)
+        self.assertEqual((m["changed"], m["model"]), ("model", "opus"))
+        self.assertEqual((e["changed"], e["effort"]), ("effort", "high"))
+        events = self.serve("claude-code")                                 # the next session starts with them
+        ready = [x for x in events if x["type"] == "ready"][0]
+        self.assertEqual((ready["model"], ready["effort"]), ("opus", "high"))
+        argv = self.next_call(self.agent("claude-code"))
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+
+    def test_tune_in_a_running_serve_changes_the_shared_llm(self):
+        from goa import serve as serve_mod
+        srv = serve_mod.Server(lambda a, s: Agent(self.repo, llm="claude-code", decision="local", lang="en"),
+                               io.StringIO(), io.StringIO())
+        srv.handle(json.dumps({"type": "tune", "model": "haiku"}))
+        argv = self.next_call(srv.agent)
+        self.assertEqual(argv[argv.index("--model") + 1], "haiku")
+
+    def test_tune_invalid_values_are_refused_and_not_saved(self):
+        m, e = self.tunes(self.serve("claude-code", {"type": "tune", "model": "gpt-9"}, {"type": "tune", "effort": "turbo"}))
+        self.assertIn("unknown Claude model", m["error"])
+        self.assertIn("unknown effort", e["error"])
+        self.assertEqual((m["changed"], e["changed"], e["model"]), ("", "", "sonnet"))
+        self.assertFalse(os.path.exists(tuning.path(Agent(self.repo, llm="offline", decision="local").repo)))
+
+    def test_tune_effort_on_an_engine_without_it(self):
+        [t] = self.tunes(self.serve("offline", {"type": "tune", "effort": "high"}))
+        self.assertIsNone(t["efforts"])
+        self.assertIn("offline has no effort setting", t["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

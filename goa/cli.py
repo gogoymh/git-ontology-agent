@@ -285,7 +285,7 @@ def _slash(agent: Agent, line: str) -> bool:
             else:
                 _choices(f"Models · {llm.name}", names, tuning.current_model(llm))
             return True
-        err = tuning.set_model(llm, arg)
+        err = tuning.change(agent.repo, llm, "model", arg)
     else:
         levels = tuning.efforts(llm)
         if levels is None:
@@ -294,15 +294,11 @@ def _slash(agent: Agent, line: str) -> bool:
         if not arg:
             _choices(f"Effort · {llm.name}", levels, getattr(llm, "effort", ""))
             return True
-        err = tuning.set_effort(llm, arg)
+        err = tuning.change(agent.repo, llm, "effort", arg)
     if err:
         _log.info("chat command %s refused: %s", cmd, err)
         _say(err, ok=False)
         return True
-    try:
-        tuning.save(agent.repo, llm)
-    except OSError as e:
-        _log.warning("could not save chat settings: %s", e)
     _live.tail = _engine(llm)
     _say(f"{_engine(llm)}  " + _c("2", "from the next request"))
     return True

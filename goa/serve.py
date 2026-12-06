@@ -5,9 +5,11 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "log"}                        the conversation as a git graph
     {"type": "state", "ref": "main"}       ontology claims, branches, and policy at a ref or commit
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
+    {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
+                                           run (goa-settings.json); without a value it only reports them
     {"type": "quit"}                       stop now (end of input instead waits until the work is done)
 Out:
-    ready     {version, llm, model, decision, lang, repo, pending}
+    ready     {version, llm, model, effort, decision, lang, repo, pending}
               pending: {n, question} while a clarifying question waits for a reply (the next message
               answers it and gets no new number), also after a restart; null otherwise
     history   {items: [user|answer, ...], more}  recent turns read from git when the repo is not empty;
@@ -19,6 +21,8 @@ Out:
               change; open [] means idle, pending as in ready
     submitted {}                           the message is handled: judged and applied, or an error came first
     log       {text}
+    tune      {llm, model, models, effort, efforts, ask, changed, error}  the answer to a tune command: ask is
+              "model", "effort" or "", changed is the setting that took, error says why one did not
     state     {ref, sha, claims, open, cancelled, policy}
     error     {message}                    a command or a step failed and serve goes on. As the last line it means
               serve gave up: at end of input three steps failed in a row, so the work is not finished, no
@@ -41,7 +45,7 @@ import threading
 import time
 from typing import IO, Any, Dict, Iterator, Optional, Set
 
-from . import __version__, log
+from . import __version__, log, tuning
 from .agent import NAMES, Agent, Answer
 from .skills import workspace
 
@@ -113,6 +117,7 @@ def ready(ev: Events, agent: Agent) -> None:
     if waiting:
         _log.info("ready with a pending clarification for req.%d", waiting["n"])
     ev.emit("ready", version=__version__, llm=agent.llm.name, model=getattr(agent.llm, "model", ""),
+            effort=getattr(agent.llm, "effort", "") or "",
             decision=agent.decision.name, lang=agent.lang, repo=agent.repo.path,
             workspace=workspace(agent.repo.path), pending=waiting)
 
@@ -164,6 +169,19 @@ class Server:
                     _log.info("pending clarification: %s", f"req.{now['pending']['n']}" if now["pending"] else "none")
                 self.last = now
                 self.ev.emit("tasks", **now)
+
+    def tune(self, cmd: Dict[str, Any]) -> None:
+        """`/model` and `/effort` from the UI. The LLM object is the one every skill shares, so the next call's argv
+        carries the change; a step already running finishes on the old values."""
+        ask = "model" if "model" in cmd else "effort" if "effort" in cmd else ""
+        value = cmd.get(ask) if ask else None
+        changed, error = "", ""
+        if ask and value is not None and str(value).strip():
+            error = tuning.change(self.agent.repo, self.agent.llm, ask, str(value))
+            changed = "" if error else ask
+        _log.info("tune %s=%s: %s", ask or "-", value if value is not None else "-",
+                  f"refused ({error})" if error else "changed" if changed else "reported")
+        self.ev.emit("tune", ask=ask, changed=changed, error=error, **tuning.describe(self.agent.llm))
 
     def work(self) -> None:
         while not self.stop.is_set():
@@ -222,6 +240,8 @@ class Server:
                 return True
             before = cmd.get("before")
             self.history(limit=max(1, limit), before=str(before) if before else None)
+        elif kind == "tune":
+            self.tune(cmd)
         elif kind == "submit":
             text = str(cmd.get("text", ""))
             if text.strip():

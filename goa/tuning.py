@@ -101,6 +101,33 @@ def set_effort(llm, level: str) -> str:
     return ""
 
 
+def describe(llm) -> Dict[str, object]:
+    """What a front end shows for `/model` and `/effort`: the engine, the current values and the choices.
+    `efforts` is None when the engine has no effort setting."""
+    return {"llm": getattr(llm, "name", ""), "model": current_model(llm), "models": models(llm),
+            "effort": getattr(llm, "effort", "") or "", "efforts": efforts(llm)}
+
+
+def change(repo, llm, what: str, value: str) -> str:
+    """`/model <name>` or `/effort <level>` from any front end: put it on the engine and keep it for the next
+    run, like `goa chat` does. Returns an error to show, or "" when it took (a save that fails only logs)."""
+    if what == "model":
+        err = set_model(llm, value)
+    elif what == "effort":
+        err = "" if efforts(llm) is not None else f"{getattr(llm, 'name', '') or 'this engine'} has no effort setting"
+        err = err or set_effort(llm, value)
+    else:
+        err = f"unknown setting {what!r}"
+    if err:
+        _log.info("%s %r refused: %s", what, value, err)
+        return err
+    try:
+        save(repo, llm)
+    except OSError as e:
+        _log.warning("could not save chat settings: %s", e)
+    return ""
+
+
 def path(repo) -> str:
     """Where a repository keeps the chat's settings: its git folder, so nothing there is ever committed."""
     gitdir = os.path.join(repo.path, ".git")
