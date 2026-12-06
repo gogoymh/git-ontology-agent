@@ -164,7 +164,8 @@ class DemoDelay(unittest.TestCase):
     def test_delay_paces_turns(self):
         sleeps, events, out = self._run(["demo", "--delay", "0.4"])
         self.assertEqual(sleeps.count(0.4), 3)                     # before each of the 3 User lines
-        answers = out.count("Agent (")
+        answers = out.count("● final") + out.count("◐ interim")   # a terminal's labels (PRE-2311)
+        self.assertTrue(answers)
         self.assertEqual(sleeps.count(0.2), answers)               # before each answer
         self.assertEqual(len(sleeps), 3 + answers)
         for i, e in enumerate(events):                             # 'Agent is typing…' is up while it waits

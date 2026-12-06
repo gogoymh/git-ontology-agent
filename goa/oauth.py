@@ -96,12 +96,15 @@ class ClaudeCode(LLM):
 
     def __init__(self, model: str = "sonnet"):
         self.model = model
+        self.effort = os.environ.get("GOA_CLAUDE_CODE_EFFORT", "")   # "" = Claude Code's own default; `/effort` sets it
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
         tools = ",".join(work_tools()) if folder else ""
         argv = [binary("claude"), "-p", "--output-format", "json", "--model", self.model,
                 "--system-prompt", system, "--tools", tools, "--no-session-persistence",
                 "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
+        if self.effort:
+            argv += ["--effort", self.effort]
         if folder:
             argv += ["--allowedTools", tools, "--max-turns", str(MAX_TURNS)]
         if schema:
@@ -153,6 +156,7 @@ class Codex(LLM):
     def __init__(self, model: str = ""):
         self.model = model or "default"
         self._model = model
+        self.effort = os.environ.get("GOA_CODEX_EFFORT", "low")   # model_reasoning_effort; `/effort` sets it
 
     def command(self, out_file: str, schema_file: str = "", write: bool = False) -> List[str]:
         sandbox = "workspace-write" if write else "read-only"
@@ -160,9 +164,8 @@ class Codex(LLM):
                 "--ignore-rules", "--color", "never", "-o", out_file]
         if self._model:
             argv += ["-m", self._model]
-        effort = os.environ.get("GOA_CODEX_EFFORT", "low")
-        if effort:
-            argv += ["-c", f'model_reasoning_effort="{effort}"']
+        if self.effort:
+            argv += ["-c", f'model_reasoning_effort="{self.effort}"']
         if schema_file:
             argv += ["--output-schema", schema_file]
         return argv + ["-"]

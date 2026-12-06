@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, connect, env, i18n, log, mock, oauth
+from . import __version__, connect, env, i18n, log, mock, oauth, term, tuning
 from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
 from .llm import PROVIDERS as LLMS
@@ -57,15 +57,22 @@ def _c(code: str, s: str) -> str:
     return f"\033[{code}m{s}\033[0m" if _tty() else s
 
 
+def _cols() -> int:
+    return max(20, shutil.get_terminal_size((100, 24)).columns)
+
+
 class Live:
-    """One transient status line under the conversation (terminal only), so long LLM calls never look frozen."""
+    """One transient status line under the conversation (terminal only), so long LLM calls never look frozen.
+    It is cut to the terminal's width by display width: a line that wrapped would leave its first half behind."""
 
     def __init__(self):
         self.on = False
+        self.tail = ""   # the engine, model and effort, shown after the step
 
     def show(self, text: str) -> None:
         if _tty():
-            sys.stdout.write("\r\033[K" + _c("2", f"  ⋯ {text[:100]}"))
+            line = f"{text}  ·  {self.tail}" if self.tail else text
+            sys.stdout.write("\r\033[K" + _c("2", "  ⋯ " + term.truncate(line, _cols() - 5)))
             sys.stdout.flush()
             self.on = True
 
@@ -80,10 +87,29 @@ _live = Live()
 
 _LABEL = 15                       # width of "Agent (interim)"; text starts at column 2 + _LABEL + 2
 _TEXT = " " * (2 + _LABEL + 2)
+# On a terminal the labels are short and the text wraps under itself (PRE-2311): "  ● final    text".
+_TAG = 9
+_KIND = {"final": ("●", "1;32", "final"), "interim": ("◐", "1;33", "interim")}
+
+
+def _block(tag: str, color: str, text: str, meta: str = "") -> None:
+    """A labelled block on a terminal: the text wrapped to the window by display width (a Korean letter is two
+    columns), every line after the first under the first, and a dim meta line in the same column."""
+    indent = 2 + _TAG + 2
+    lines = term.wrap(text, _cols() - indent - 1) or [""]
+    out = [f"  {_c(color, tag.ljust(_TAG))}  {lines[0]}".rstrip()]
+    out += [(" " * indent + line).rstrip() for line in lines[1:]]
+    if meta:
+        out.append(" " * indent + _c("2", term.truncate(meta, _cols() - indent - 1)))
+    print("\n".join(out), flush=True)
 
 
 def _print_user(n: Optional[int], msg: str) -> None:
     """A reply to a clarifying question opens no request, so it has no number."""
+    if _tty():
+        print()
+        _block(f"› R{n}" if n else "› reply", "1;36", msg)
+        return
     who = f"User (R{n})" if n else "User (reply)"
     print("\n" + _c("1;36", f"{who:<{2 + _LABEL}}") + f"  {msg}", flush=True)
 
@@ -91,6 +117,9 @@ def _print_user(n: Optional[int], msg: str) -> None:
 def _print_asked(n: int, text: str, hint: str = "") -> None:
     """The clarifying question a fresh process found waiting in git, under the `? R<n>` label the terminal UI pins."""
     _live.clear()
+    if _tty():
+        _block(f"? R{n}", "1;33", text, f"↳ {hint}" if hint else "")
+        return
     label = f"? R{n}"
     print(f"  {_c('1;33', f'{label:<{_LABEL}}')}  {text}".rstrip())
     if hint:
@@ -101,11 +130,36 @@ def _print_asked(n: int, text: str, hint: str = "") -> None:
 def _print_answers(answers: List[Answer]) -> None:
     _live.clear()
     for a in answers:
+        rel = f" {a.relation} {NAMES[a.relation]}" if a.relation else ""
+        if _tty():
+            icon, color, word = _KIND.get(a.kind, ("◐", "1;33", a.kind))
+            _block(f"{icon} {word}", color, a.text, f"↳ from {a.source}{rel}")
+            continue
         label = f"{f'Agent ({a.kind})':<{_LABEL}}"
         tag = _c("1;32", label) if a.kind == "final" else _c("1;33", label)
-        rel = f" {a.relation} {NAMES[a.relation]}" if a.relation else ""
         print(f"  {tag}  {a.text}")
         print(_c("2", f"{_TEXT}↳ from {a.source}{rel}"), flush=True)
+
+
+def _engine(llm) -> str:
+    """`claude-code · opus · effort high`: what the banner and the status line say the chat runs on."""
+    parts = [getattr(llm, "name", "")]
+    model = tuning.current_model(llm)
+    if model and not getattr(llm, "offline", False):
+        parts.append(model)
+    if getattr(llm, "effort", ""):
+        parts.append(f"effort {llm.effort}")
+    return " · ".join(p for p in parts if p)
+
+
+def _tuned(agent: Agent, args) -> Agent:
+    """The model and effort the last chat on this repository picked (`/model`, `/effort`), back on its LLM."""
+    try:
+        tuning.restore(agent.repo, agent.llm, explicit_model=":" in (args.llm or ""))
+    except Exception as e:  # a settings file must never stop a session
+        _log.warning("could not restore chat settings: %s", e)
+    _live.tail = _engine(agent.llm)
+    return agent
 
 
 def _streaming_agent(args, repo: str, lang: str, pause: float = 0.0) -> Agent:
@@ -188,8 +242,83 @@ def cmd_chat(args) -> int:
         return _chat(args)
 
 
+HELP = (("/model", "list models · /model <name> switches the next request"),
+        ("/effort", "list effort levels · /effort <level> switches the next request"),
+        ("/help", "these commands"))
+
+
+def _say(text: str, ok: bool = True) -> None:
+    """One line of a command's reply, under the answers' column."""
+    mark = _c("1;32", "✓") if ok else _c("1;33", "!")
+    print(f"  {mark} {text}", flush=True)
+
+
+def _choices(title: str, items: List[str], current: str) -> None:
+    print(_c("1", f"  {title}"))
+    for item in items:
+        on = item == current
+        dot = _c("1;32", "●") if on else _c("2", "○")
+        print(f"    {dot} {_c('1', item) if on else item}" + (_c("2", "  current") if on else ""))
+
+
+def _slash(agent: Agent, line: str) -> bool:
+    """`/model`, `/effort` and `/help` typed into the chat; anything else is a message for the agent.
+    A change lands on the LLM every skill shares, so the next call's argv carries it, and is saved for the next run."""
+    word, _, arg = line.strip().partition(" ")
+    cmd, arg = word.lower(), arg.strip()
+    if cmd not in ("/model", "/effort", "/help", "/?"):
+        return False
+    _live.clear()
+    llm = agent.llm
+    _log.info("chat command %s %s (engine %s)", cmd, arg or "-", _engine(llm))
+    if cmd in ("/help", "/?"):
+        for name, what in HELP:
+            print(f"  {_c('1', name.ljust(8))}  {_c('2', what)}")
+        print(_c("2", "  Ctrl-D quits."), flush=True)
+        return True
+    if cmd == "/model":
+        if not arg:
+            names = tuning.models(llm)
+            if not names:
+                _say(f"{llm.name} has no model to pick", ok=False)
+            else:
+                _choices(f"Models · {llm.name}", names, tuning.current_model(llm))
+            return True
+        err = tuning.set_model(llm, arg)
+    else:
+        levels = tuning.efforts(llm)
+        if levels is None:
+            _say(f"{llm.name} has no effort setting; /effort works with claude-code and codex", ok=False)
+            return True
+        if not arg:
+            _choices(f"Effort · {llm.name}", levels, getattr(llm, "effort", ""))
+            return True
+        err = tuning.set_effort(llm, arg)
+    if err:
+        _log.info("chat command %s refused: %s", cmd, err)
+        _say(err, ok=False)
+        return True
+    try:
+        tuning.save(agent.repo, llm)
+    except OSError as e:
+        _log.warning("could not save chat settings: %s", e)
+    _live.tail = _engine(llm)
+    _say(f"{_engine(llm)}  " + _c("2", "from the next request"))
+    return True
+
+
+def _banner(agent: Agent) -> None:
+    if not _tty():
+        print(f"Git Ontology Agent {__version__} · llm {_engine(agent.llm)} · decision {agent.decision.name}")
+        print("Talk any time, even while it works. /model, /effort, /help. Ctrl-D to quit.")
+        return
+    print(_c("1", f"  ◆ Git Ontology Agent") + _c("2", f" {__version__}"))
+    print(f"    {_engine(agent.llm)}" + _c("2", f"  ·  decision {agent.decision.name}"))
+    print(_c("2", "    Talk any time, even while it works.  /model  /effort  /help  ·  Ctrl-D quits"), flush=True)
+
+
 def _chat(args) -> int:
-    agent = _streaming_agent(args, args.repo, args.lang)
+    agent = _tuned(_streaming_agent(args, args.repo, args.lang), args)
     stop, inbox = threading.Event(), Inbox()
 
     def worker():
@@ -208,8 +337,7 @@ def _chat(args) -> int:
                 time.sleep(0.1)
 
     threading.Thread(target=worker, daemon=True).start()
-    print(_c("1", f"Git Ontology Agent {__version__} · llm {agent.llm.name} · decision {agent.decision.name}"))
-    print(_c("2", "Talk any time, even while it works. Ctrl-D to quit."))
+    _banner(agent)
     asked = pending(agent)
     if asked:  # asked before this process started: the first line typed is its reply, so say it up front
         _log.info("chat starts with a pending clarification for req.%d", asked["n"])
@@ -217,6 +345,8 @@ def _chat(args) -> int:
         _print_asked(asked["n"], asked["question"], i18n.notice("reply_next", agent.lang))
     try:
         for line in sys.stdin:
+            if _slash(agent, line):
+                continue
             with inbox.message():
                 with agent.lock:  # the worker waits, so nothing prints between the question and the notice
                     try:
@@ -251,6 +381,7 @@ def cmd_ask(args) -> int:
                       on_answer=ev.answer if ev else lambda a: _print_answers([a]),
                       on_step=(lambda b, s: ev.emit("step", branch=b, subject=s)) if ev
                       else lambda b, s: _live.show(f"{b} · {s}"))
+        _tuned(agent, args)
         if ev:
             emit_ready(ev, agent)
         # asked before this process started: the first message is its reply (--json says so in `ready`)
@@ -290,8 +421,9 @@ def cmd_ask(args) -> int:
 def cmd_serve(args) -> int:
     _resolve(args)
     with _mock(args):
-        return serve(lambda on_answer, on_step: Agent(args.repo, llm=args.llm, decision=args.decision,
-                                                      lang=args.lang, on_answer=on_answer, on_step=on_step),
+        return serve(lambda on_answer, on_step: _tuned(Agent(args.repo, llm=args.llm, decision=args.decision,
+                                                             lang=args.lang, on_answer=on_answer, on_step=on_step),
+                                                       args),
                      history_limit=args.history)
 
 
