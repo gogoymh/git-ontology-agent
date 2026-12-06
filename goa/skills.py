@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from . import i18n, log
+from . import i18n, log, oauth
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State)
@@ -28,6 +28,8 @@ class Skill:
 
     def __init__(self, lang: str = "en"):
         self.lang = i18n.template_lang(lang)
+        # the earlier turns of this conversation before request n, as text: the agent sets it (multi-turn context)
+        self.conversation: Callable[[int], str] = lambda n: ""
 
     def owns(self, text: str) -> bool:
         return False
@@ -400,8 +402,29 @@ _READS = (" You can read the user's working folder {folder} with read-only tools
           "request is about this folder, its repository, files or code, read them first (README, manifests, "
           "the directory tree, then key sources) and record what you read as Finding claims with file paths. "
           "Never ask the user to paste files or run commands you can read yourself.")
+_WRITES = (" You work in the user's working folder {folder} and may read it (Read, Glob, Grep), change it (Edit, "
+           "Write) and run commands there (Bash). When a request is about this folder, its repository, files or "
+           "code, read them first (README, manifests, the directory tree, then key sources) and record what you "
+           "read as Finding claims with file paths. When a request asks to create, change, fix or run something, "
+           "do it in the folder yourself, check it, and record each file you changed or command you ran as a "
+           "Finding claim (id files.<name> or run.<name>) whose value names the path and what changed. Never ask "
+           "the user to paste files, edit files or run commands you can do yourself. Change only what the "
+           "request needs and never touch files outside {folder}.")
+_CONTEXT = ("Conversation so far (earlier turns, oldest first; use it to resolve what the latest request refers "
+            "to, and do not redo what was already answered):\n{turns}\n\n")
+
+
+def _with_context(conversation: str, prompt: str) -> str:
+    return _CONTEXT.format(turns=conversation) + prompt if conversation else prompt
+
 
 MAX_STEPS = 8
+
+
+def _req_n(rid: str) -> int:
+    """req.7 -> 7; 0 for anything else."""
+    tail = str(rid).rsplit(".", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
 
 
 def _int(v) -> int:
@@ -447,9 +470,10 @@ class LLMSkill(Skill):
         return _clip(text)
 
     def interpret(self, text, req, state, at):
-        prompt = (f"Current claims:\n{state.to_yaml()}\nNew message: {text}\n"
-                  "Return only the Constraint or Assumption claims this message states or changes. "
-                  "Reuse an existing id when it changes that claim.")
+        prompt = _with_context(self.conversation(_req_n(req)),
+                               f"Current claims:\n{state.to_yaml()}\nNew message: {text}\n"
+                               "Return only the Constraint or Assumption claims this message states or changes. "
+                               "Reuse an existing id when it changes that claim.")
         data = self.llm.json(_SYS.format(lang=self.full_lang), prompt,
                              {"type": "object", "required": ["claims"],
                               "properties": {"claims": {"type": "array", "items": _CLAIM_SCHEMA}}})
@@ -470,14 +494,18 @@ class LLMSkill(Skill):
             _log.warning("%s: stopping after %d steps since request at %d", req, n, latest)
             return None
         inv_note = (f" Invalid claims to recompute first: {', '.join(c.id for c in invalid)}." if invalid else "")
+        newest = max(reqs, key=lambda c: (c.at, _req_n(c.id)), default=None)
         prompt = ("Requests:\n" + "\n".join(f"- {c.id}: {c.value}" for c in reqs) +
                   f"\nCurrent claims:\n{state.to_yaml()}\n"
                   "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note +
+                  (f" The latest request is {newest.id}: work on it; earlier requests are context." if newest else "") +
                   " Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
                   "when nothing is missing or invalid. Do not add claims that only check or restate others.")
+        prompt = _with_context(self.conversation(_req_n(newest.id) if newest else _req_n(req)), prompt)
         system = _SYS.format(lang=self.full_lang)
         if self.workspace:
-            data = self.llm.work(system + _READS.format(folder=self.workspace), prompt, _STEP_SCHEMA, 1500,
+            rules = _WRITES if oauth.writes() else _READS   # GOA_WRITE=0: the folder is only read
+            data = self.llm.work(system + rules.format(folder=self.workspace), prompt, _STEP_SCHEMA, 1500,
                                  self.workspace)
         else:
             data = self.llm.json(system, prompt, _STEP_SCHEMA, 1500)

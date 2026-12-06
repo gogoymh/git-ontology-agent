@@ -84,6 +84,9 @@ class Agent:
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
         self.lang = i18n.detect(lang)
         self.skills = skills or default_skills(self.llm, self.lang, workspace(repo))
+        self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
+        for s in self.skills:
+            s.conversation = self.conversation
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
@@ -248,6 +251,30 @@ class Agent:
             if states:
                 _log.info("history: read %d branch state(s) for answers without user.txt", len(states))
             return items
+
+    def conversation(self, before: int) -> str:
+        """The latest turns before request `before` (user messages and final answers, oldest first) as text, read
+        from git: a follow-up ("make that shorter") is worked on and answered knowing what it refers to. Interim
+        answers are left out; they only say the work goes on. Cached per `answers` head."""
+        with self.lock:
+            key = (self.repo.rev("answers") or "", before)
+            if key in self._turns:
+                return self._turns[key]
+            turns: List[str] = []
+            for item in self.history(limit=CONTEXT_COMMITS):
+                if item["type"] == "user" and item["n"] < before:
+                    turns.append(f"User (req.{item['n']}): {_clip(item['text'])}")
+                elif item["type"] == "answer" and item["kind"] == "final":
+                    nums = [_req_num(r) for r in item["request"].split(",") if r.strip()]
+                    if nums and max(nums) < before:
+                        turns.append(f"Agent ({', '.join(f'req.{n}' for n in nums)}): {_clip(item['text'])}")
+            text = "\n".join(turns[-CONTEXT_TURNS:])
+            if len(self._turns) > 32:
+                self._turns.clear()
+            self._turns[key] = text
+            _log.debug("conversation before req.%d: %d turn(s), %d chars", before, min(len(turns), CONTEXT_TURNS),
+                       len(text))
+            return text
 
     def has_older(self, sha: str) -> bool:
         """Whether the `answers` commit `sha` has older answers behind it."""
@@ -581,6 +608,9 @@ class Agent:
             # an independent request gets no final answer of its own: this reply says what was only noted
             facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
                      "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
+            earlier = self.conversation(task.n)
+            if earlier:
+                facts["conversation"] = earlier
             out.append(self._say("interim", facts, task, task.req, "k3", 1.0, source_ref="main"))
         if not self.open_tasks():
             roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
@@ -613,6 +643,9 @@ class Agent:
         facts = {"kind": "final", "chosen": [p for t in roots for p in t.picked], "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
                  "requests": [t.text for t in roots], "unhandled": _unhandled(roots)}
+        earlier = self.conversation(min(t.n for t in roots))
+        if earlier:
+            facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
         return self._say("final", facts, roots[0], ", ".join(sorted(reqs, key=_req_num)), "", 1.0, source_ref="main", sha=sha)
@@ -942,6 +975,16 @@ def _policy(text: str) -> Dict[str, float]:
 def _unhandled(tasks: List[Task]) -> List[str]:
     """Titles of the tasks no offline skill owns: nothing was done for them."""
     return [t.title for t in tasks if isinstance(t.skill, UnownedSkill)]
+
+
+CONTEXT_COMMITS = 24   # answers commits read for a follow-up's context (interim ones included)
+CONTEXT_TURNS = 8      # user messages and final answers kept from them
+CONTEXT_CHARS = 1200   # each one clipped to this
+
+
+def _clip(text: str, n: int = CONTEXT_CHARS) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1] + "…"
 
 
 def _short(v: Any, n: int = 48) -> str:

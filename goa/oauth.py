@@ -23,8 +23,10 @@ from .llm import LLM, parse_json
 _log = log.get("oauth")
 
 TIMEOUT = 300.0
-READ_TOOLS = ("Read", "Glob", "Grep")   # what a work step may use in the user's folder: reading only
-MAX_TURNS = 16
+WORK_TIMEOUT = 900.0   # a work step that edits files and runs commands takes longer than a reply
+READ_TOOLS = ("Read", "Glob", "Grep")   # what a work step may use in the user's folder when writing is off
+WORK_TOOLS = READ_TOOLS + ("Edit", "Write", "Bash")   # reading and changing the folder, and running its commands
+MAX_TURNS = 32
 # A sign-in provider must bill the subscription, never an API key that happens to sit in .env.
 _DROP = {"claude": ("ANTHROPIC_API_KEY",), "codex": ("OPENAI_API_KEY",)}
 INSTALL = {"claude": "curl -fsSL https://claude.ai/install.sh | bash   (or: npm i -g @anthropic-ai/claude-code)",
@@ -49,6 +51,15 @@ def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict
 
 
 runner: Run = _subprocess
+
+
+def writes() -> bool:
+    """Whether a work step may change the user's folder (on unless GOA_WRITE=0, then it only reads)."""
+    return os.environ.get("GOA_WRITE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def work_tools() -> Tuple[str, ...]:
+    return WORK_TOOLS if writes() else READ_TOOLS
 
 _quiet_dir: Optional[str] = None
 _lock = threading.Lock()
@@ -79,15 +90,15 @@ def _tail(text: str, n: int = 300) -> str:
 class ClaudeCode(LLM):
     """Claude through Claude Code's print mode. Structured output uses `--json-schema`.
 
-    Routing and replies run with no tools in an empty folder. A work step may read the user's working
-    folder: then only the read-only tools (READ_TOOLS) are offered, and claude runs in that folder."""
+    Routing and replies run with no tools in an empty folder. A work step runs in the user's working folder
+    with WORK_TOOLS: it reads, changes files and runs commands there (READ_TOOLS only when GOA_WRITE=0)."""
     name, offline, reads = "claude-code", False, True
 
     def __init__(self, model: str = "sonnet"):
         self.model = model
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
-        tools = ",".join(READ_TOOLS) if folder else ""
+        tools = ",".join(work_tools()) if folder else ""
         argv = [binary("claude"), "-p", "--output-format", "json", "--model", self.model,
                 "--system-prompt", system, "--tools", tools, "--no-session-persistence",
                 "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
@@ -99,7 +110,7 @@ class ClaudeCode(LLM):
 
     def complete(self, system, prompt, schema=None, max_tokens=1024, folder=""):
         argv = self.command(system, schema, folder)
-        code, out, err = runner(argv, prompt, TIMEOUT, folder or _cwd(), _env("claude"))
+        code, out, err = runner(argv, prompt, WORK_TIMEOUT if folder else TIMEOUT, folder or _cwd(), _env("claude"))
         try:
             data = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
         except ValueError:
@@ -117,7 +128,7 @@ class ClaudeCode(LLM):
     def work(self, system, prompt, schema, max_tokens=1024, folder=""):
         if not folder or not os.path.isdir(folder):
             return self.json(system, prompt, schema, max_tokens)
-        _log.info("claude-code work step reads %s", folder)
+        _log.info("claude-code work step %s %s", "reads and writes" if writes() else "reads", folder)
         return parse_json(self.complete(system, prompt, schema, max_tokens, folder))
 
 
@@ -135,15 +146,17 @@ def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class Codex(LLM):
-    """GPT through `codex exec`: read-only sandbox, no session files, reply read from `-o`."""
+    """GPT through `codex exec`: no session files, reply read from `-o`. Read-only sandbox, except a work step
+    in the user's folder, which may write there (workspace-write) unless GOA_WRITE=0."""
     name, offline, reads = "codex", False, True
 
     def __init__(self, model: str = ""):
         self.model = model or "default"
         self._model = model
 
-    def command(self, out_file: str, schema_file: str = "") -> List[str]:
-        argv = [binary("codex"), "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
+    def command(self, out_file: str, schema_file: str = "", write: bool = False) -> List[str]:
+        sandbox = "workspace-write" if write else "read-only"
+        argv = [binary("codex"), "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", sandbox,
                 "--ignore-rules", "--color", "never", "-o", out_file]
         if self._model:
             argv += ["-m", self._model]
@@ -165,7 +178,8 @@ class Codex(LLM):
                 schema_file = os.path.join(d, "schema.json")
                 with open(schema_file, "w", encoding="utf-8") as f:
                     json.dump(strict(schema), f)
-            code, out, err = runner(self.command(out_file, schema_file), self.stdin(system, prompt), TIMEOUT,
+            argv = self.command(out_file, schema_file, bool(folder) and writes())
+            code, out, err = runner(argv, self.stdin(system, prompt), WORK_TIMEOUT if folder else TIMEOUT,
                                     folder or _cwd(), _env("codex"))
             text = ""
             if os.path.isfile(out_file):
@@ -179,10 +193,10 @@ class Codex(LLM):
         return text
 
     def work(self, system, prompt, schema, max_tokens=1024, folder=""):
-        """codex runs in a read-only sandbox already: a work step only moves it into the user's folder."""
+        """A work step moves codex into the user's folder, where its sandbox lets it write (GOA_WRITE=0: read)."""
         if not folder or not os.path.isdir(folder):
             return self.json(system, prompt, schema, max_tokens)
-        _log.info("codex work step reads %s", folder)
+        _log.info("codex work step %s %s", "reads and writes" if writes() else "reads", folder)
         return parse_json(self.complete(system, prompt, schema, max_tokens, folder))
 
 

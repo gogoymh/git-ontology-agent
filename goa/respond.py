@@ -29,6 +29,9 @@ RULES = (
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
     "value to keep. "
+    "A conversation field holds earlier turns only as context: use it to understand what the latest request refers "
+    "to and to answer it as a follow-up, but never repeat an earlier answer as this request's result. "
+    "Files listed as changed or commands listed as run were done in the user's folder: name them. "
     "No headings, no bullet lists, at most three sentences."
 )
 

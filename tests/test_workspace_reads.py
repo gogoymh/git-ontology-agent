@@ -1,6 +1,8 @@
 """PRE-2294: asked "explain this repo", a sign-in worker (claude-code, codex) answered that it had no tool to
 read files. A work step may now read the user's working folder (the folder that holds `.goa`) with
-read-only tools; routing, judging and replies stay toolless in an empty folder. No binary, no network."""
+read-only tools; routing, judging and replies stay toolless in an empty folder. No binary, no network.
+Since PRE-2313 a work step also writes unless GOA_WRITE=0: these tests keep the read-only mode it falls back to
+(tests/test_workspace_writes.py covers writing)."""
 import json
 import os
 import shutil
@@ -22,7 +24,7 @@ class Workspace(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
         env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.tmp, "cfg"),
-                   GOA_CLAUDE_BIN="goa-test-claude", GOA_CODEX_BIN="goa-test-codex")
+                   GOA_CLAUDE_BIN="goa-test-claude", GOA_CODEX_BIN="goa-test-codex", GOA_WRITE="0")
         p = um.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
