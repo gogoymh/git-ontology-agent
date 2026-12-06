@@ -28,6 +28,7 @@
     "tests.test_fixes_and_state": 3.0,
     "tests.test_git_reads": 16.0,
     "tests.test_git_writes": 3.0,
+    "tests.test_goa128_improvements": 2.0,
     "tests.test_history": 3.0,
     "tests.test_idle_cancel": 2.0,
     "tests.test_idle_progress": 2.0,

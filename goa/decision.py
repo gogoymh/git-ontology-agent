@@ -368,9 +368,9 @@ _IDLE_PROGRESS = _ASKS + (
     r"|\bhow far along\b|^(?:how far (?:are you|have you got)|where are you(?: (?:at|now))?|how much longer)[?.! ]*$")
 _CORRECT = r"말고|아니라|아니고|바꿔|정정|\binstead\b|\bnot\b.*\bbut\b|\bactually\b|change .* to"
 _SEPARATE = (r"별도|따로|새로|다른|아니|말고|안 ?해|하지 ?마|\bseparate(?:ly)?\b|\bnew (?:task|request)\b|\bdifferent\b"
-             r"|\b(?:no|nope|nah|don['’]?t|do not|not)\b")
+             r"|\b(?:no|nope|nah|don['’]?t|do not|not(?! sure\b))\b")
 _YES = (r"반영|응|네|예|맞아|그래|여기|같이|합쳐|포함|진행 중"
-        r"|\b(?:yes|yeah|yep|sure|ok|okay|apply|same|this one|current|merge|include|add it)\b")
+        r"|\b(?:yes|yeah|yep|(?<!not )sure|ok|okay|apply|same|this one|current|merge|include|add it)\b")
 
 # Which of two values a reply picks: by naming one, by turning the other down, or by its place in the question.
 # "The ... one" in Korean with what it takes ("쪽이요", "걸로", "거는"), not the start of a longer word ("거리").
@@ -480,8 +480,12 @@ class LocalDecision(DecisionModel):
                 _log.debug("local %s %d of (%s | %s): asks=%s", name, n, first, second, asks)
                 out[name] = {"choice": keys[n] if n < len(keys) else keys[0], "confidence": 0.9}
             elif name == "clarify":
-                pick = keys[-1] if re.search(_SEPARATE, text) else (keys[0] if re.search(_YES, text) else keys[-1])
-                out[name] = {"choice": pick, "confidence": 0.9}
+                if re.search(_SEPARATE, text):
+                    out[name] = {"choice": keys[-1], "confidence": 0.9}
+                elif re.search(_YES, text):
+                    out[name] = {"choice": keys[0], "confidence": 0.9}
+                else:
+                    out[name] = {"choice": keys[-1], "confidence": 0.5}
             elif q["type"] == "choice":
                 # a stop that names one of the open requests is about that one
                 named = keys[stopped] if stopped is not None and 0 <= stopped < len(keys) else ""

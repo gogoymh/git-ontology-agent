@@ -219,7 +219,13 @@ def _chat(args) -> int:
         for line in sys.stdin:
             with inbox.message():
                 with agent.lock:  # the worker waits, so nothing prints between the question and the notice
-                    said = agent.submit(line)
+                    try:
+                        said = agent.submit(line)
+                    except Exception as e:  # a provider error must not kill the chat session
+                        _live.clear()
+                        _log.error("submit failed: %s", e)
+                        print(_c("31", f"  error: {e}"), flush=True)
+                        continue
                     asked = pending(agent) if said else None
                     if asked:
                         _log.info("chat asked back for req.%d: the next line is its reply", asked["n"])

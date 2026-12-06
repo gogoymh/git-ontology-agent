@@ -8,9 +8,9 @@ from functools import cached_property
 from typing import Any, BinaryIO, Callable, Dict, Optional
 
 from . import __version__, log
-from .agent import Agent
+from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
-from .serve import HISTORY_LIMIT, HISTORY_MAX
+from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
 
 _log = log.get("mcp")
 VERSIONS = ("2025-11-25", "2025-06-18")
@@ -39,6 +39,19 @@ HISTORY = {
                       "description": "Maximum number of answers, including their associated user turns."},
             "before": {"type": "string", "pattern": COMMIT_ID,
                        "description": "An answer commit returned as next_before by a previous page."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+STATE = {
+    "name": "goa_state",
+    "description": "Inspect ontology claims, branches, policy, and any pending clarifying question at a ref or commit.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "ref": {"type": "string", "pattern": r"\S", "default": "main",
+                    "description": "Branch name or commit SHA to inspect (default: main)."},
         },
         "additionalProperties": False,
     },
@@ -115,7 +128,7 @@ class Server:
         if method == "tools/list":
             if params.get("cursor") is not None:
                 raise RPCError(-32602, "Unknown tools cursor")
-            return {"tools": [ASK, HISTORY]}
+            return {"tools": [ASK, HISTORY, STATE]}
         if method == "tools/call":
             return self.call_tool(params)
         raise RPCError(-32601, "Method not found")
@@ -138,7 +151,7 @@ class Server:
         arguments = params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RPCError(-32602, "tools/call requires a tool name and an arguments object")
-        tools = {ASK["name"]: self.ask, HISTORY["name"]: self.history}
+        tools = {ASK["name"]: self.ask, HISTORY["name"]: self.history, STATE["name"]: self.state}
         if name not in tools:
             raise RPCError(-32602, "Unknown tool")
         try:
@@ -164,7 +177,7 @@ class Server:
         if not agent.pending:
             answers.extend(agent.run())
         return {"answers": [asdict(answer) for answer in answers], "in_progress": agent.busy(),
-                "needs_clarification": bool(agent.pending)}
+                "needs_clarification": bool(agent.pending), "pending": pending(agent)}
 
     def history(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         limit = arguments.get("limit", HISTORY_LIMIT)
@@ -185,6 +198,38 @@ class Server:
         items = agent.history(limit=limit, before=before or "")
         oldest = next((item["commit"] for item in items if item["type"] == "answer"), "")
         return {"items": items, "next_before": oldest if oldest and agent.has_older(oldest) else None}
+
+    def state(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"ref"}:
+            raise ToolInputError("Pass an optional ref (branch name or commit SHA).")
+        ref = arguments.get("ref", "main")
+        if not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
+            raise ToolInputError(f"Invalid ref {ref!r}.")
+        ref = ref.strip()
+        agent = self.agent
+        try:
+            sha = agent.repo.git("rev-parse", "-q", "--verify", f"{agent.repo._ref(ref)}^{{commit}}")
+        except RuntimeError:
+            raise ToolInputError(f"Unknown ref {ref!r}.")
+        state = agent.repo.read_state(sha)
+        try:
+            pol_text = agent.repo.git("show", f"{sha}:policy.yaml")
+        except RuntimeError:
+            pol_text = DEFAULT_POLICY
+        policy = _policy(pol_text)
+        req_branches = sorted(agent.repo.branches("req/"))
+        open_b = [b for b in req_branches if not agent.repo.is_ancestor(b, "main")]
+        merged_b = [b for b in req_branches if agent.repo.is_ancestor(b, "main")]
+        cancelled_b = sorted(agent.repo.branches("cancelled/"))
+        return {
+            "ref": ref,
+            "sha": sha,
+            "short": agent.repo.short(sha),
+            "policy": policy,
+            "branches": {"open": open_b, "merged": merged_b, "cancelled": cancelled_b},
+            "pending": pending(agent),
+            "claims": [c.to_dict() for c in state],
+        }
 
 
 def serve_mcp(make_agent: Callable[[], Agent], stdin: BinaryIO, stdout: BinaryIO) -> int:
