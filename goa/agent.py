@@ -429,16 +429,29 @@ class Agent:
 
     def _clarified(self, reply: str) -> List[Answer]:
         # the answer to the original request (same number, newer than the Clarify commit) is what clears it in git
-        p, self.pending = self.pending, None
+        p = self.pending
         target: Optional[Task] = p["target"]
         if target is None or target.status != "open":
             _log.info("clarification for req.%d: its target is closed, handling it separately", p["n"])
-            return self._apply("k3", 1.0, p["text"], p["n"], target)
+            self.pending = None
+            try:
+                return self._apply("k3", 1.0, p["text"], p["n"], target)
+            except BaseException:
+                if not self.repo.rev(f"cancelled/req/{p['n']}"):
+                    self.pending = p
+                raise
         ans = self.decision.decide({"question": f"Apply '{p['text']}' to R{target.n} or handle separately?",
                                     "new": reply}, {"clarify": {"type": "choice",
                                     "instructions": "What did the user answer?",
                                     "criteria": {"k1": "Apply it to the request in progress",
                                                  "k2": "Handle it as a separate request"}}})
+        conf = ans["clarify"]["confidence"]
+        if conf < self.policy["relation_confidence"]:
+            _log.info("clarification reply for req.%d unsure (confidence %.2f), asking again", p["n"], conf)
+            ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, f"req.{p['n']}",
+                            "", conf, user_text=p["text"], extra={"Clarify": target.branch})
+            self.pending = {**p, "question": ask.text}
+            return [ask]
         probed: Optional[List[Claim]] = None
         if ans["clarify"]["choice"] == "k1" and target.status == "open":
             probed = target.skill.interpret(p["text"], "probe", self.repo.read_state(target.branch), 0)
@@ -446,7 +459,13 @@ class Agent:
             rel = "k2" if ASSUMPTION in touches else "k1"
         else:
             rel = "k3"
-        return self._apply(rel, ans["clarify"]["confidence"], p["text"], p["n"], target, probed=probed)
+        self.pending = None
+        try:
+            return self._apply(rel, conf, p["text"], p["n"], target, probed=probed)
+        except BaseException:
+            if not self.repo.rev(f"cancelled/req/{p['n']}"):
+                self.pending = p
+            raise
 
     def _apply(self, rel: str, conf: float, text: str, n: int, target: Task,
                probed: Optional[List[Claim]] = None) -> List[Answer]:
@@ -596,7 +615,7 @@ class Agent:
                  "requests": [t.text for t in roots], "unhandled": _unhandled(roots)}
         for t in roots:
             t.finalized = True
-        return self._say("final", facts, roots[0], ", ".join(sorted(reqs)), "", 1.0, source_ref="main", sha=sha)
+        return self._say("final", facts, roots[0], ", ".join(sorted(reqs, key=_req_num)), "", 1.0, source_ref="main", sha=sha)
 
     # --- helpers ------------------------------------------------------------------
     def _own(self, tasks: List[Task], merged: State) -> set:

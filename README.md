@@ -359,8 +359,9 @@ After installing GOA, register `goa mcp` as a local stdio server in your MCP cli
 }
 ```
 
-- `goa_ask` takes `{"messages": ["Plan my Busan business trip next week", "Keep the budget under 500,000 won"]}` and returns interim and final answers with Git source and answer commits. All messages are submitted in order before the engine runs the work. If `needs_clarification` is true, send the reply in the next call; the question waits in git, so a restarted server still takes it as the reply.
+- `goa_ask` takes `{"messages": ["Plan my Busan business trip next week", "Keep the budget under 500,000 won"]}` and returns interim and final answers with Git source and answer commits. All messages are submitted in order before the engine runs the work. If `needs_clarification` is true, `pending` holds the waiting question (`{"n", "question"}`) and the next call answers it; the question waits in git, so a restarted server still takes it as the reply.
 - `goa_history` takes `{}` for recent turns. Set `limit` to change the page size and pass `next_before` from the result as `before` to read an older page.
+- `goa_state` takes `{}` (or `{"ref": "req/1"}`) and returns the ontology claims, branches (`open`, `merged`, `cancelled`), `policy`, and any `pending` clarifying question at that ref or commit.
 
 The example uses the offline demo skills. Choose `--llm auto --decision auto` to use your [configured provider](#providers). Use one running server per conversation repository. Omit `--repo` for a temporary conversation that is removed on normal shutdown.
 

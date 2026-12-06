@@ -70,9 +70,10 @@ class MCP(unittest.TestCase):
                 self.assertIn("tools", init["result"]["capabilities"])
                 self.assertEqual(ping["result"], {})
                 tools = {entry["name"]: entry for entry in listed["result"]["tools"]}
-                self.assertEqual(set(tools), {"goa_ask", "goa_history"})
+                self.assertEqual(set(tools), {"goa_ask", "goa_history", "goa_state"})
                 self.assertEqual(tools["goa_ask"]["inputSchema"]["required"], ["messages"])
                 self.assertTrue(tools["goa_history"]["annotations"]["readOnlyHint"])
+                self.assertTrue(tools["goa_state"]["annotations"]["readOnlyHint"])
                 self.assertFalse(self.repo.exists())
 
     def test_ask_merges_request_and_follow_up(self):
@@ -131,4 +132,5 @@ class MCP(unittest.TestCase):
         argv = [config["command"], *config["args"]]
         argv[argv.index("--repo") + 1] = str(self.repo)
         _, listed = self.exchange([*handshake(), request(2, "tools/list")], argv=argv)
-        self.assertEqual({entry["name"] for entry in listed["result"]["tools"]}, {"goa_ask", "goa_history"})
+        self.assertEqual({entry["name"] for entry in listed["result"]["tools"]},
+                         {"goa_ask", "goa_history", "goa_state"})

@@ -353,7 +353,7 @@ class Korean(Case):
     def test_a_question_left_waiting_says_it_in_korean(self):
         out = self.goa("ask", TRIP["ko"], UMBRELLA["ko"])
         self.assertEqual(out[-1], LABEL + ABOVE["ko"])
-        chat = self.goa("chat", stdin=f"{UMBRELLA['ko']}\n")
+        chat = self.goa("chat", stdin="응, 반영해 줘\n")
         self.assertNotIn(ABOVE["ko"], "\n".join(chat))                  # waiting already: this line is the reply
 
 
