@@ -361,6 +361,27 @@ def _node_major(node: str) -> int:
         return 0
 
 
+def _build_ui(npm: str) -> Optional[str]:
+    """Build the terminal UI the first time it is needed, on one quiet line: npm's own output only shows when it fails,
+    so the screen the UI opens on starts clean (PRE-2301)."""
+    print(_c("2", "Preparing the terminal UI (first run only) …"), end="", flush=True)
+    _log.info("building UI in %s", UI_DIR)
+    started = time.monotonic()
+    try:
+        done = subprocess.run([npm, "--prefix", str(UI_DIR), "install", "--no-audit", "--no-fund", "--loglevel=error"],
+                              capture_output=True, text=True)
+        code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
+    except OSError as e:
+        code, output = 1, str(e)
+    entry = _ui_entry()
+    _log.info("UI build exited %s in %.1fs, entry %s", code, time.monotonic() - started, entry or "missing")
+    print("\r\033[2K", end="", flush=True)   # the UI draws from a clean line
+    if not entry:
+        tail = "\n".join(output.strip().splitlines()[-20:])
+        print(_c("31", "Building the terminal UI failed:") + ("\n" + tail if tail else ""), file=sys.stderr, flush=True)
+    return entry
+
+
 def cmd_ui(args, bare: bool = False) -> int:
     """The React (Ink) terminal UI. It runs `goa serve` with this Python and draws what it says.
     Bare `goa` falls back to `goa chat` when the UI cannot start."""
@@ -370,11 +391,8 @@ def cmd_ui(args, bare: bool = False) -> int:
     elif _node_major(node) < NODE_MAJOR:
         why = f"Node.js {NODE_MAJOR}+ is needed (found {_node_major(node) or 'unknown'})"
     elif not entry and (UI_DIR / "package.json").is_file() and shutil.which("npm"):
-        print(_c("2", "Building the terminal UI once: npm install in ui/ …"), flush=True)
-        _log.info("building UI in %s", UI_DIR)
-        subprocess.call([shutil.which("npm"), "--prefix", str(UI_DIR), "install", "--no-audit", "--no-fund"])
-        entry = _ui_entry()
-        why = "" if entry else "the UI build failed (see npm output above)"
+        entry = _build_ui(shutil.which("npm"))
+        why = "" if entry else "the UI build failed (npm output above)"
     elif not entry:
         why = "the terminal UI is not built: npm --prefix ui install" if (UI_DIR / "package.json").is_file() \
             else "the terminal UI ships in the repository's ui/ folder"

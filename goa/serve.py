@@ -43,6 +43,7 @@ from typing import IO, Any, Dict, Iterator, Optional, Set
 
 from . import __version__, log
 from .agent import NAMES, Agent, Answer
+from .skills import workspace
 
 _log = log.get("serve")
 GIVE_UP = 3   # at end of input, stop waiting after this many failed ticks in a row
@@ -112,7 +113,8 @@ def ready(ev: Events, agent: Agent) -> None:
     if waiting:
         _log.info("ready with a pending clarification for req.%d", waiting["n"])
     ev.emit("ready", version=__version__, llm=agent.llm.name, model=getattr(agent.llm, "model", ""),
-            decision=agent.decision.name, lang=agent.lang, repo=agent.repo.path, pending=waiting)
+            decision=agent.decision.name, lang=agent.lang, repo=agent.repo.path,
+            workspace=workspace(agent.repo.path), pending=waiting)
 
 
 def next_number(agent: Agent, text: str) -> Optional[int]:

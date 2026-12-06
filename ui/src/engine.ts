@@ -16,6 +16,8 @@ export type Ready = {
 	decision: string;
 	lang: string;
 	repo: string;
+	/** The folder GOA's work steps read (GOA_WORKSPACE, else the folder holding `.goa`); empty when there is none. */
+	workspace?: string;
 	pending?: Pending | null;
 };
 export type AnswerEvent = {

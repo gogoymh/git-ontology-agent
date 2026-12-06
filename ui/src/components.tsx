@@ -33,6 +33,13 @@ function Mark() {
 	);
 }
 
+/** Where GOA works, as the header names it: the workspace's folder name, else the last two parts of the conversation repo. */
+export function place(ready: Pick<Ready, 'repo' | 'workspace'>): string {
+	const parts = (path: string) => path.split(/[\\/]+/).filter(Boolean);
+	const folder = parts(ready.workspace ?? '').pop();
+	return folder ?? parts(ready.repo).slice(-2).join('/');
+}
+
 export function Header({ready, t, first}: {ready: Ready; t: Strings; first: boolean}) {
 	const model = ready.model && ready.model !== ready.llm ? ` · ${ready.model}` : '';
 	if (!first) {
@@ -60,7 +67,7 @@ export function Header({ready, t, first}: {ready: Ready; t: Strings; first: bool
 				<Text>
 					<Text color={theme.accent}>{ready.llm}</Text>
 					<Text color={theme.muted}>
-						{model} · {t.judge} {ready.decision} · {ready.repo.split('/').slice(-2).join('/')}
+						{model} · {t.judge} {ready.decision} · {place(ready)}
 					</Text>
 				</Text>
 			</Box>
