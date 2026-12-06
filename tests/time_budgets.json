@@ -64,6 +64,7 @@
     "tests.test_trip_question": 3.0,
     "tests.test_unlabelled_supplement": 2.0,
     "tests.test_unowned_offline": 2.0,
-    "tests.test_workflow_guard": 5.0
+    "tests.test_workflow_guard": 5.0,
+    "tests.test_workspace_reads": 2.0
   }
 }
