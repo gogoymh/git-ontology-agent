@@ -471,3 +471,7 @@ The Korean intro deck ([`docs/goa-intro-ko.pptx`](docs/goa-intro-ko.pptx)) is re
 ## License
 
 [MIT](LICENSE)
+
+---
+
+Made by [Goyo Drive](https://goyodrive.com/).
