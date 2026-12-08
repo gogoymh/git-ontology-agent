@@ -242,7 +242,8 @@ def cmd_chat(args) -> int:
         return _chat(args)
 
 
-HELP = (("/resume", "earlier conversations · /resume <number> carries on in one"),
+HELP = (("/clear", "start a fresh conversation (archives the old one for /resume)"),
+        ("/resume", "earlier conversations · /resume <number> carries on in one"),
         ("/model", "list models · /model <name> switches the next request"),
         ("/effort", "list effort levels · /effort <level> switches the next request"),
         ("/help", "these commands"))
@@ -307,11 +308,11 @@ def _slash(agent: Agent, line: str) -> bool:
 def _banner(agent: Agent) -> None:
     if not _tty():
         print(f"Git Ontology Agent {__version__} · llm {_engine(agent.llm)} · decision {agent.decision.name}")
-        print("Talk any time, even while it works. /resume, /model, /effort, /help. Ctrl-D to quit.")
+        print("Talk any time, even while it works. /clear, /resume, /model, /effort, /help. Ctrl-D to quit.")
         return
     print(_c("1", f"  ◆ Git Ontology Agent") + _c("2", f" {__version__}"))
     print(f"    {_engine(agent.llm)}" + _c("2", f"  ·  decision {agent.decision.name}"))
-    print(_c("2", "    Talk any time, even while it works.  /resume  /model  /effort  /help  ·  Ctrl-D quits"), flush=True)
+    print(_c("2", "    Talk any time, even while it works.  /clear  /resume  /model  /effort  /help  ·  Ctrl-D quits"), flush=True)
 
 
 REPLAY = 10   # answers a resumed chat shows again
@@ -384,7 +385,24 @@ def _chat(args) -> int:
             agent = cur["agent"]
             if _slash(agent, line):
                 continue
-            if line.strip().split(" ")[0].lower() == "/resume":
+            head_cmd = line.strip().split(" ")[0].lower()
+            if head_cmd == "/clear":
+                extra = line.strip()[len("/clear"):].strip()
+                if extra:
+                    _live.clear()
+                    _log.info("chat command /clear refused: unexpected argument %r", extra)
+                    _say("usage: /clear (takes no arguments)", ok=False)
+                else:
+                    with inbox.message(), agent.lock:
+                        _live.clear()
+                        archived = agent.clear()
+                        if _tty():
+                            sys.stdout.write("\033[2J\033[H")
+                            sys.stdout.flush()
+                        _say("conversation cleared (use /resume to bring the previous one back)" if archived
+                             else "conversation cleared")
+                continue
+            if head_cmd == "/resume":
                 with inbox.message(), agent.lock:   # the worker waits: nothing of the old conversation prints after
                     cur["agent"] = _chat_resume(args, agent, line.strip()[len("/resume"):].strip())
                 continue

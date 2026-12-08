@@ -27,8 +27,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const {exit} = useApp();
 	const [phase, setPhase] = useState<Phase>('checking');
 	const [items, setItems] = useState<Item[]>([]);
+	const [clearSeq, setClearSeq] = useState(0);
 	const [auth, setAuth] = useState<AuthInfo | null>(null);
 	const [ready, setReady] = useState<Ready | null>(null);
+	const readyRef = useRef<Ready | null>(null);
 	const [tasks, setTasks] = useState<OpenTask[]>([]);
 	const [pending, setPending] = useState<Pending | null>(null); // the question the next message answers
 	const [steps, setSteps] = useState<Record<string, string>>({});
@@ -57,6 +59,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const handle = (e: EngineEvent) => {
 		switch (e.type) {
 			case 'ready':
+				readyRef.current = e;
 				setReady(e);
 				setPending(e.pending ?? null); // asked before a restart: git still waits for the reply
 				setTuned({model: e.model ?? '', effort: e.effort ?? ''});
@@ -103,6 +106,21 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'tune':
 				tune(e);
 				break;
+			case 'cleared': {
+				log(`cleared conversation${e.archived ? ` (archived ${e.archived})` : ''}`);
+				shown.current.clear();
+				setTasks([]);
+				setPending(null);
+				setSteps({});
+				setReading(0);
+				if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
+				setClearSeq(n => n + 1);
+				const fresh: Item[] = [];
+				if (readyRef.current) fresh.push({id: ids.current++, kind: 'header', ready: readyRef.current, first: true});
+				fresh.push({id: ids.current++, kind: 'note', text: `✓ ${strs.current.cleared(!!e.archived)}`, color: theme.accent});
+				setItems(fresh);
+				break;
+			}
 			case 'submitted':
 				setReading(r => Math.max(0, r - 1));
 				break;
@@ -275,6 +293,11 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				else add({kind: 'note', text: t.historyUsage, color: theme.error});
 			}
 			else if (cmd === '/connect') void choose(true);
+			else if (cmd === '/clear') {
+				const rest = text.slice(head!.length).trim();
+				if (rest) add({kind: 'note', text: t.clearUsage, color: theme.error});
+				else engine.current?.send({type: 'clear'});
+			}
 			else if (cmd === '/resume') void resume(arg);
 			// the whole rest of the line: `/model opus extra` is refused as a whole, never cut to `opus`
 			else if (cmd === '/model') engine.current?.send({type: 'tune', model: text.slice(head!.length).trim()});
@@ -290,7 +313,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	return (
 		<>
 			{/* Ink's Static uses position: absolute; width 100% keeps wrapped rows inside the terminal width. */}
-			<Static items={items} style={{width: '100%'}}>
+			<Static key={clearSeq} items={items} style={{width: '100%'}}>
 				{item => {
 					switch (item.kind) {
 						case 'header':

@@ -7,6 +7,7 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
                                            run (goa-settings.json); without a value it only reports them
+    {"type": "clear"}                      start a fresh conversation (archives the old one for /resume)
     {"type": "quit"}                       stop now (end of input instead waits until the work is done)
 Out:
     ready     {version, llm, model, effort, decision, lang, repo, pending}
@@ -23,6 +24,7 @@ Out:
     log       {text}
     tune      {llm, model, models, effort, efforts, ask, changed, error}  the answer to a tune command: ask is
               "model", "effort" or "", changed is the setting that took, error says why one did not
+    cleared   {archived}                   the conversation was reset; archived is the folder saved for /resume (or "")
     state     {ref, sha, claims, open, cancelled, policy}
     error     {message}                    a command or a step failed and serve goes on. As the last line it means
               serve gave up: at end of input three steps failed in a row, so the work is not finished, no
@@ -183,6 +185,17 @@ class Server:
                   f"refused ({error})" if error else "changed" if changed else "reported")
         self.ev.emit("tune", ask=ask, changed=changed, error=error, **tuning.describe(self.agent.llm))
 
+    def clear(self) -> None:
+        """Reset the conversation to a fresh empty repository while keeping model, effort, and workspace."""
+        with self.inbox.message(), self.agent.lock:
+            archived = self.agent.clear()
+            self.oldest = ""
+            self.unapplied.clear()
+            self.errors = 0
+        _log.info("serve cleared conversation (archived=%s)", archived or "none")
+        self.ev.emit("cleared", archived=archived)
+        self.tasks()
+
     def work(self) -> None:
         while not self.stop.is_set():
             self.inbox.let_in()
@@ -242,6 +255,8 @@ class Server:
             self.history(limit=max(1, limit), before=str(before) if before else None)
         elif kind == "tune":
             self.tune(cmd)
+        elif kind == "clear":
+            self.clear()
         elif kind == "submit":
             text = str(cmd.get("text", ""))
             if text.strip():

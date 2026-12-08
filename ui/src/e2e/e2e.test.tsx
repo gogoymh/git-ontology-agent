@@ -345,3 +345,40 @@ test('shows a pending clarification after a restart and continues the request on
 		rmSync(dir, {recursive: true, force: true});
 	}
 });
+
+test('/clear resets a real conversation to R1 and keeps the old one in /resume', {timeout: 60_000}, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'goa-ui-clear-'));
+	process.env['GOA_CONFIG'] = join(dir, 'config');
+	const repo = join(dir, 'conv');
+	const ui = render(
+		<App
+			boot={{llm: 'offline', decision: 'local', lang: 'en'}}
+			deps={{
+				listConnections,
+				saveDefault,
+				listConversations,
+				start: (l, d, r) => spawnEngine(['--llm', l, '--decision', d, '--lang', 'en', '--repo', r ?? repo], dir),
+			}}
+		/>,
+	);
+	try {
+		await frameWith(ui.lastFrame, 'Git Ontology Agent', 20_000);
+		await type(ui.stdin, 'Plan my Busan business trip next week', KEY.enter);
+		await frameWith(ui.lastFrame, 'Here is your plan', 20_000);
+
+		await type(ui.stdin, '/clear', KEY.enter);
+		await frameWith(ui.lastFrame, 'Conversation cleared. Previous conversation is available in /resume.', 20_000);
+
+		await type(ui.stdin, "What time is tomorrow's meeting?", KEY.enter);
+		const f = await frameWith(ui.lastFrame, /Tomorrow's meeting at 2:00 PM/, 20_000);
+		assert.match(f, /R1 › What time is tomorrow's meeting\?/, 'after /clear, the next request starts at R1');
+
+		await type(ui.stdin, '/resume', KEY.enter);
+		const picker = await frameWith(ui.lastFrame, 'Resume a conversation', 20_000);
+		assert.match(picker, /Plan my Busan business trip next week/, 'cleared conversation is archived for /resume');
+	} finally {
+		ui.unmount();
+		await new Promise(r => setTimeout(r, 300));
+		rmSync(dir, {recursive: true, force: true});
+	}
+});

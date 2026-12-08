@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import shutil
 import tempfile
 import time
 from typing import Any, Dict, List, Optional
@@ -87,3 +89,37 @@ def conversations(limit: int = 20, exclude: str = "") -> List[Dict[str, Any]]:
     rows.sort(key=lambda r: (r["updated"], seen[r["repo"]]), reverse=True)
     _log.info("listed %d resumable conversations", len(rows[:limit]))
     return rows[:limit]
+
+
+def archive(repo_path: str) -> str:
+    """Copy a conversation that has answers into `<config>/cleared/` and remember it for `/resume`.
+    Returns the archived folder path, or "" when the conversation was empty or could not be copied."""
+    from .gitstore import ANSWERS, Repo
+    repo_path = os.path.abspath(repo_path)
+    git_dir = os.path.join(repo_path, ".git")
+    is_nonbare = os.path.isdir(git_dir)
+    is_bare = not is_nonbare and os.path.isfile(os.path.join(repo_path, "HEAD"))
+    if not (is_nonbare or is_bare):
+        return ""
+    try:
+        if not Repo(repo_path).rev(ANSWERS):
+            return ""
+    except (RuntimeError, OSError) as e:
+        _log.warning("could not inspect conversation %s before archive: %s", repo_path, e)
+        return ""
+    root = os.path.join(os.path.dirname(path()) or ".", "cleared")
+    dest = os.path.join(root, f"{int(time.time())}-{secrets.token_hex(4)}")
+    try:
+        os.makedirs(root, exist_ok=True)
+        if is_nonbare:
+            os.makedirs(dest, exist_ok=True)
+            shutil.copytree(git_dir, os.path.join(dest, ".git"))
+        else:
+            shutil.copytree(repo_path, dest)
+        remember(dest)
+        _log.info("archived conversation %s to %s", repo_path, dest)
+        return dest
+    except OSError as e:
+        _log.warning("could not archive conversation %s: %s", repo_path, e)
+        shutil.rmtree(dest, ignore_errors=True)
+        return ""

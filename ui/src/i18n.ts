@@ -3,7 +3,7 @@ const en = {
 	tagline: 'every request is a branch, every answer is a merge',
 	placeholder: 'Talk any time, even while it works',
 	replyTo: (n: number) => `Your next message answers the question about R${n}`,
-	hints: 'enter send · /model · /effort · /resume · /help · ctrl+c quit',
+	hints: 'enter send · /clear · /model · /effort · /resume · /help · ctrl+c quit',
 	starting: 'Starting the engine…',
 	checking: 'Checking your sign-ins and API keys…',
 	reading: 'Reading your message…',
@@ -18,6 +18,7 @@ const en = {
 	connected: 'Connected',
 	judge: 'judge',
 	help: [
+		'/clear     start a fresh conversation (previous one stays in /resume)',
 		'/connect   pick a sign-in or API key (saved for next time)',
 		'/model     pick a model with ↑↓ + enter (or /model <name>, saved)',
 		'/effort    pick an effort level with ↑↓ + enter (or /effort <level>, saved)',
@@ -52,6 +53,8 @@ const en = {
 	effortUsage: (c: string[]) => `Usage: /effort [level], one of ${c.join(', ')}.`,
 	noModel: (llm: string) => `${llm} has no model to pick.`,
 	noEffort: (llm: string) => `${llm} has no effort setting; /effort works with claude-code and codex.`,
+	cleared: (archived: boolean): string => (archived ? 'Conversation cleared. Previous conversation is available in /resume.' : 'Conversation cleared.'),
+	clearUsage: 'Usage: /clear (takes no arguments).',
 	final: 'final',
 	interim: 'interim',
 };
@@ -60,7 +63,7 @@ const ko: typeof en = {
 	tagline: '요청마다 브랜치, 답마다 머지',
 	placeholder: '작업 중에도 언제든 말을 걸 수 있습니다',
 	replyTo: (n: number) => `다음 메시지는 R${n} 질문의 답변으로 쓰입니다`,
-	hints: 'enter 보내기 · /model · /effort · /resume · /help · ctrl+c 종료',
+	hints: 'enter 보내기 · /clear · /model · /effort · /resume · /help · ctrl+c 종료',
 	starting: '엔진을 시작하는 중…',
 	checking: '로그인과 API 키를 확인하는 중…',
 	reading: '메시지를 읽는 중…',
@@ -75,6 +78,7 @@ const ko: typeof en = {
 	connected: '연결됨',
 	judge: '판단',
 	help: [
+		'/clear     대화를 비우고 새로 시작 (이전 대화는 /resume에 남음)',
 		'/connect   로그인이나 API 키 고르기 (다음에도 기억)',
 		'/model     ↑↓ + enter로 모델 고르기 (/model <이름>도 가능, 기억)',
 		'/effort    ↑↓ + enter로 노력 수준 고르기 (/effort <수준>도 가능, 기억)',
@@ -109,6 +113,8 @@ const ko: typeof en = {
 	effortUsage: (c: string[]) => `사용법: /effort [수준], ${c.join(', ')} 중 하나.`,
 	noModel: (llm: string) => `${llm}에는 고를 모델이 없습니다.`,
 	noEffort: (llm: string) => `${llm}에는 노력 수준 설정이 없습니다. /effort는 claude-code와 codex에서 됩니다.`,
+	cleared: (archived: boolean) => (archived ? '대화를 비웠습니다. 이전 대화는 /resume에서 다시 열 수 있습니다.' : '대화를 비웠습니다.'),
+	clearUsage: '사용법: /clear (인자 없이 입력).',
 	final: '최종',
 	interim: '중간',
 };

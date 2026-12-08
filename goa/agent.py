@@ -12,11 +12,13 @@ interim answers read the branch, the final answer reads the merge commit.
 """
 from __future__ import annotations
 
+import os
+import shutil
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from . import i18n, log
+from . import i18n, log, recent, tuning
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
@@ -116,6 +118,56 @@ class Agent:
                   self.decision.name, self.lang, len(self.open_tasks()))
 
     # --- public -------------------------------------------------------------------
+    def clear(self) -> str:
+        """Reset this conversation to a fresh empty repository while keeping model, effort, and workspace.
+        If the conversation had answers, archive a copy first so `/resume` can bring it back."""
+        with self.lock:
+            archived = recent.archive(self.repo.path)
+            settings_bytes: Optional[bytes] = None
+            settings_path = tuning.path(self.repo)
+            try:
+                with open(settings_path, "rb") as f:
+                    settings_bytes = f.read()
+            except OSError:
+                settings_bytes = None
+            if self.repo._cat is not None:
+                try:
+                    self.repo._cat.terminate()
+                except OSError:
+                    pass
+                self.repo._cat = None
+            git_dir = os.path.join(self.repo.path, ".git")
+            if os.path.isdir(git_dir):
+                shutil.rmtree(git_dir)
+            elif os.path.isfile(os.path.join(self.repo.path, "HEAD")):
+                for name in ("HEAD", "config", "description", "hooks", "info", "logs", "objects",
+                             "packed-refs", "refs", "index", "COMMIT_EDITMSG", tuning.FILE):
+                    target = os.path.join(self.repo.path, name)
+                    if os.path.isdir(target):
+                        shutil.rmtree(target)
+                    elif os.path.exists(target):
+                        os.unlink(target)
+            self.repo = Repo(self.repo.path)
+            if settings_bytes is not None:
+                try:
+                    with open(tuning.path(self.repo), "wb") as f:
+                        f.write(settings_bytes)
+                except OSError as e:
+                    _log.warning("could not restore chat settings after clear: %s", e)
+            self.repo.ensure_main(DEFAULT_POLICY)
+            self.policy = _policy(self._read_policy())
+            self.tasks = []
+            self._unopened = []
+            self.pending = None
+            self._turns.clear()
+            self._incoming = None
+            self._progressed = False
+            self.answers.clear()
+            self.n = 0
+            self.clock = 0
+            _log.info("cleared conversation %s%s", self.repo.path, f" (archived to {archived})" if archived else "")
+            return archived
+
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
         with self.lock:
