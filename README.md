@@ -468,6 +468,31 @@ The Korean intro deck ([`docs/goa-intro-ko.pptx`](docs/goa-intro-ko.pptx)) is re
 - Several agents working together (swarms, group routing)
 - Data in external files or databases
 
+### Ideas for later
+
+These are ideas only: not designed, planned or built.
+
+**Long-term memory**
+
+- When a session ends, keep only confirmed decisions and constraints on `main`, and load just the relevant ones next time.
+- Tag each memory with its source request and date, and invalidate an old one when something newer conflicts with it.
+- Let the user view and delete memories ("what do you remember?", "forget that").
+
+**Several agents working together**
+
+- Assign a different agent (Claude, Codex and so on) to each request branch.
+- Have one agent build and another review before the merge.
+- Use claim dependencies to notify only the agents that rely on a changed premise.
+
+**Data in external files or databases**
+
+- Attach a hash of the source file to a claim, and recompute the claim when the file changes.
+- Store the query and its run time with a database result, and check it again once it is stale.
+
+**Evaluation set**
+
+- Measure how accurately ambiguous Korean and English follow-ups are related to earlier requests, and compare cost and time with redoing everything.
+
 ## License
 
 [MIT](LICENSE)
