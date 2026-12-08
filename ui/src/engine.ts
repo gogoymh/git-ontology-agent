@@ -56,6 +56,7 @@ export type EngineEvent =
 	| AnswerEvent
 	| UserEvent
 	| {type: 'step'; branch: string; subject: string}
+	| {type: 'progress'; branch: string; text: string}
 	| {type: 'tasks'; open: OpenTask[]; pending?: Pending | null}
 	| TuneEvent
 	| {type: 'cleared'; archived: string}
@@ -149,7 +150,7 @@ export function spawnEngine(args: string[], cwd = process.cwd(), stopMs = STOP_M
 		try {
 			const e = JSON.parse(line) as EngineEvent;
 			const waits = (e.type === 'ready' || e.type === 'tasks' || e.type === 'done') && e.pending ? ` pending R${e.pending.n}` : '';
-			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'history' ? ` ${e.items.length} items` : e.type === 'tune' ? ` ${e.llm} model=${e.model} effort=${e.effort || 'default'}${e.changed ? ` changed ${e.changed}` : ''}${e.error ? ` refused: ${e.error}` : ''}` : e.type === 'cleared' ? (e.archived ? ` archived=${e.archived}` : '') : waits}`);
+			log(`event ${e.type}${e.type === 'answer' ? ` ${e.kind} from ${e.source}` : e.type === 'progress' ? ` ${e.branch || '-'} ${e.text}` : e.type === 'history' ? ` ${e.items.length} items` : e.type === 'tune' ? ` ${e.llm} model=${e.model} effort=${e.effort || 'default'}${e.changed ? ` changed ${e.changed}` : ''}${e.error ? ` refused: ${e.error}` : ''}` : e.type === 'cleared' ? (e.archived ? ` archived=${e.archived}` : '') : waits}`);
 			emit(e);
 		} catch {
 			log(`engine wrote a non-JSON line: ${line.slice(0, 200)}`);

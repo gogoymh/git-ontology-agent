@@ -18,6 +18,7 @@ Out:
     user      {n, text}                    n is the request number (null for a reply to a question)
     answer    {kind, text, request, relation, relation_name, source, commit}
     step      {branch, subject}            after every work commit
+    progress  {branch, text}               live activity streamed while a sign-in CLI runs (branch "" during submit)
     tasks     {open: [{n, title, branch}], pending}  whenever the open requests or the pending question
               change; open [] means idle, pending as in ready
     submitted {}                           the message is handled: judged and applied, or an error came first
@@ -134,6 +135,8 @@ class Server:
         self.ev = Events(out)
         self.inp = inp
         self.agent: Agent = make_agent(self.ev.answer, lambda b, s: self.ev.emit("step", branch=b, subject=s))
+        if hasattr(self.agent, "on_progress") and self.agent.on_progress is None:
+            self.agent.on_progress = lambda b, text: self.ev.emit("progress", branch=b, text=text)
         self.stop = threading.Event()
         self.inbox = Inbox()
         self.last: Dict[str, Any] = {"open": [], "pending": None}

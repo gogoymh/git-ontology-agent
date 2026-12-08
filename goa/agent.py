@@ -79,11 +79,13 @@ class Agent:
     def __init__(self, repo: str, llm: Union[str, LLM] = "offline", decision: Union[str, DecisionModel] = "local",
                  lang: str = "", skills: Optional[List[Skill]] = None,
                  on_answer: Optional[Callable[[Answer], None]] = None,
-                 on_step: Optional[Callable[[str, str], None]] = None):
+                 on_step: Optional[Callable[[str, str], None]] = None,
+                 on_progress: Optional[Callable[[str, str], None]] = None):
         # on_answer fires the moment an answer exists (before slow work that follows it);
-        # on_step(branch, subject) fires after every work commit, so a UI can show it is alive.
-        # Both are set once the repo is open: what opening writes is read as history, never announced.
-        self.on_answer = self.on_step = None
+        # on_step(branch, subject) fires after every work commit, so a UI can show it is alive;
+        # on_progress(branch, text) fires while a sign-in CLI streams live output during a step.
+        # All are set once the repo is open: what opening writes is read as history, never announced.
+        self.on_answer = self.on_step = self.on_progress = None
         self.repo = Repo(repo)
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
@@ -120,7 +122,7 @@ class Agent:
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
         self._close_unopened(answered)
-        self.on_answer, self.on_step = on_answer, on_step
+        self.on_answer, self.on_step, self.on_progress = on_answer, on_step, on_progress
         _log.info("agent ready repo=%s llm=%s decision=%s lang=%s open=%d", self.repo.path, self.llm.name,
                   self.decision.name, self.lang, len(self.open_tasks()))
 
@@ -184,7 +186,7 @@ class Agent:
 
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
-        with self.lock:
+        with self.lock, oauth.on_progress(lambda p: self._progress("", p)):
             text = text.strip()
             if not text:
                 return []
@@ -240,7 +242,8 @@ class Agent:
         def _run_one(item: Tuple[Task, Optional[str], State, int, str]):
             task, head, state, step_clock, folder = item
             try:
-                claims = task.skill.run_step(state, task.req, step_clock, folder)
+                with oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
+                    claims = task.skill.run_step(state, task.req, step_clock, folder)
                 return task, head, state, claims, None
             except BaseException as exc:
                 return task, head, state, None, exc
@@ -883,6 +886,11 @@ class Agent:
         _log.debug("step %s %s", branch, subject)
         if self.on_step:
             self.on_step(branch, subject)
+
+    def _progress(self, branch: str, text: str) -> None:
+        _log.debug("progress %s %s", branch or "-", text)
+        if self.on_progress:
+            self.on_progress(branch, text)
 
     def _read_policy(self) -> str:
         if self.repo.policy:

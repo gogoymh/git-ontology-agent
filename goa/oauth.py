@@ -9,13 +9,14 @@ Tests and `--mock` swap `runner`, so this path runs with no binary and no networ
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from . import log
 from .llm import LLM, parse_json
@@ -33,6 +34,145 @@ INSTALL = {"claude": "curl -fsSL https://claude.ai/install.sh | bash   (or: npm 
            "codex": "npm i -g @openai/codex   (or: brew install codex)"}
 
 Run = Callable[[List[str], str, float, str, Dict[str, str]], Tuple[int, str, str]]
+ProgressCallback = Callable[[str], None]
+
+_progress_local = threading.local()
+
+
+def _current_progress() -> Optional[ProgressCallback]:
+    stack = getattr(_progress_local, "stack", None)
+    return stack[-1] if stack else None
+
+
+@contextlib.contextmanager
+def on_progress(fn: Optional[ProgressCallback]) -> Iterator[None]:
+    """Bind a per-thread progress callback for sign-in CLI calls inside this block."""
+    if fn is None:
+        yield
+        return
+    stack = getattr(_progress_local, "stack", None)
+    if stack is None:
+        stack = []
+        _progress_local.stack = stack
+    stack.append(fn)
+    try:
+        yield
+    finally:
+        stack.pop()
+
+
+def _short_path(path: str) -> str:
+    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p]
+    return "/".join(parts[-2:]) if len(parts) > 2 else "/".join(parts)
+
+
+def _brief(text: str, limit: int = 72) -> str:
+    for line in str(text or "").splitlines():
+        clean = " ".join(line.split())
+        if clean:
+            return clean if len(clean) <= limit else clean[:limit - 1].rstrip() + "…"
+    return ""
+
+
+def _describe_tool(name: str, inp: Any) -> str:
+    args = inp if isinstance(inp, dict) else {}
+    if name in ("Read", "Edit", "Write"):
+        p = _short_path(args.get("file_path") or args.get("path") or "")
+        return f"{name} {p}" if p else name
+    if name in ("Glob", "Grep"):
+        pat = _brief(args.get("pattern") or "", 56)
+        return f"{name} {pat}" if pat else name
+    if name == "Bash":
+        desc = _brief(args.get("description") or args.get("command") or "", 64)
+        return f"Bash: {desc}" if desc else "Bash"
+    for key in ("file_path", "path", "pattern", "command", "query", "url"):
+        if args.get(key):
+            return f"{name}: {_brief(args[key], 56)}"
+    return name or "working…"
+
+
+def parse_progress(line: str) -> Optional[str]:
+    """Turn one JSONL line from `claude --output-format stream-json` or `codex exec --json` into a short status."""
+    raw = (line or "").strip()
+    if not raw or not raw.startswith("{"):
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    kind = data.get("type")
+    if kind == "assistant":
+        content = (data.get("message") or {}).get("content")
+        if isinstance(content, list):
+            tool_note = None
+            text_note = None
+            has_thinking = False
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "tool_use":
+                    tool_note = _describe_tool(str(block.get("name") or ""), block.get("input"))
+                elif btype == "text":
+                    t = str(block.get("text") or "").strip()
+                    if t and not t.startswith(("{", "[")):
+                        text_note = _brief(t)
+                elif btype == "thinking":
+                    has_thinking = True
+            return tool_note or text_note or ("thinking…" if has_thinking else None)
+    elif kind == "content_block_start":
+        cb = data.get("content_block") or {}
+        if isinstance(cb, dict):
+            if cb.get("type") == "tool_use" and cb.get("name"):
+                return _describe_tool(str(cb["name"]), cb.get("input"))
+            if cb.get("type") == "thinking":
+                return "thinking…"
+    elif kind in ("item.started", "item.completed"):
+        item = data.get("item") or {}
+        if not isinstance(item, dict):
+            return None
+        itype = item.get("type")
+        if itype == "command_execution" and kind == "item.started":
+            cmd = _brief(item.get("command") or "", 64)
+            return f"Bash: {cmd}" if cmd else "running command…"
+        if itype == "file_change":
+            changes = item.get("changes") or []
+            p = _short_path(changes[0].get("path", "")) if changes and isinstance(changes[0], dict) else ""
+            return f"Edit {p}" if p else "editing files…"
+        if itype == "mcp_tool_call" and kind == "item.started":
+            return _describe_tool(str(item.get("tool") or "tool"), item.get("arguments"))
+        if itype == "web_search" and kind == "item.started":
+            q = _brief(item.get("query") or "", 60)
+            return f"Search: {q}" if q else "searching…"
+        if itype == "reasoning":
+            return _brief(str(item.get("text") or "")) or "thinking…"
+        if itype == "agent_message":
+            t = str(item.get("text") or "").strip()
+            if t and not t.startswith(("{", "[")):
+                return _brief(t)
+    elif kind == "turn.started":
+        return "thinking…"
+    return None
+
+
+def _line_handler(sink: Optional[ProgressCallback]) -> Optional[Callable[[str], None]]:
+    if sink is None:
+        return None
+    last = [""]
+
+    def handle(line: str) -> None:
+        note = parse_progress(line)
+        if note and note != last[0]:
+            last[0] = note
+            _log.debug("progress: %s", note)
+            try:
+                sink(note)
+            except Exception as exc:
+                _log.debug("progress callback ignored error: %s", exc)
+
+    return handle
 
 
 def binary(tool: str) -> str:
@@ -40,17 +180,102 @@ def binary(tool: str) -> str:
     return os.environ.get(f"GOA_{tool.upper()}_BIN") or tool
 
 
-def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict[str, str]) -> Tuple[int, str, str]:
+def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict[str, str],
+                on_line: Optional[Callable[[str], None]] = None) -> Tuple[int, str, str]:
     exe = shutil.which(argv[0])
     if not exe:
         tool = "codex" if "codex" in os.path.basename(argv[0]) else "claude"
         raise RuntimeError(f"{argv[0]} is not installed. Install it: {INSTALL[tool]}")
-    p = subprocess.run([exe, *argv[1:]], input=stdin, capture_output=True, text=True, timeout=timeout,
-                       cwd=cwd, env=env)
-    return p.returncode, p.stdout, p.stderr
+    proc = subprocess.Popen(
+        [exe, *argv[1:]],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        cwd=cwd,
+        env=env,
+    )
+    out_lines: List[str] = []
+    err_lines: List[str] = []
+    timed_out = threading.Event()
+
+    def _kill() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    def _feed_stdin() -> None:
+        assert proc.stdin is not None
+        try:
+            if stdin:
+                proc.stdin.write(stdin)
+        except OSError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def _drain_stderr() -> None:
+        assert proc.stderr is not None
+        try:
+            for line in proc.stderr:
+                err_lines.append(line)
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout, _kill) if timeout and timeout > 0 else None
+    if timer:
+        timer.daemon = True
+        timer.start()
+    writer = threading.Thread(target=_feed_stdin, daemon=True)
+    err_reader = threading.Thread(target=_drain_stderr, daemon=True)
+    writer.start()
+    err_reader.start()
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            out_lines.append(line)
+            if on_line is not None:
+                try:
+                    on_line(line)
+                except Exception as exc:
+                    _log.debug("on_line callback ignored error: %s", exc)
+        proc.wait()
+    finally:
+        if timer:
+            timer.cancel()
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        writer.join(timeout=2.0)
+        err_reader.join(timeout=2.0)
+    out_text, err_text = "".join(out_lines), "".join(err_lines)
+    if timed_out.is_set():
+        _log.warning("sign-in CLI timed out after %.1fs: %s", timeout, argv[0])
+        raise subprocess.TimeoutExpired([exe, *argv[1:]], timeout, output=out_text, stderr=err_text)
+    return proc.returncode, out_text, err_text
 
 
 runner: Run = _subprocess
+
+
+def _run(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict[str, str],
+         on_line: Optional[Callable[[str], None]] = None) -> Tuple[int, str, str]:
+    if runner is _subprocess:
+        return _subprocess(argv, stdin, timeout, cwd, env, on_line=on_line)
+    code, out, err = runner(argv, stdin, timeout, cwd, env)
+    if on_line is not None and out:
+        for line in out.splitlines():
+            on_line(line)
+    return code, out, err
 
 
 def writes() -> bool:
@@ -100,7 +325,7 @@ class ClaudeCode(LLM):
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
         tools = ",".join(work_tools()) if folder else ""
-        argv = [binary("claude"), "-p", "--output-format", "json", "--model", self.model,
+        argv = [binary("claude"), "-p", "--output-format", "stream-json", "--verbose", "--model", self.model,
                 "--system-prompt", system, "--tools", tools, "--no-session-persistence",
                 "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
         if self.effort:
@@ -111,13 +336,31 @@ class ClaudeCode(LLM):
             argv += ["--json-schema", json.dumps(schema)]
         return argv
 
-    def complete(self, system, prompt, schema=None, max_tokens=1024, folder=""):
+    @staticmethod
+    def _result(out: str) -> Dict[str, Any]:
+        last_obj: Dict[str, Any] = {}
+        result_obj: Dict[str, Any] = {}
+        for line in (out or "").splitlines():
+            raw = line.strip()
+            if not raw or not raw.startswith("{"):
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                last_obj = obj
+                if obj.get("type") == "result":
+                    result_obj = obj
+        return result_obj or last_obj
+
+    def complete(self, system, prompt, schema=None, max_tokens=1024, folder="",
+                 on_progress: Optional[ProgressCallback] = None):
         argv = self.command(system, schema, folder)
-        code, out, err = runner(argv, prompt, WORK_TIMEOUT if folder else TIMEOUT, folder or _cwd(), _env("claude"))
-        try:
-            data = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
-        except ValueError:
-            data = {}
+        sink = on_progress or _current_progress()
+        code, out, err = _run(argv, prompt, WORK_TIMEOUT if folder else TIMEOUT, folder or _cwd(),
+                              _env("claude"), on_line=_line_handler(sink))
+        data = self._result(out)
         if not data or data.get("is_error") or code != 0:
             why = data.get("result") or _tail(err) or _tail(out) or f"exit {code}"
             _log.warning("claude-code failed (exit %s): %s", code, why)
@@ -128,11 +371,12 @@ class ClaudeCode(LLM):
             return json.dumps(data["structured_output"], ensure_ascii=False)
         return str(data.get("result") or "")
 
-    def work(self, system, prompt, schema, max_tokens=1024, folder=""):
+    def work(self, system, prompt, schema, max_tokens=1024, folder="",
+             on_progress: Optional[ProgressCallback] = None):
         if not folder or not os.path.isdir(folder):
-            return self.json(system, prompt, schema, max_tokens)
+            return parse_json(self.complete(system, prompt, schema, max_tokens, on_progress=on_progress))
         _log.info("claude-code work step %s %s", "reads and writes" if writes() else "reads", folder)
-        return parse_json(self.complete(system, prompt, schema, max_tokens, folder))
+        return parse_json(self.complete(system, prompt, schema, max_tokens, folder, on_progress=on_progress))
 
 
 def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -160,7 +404,7 @@ class Codex(LLM):
 
     def command(self, out_file: str, schema_file: str = "", write: bool = False) -> List[str]:
         sandbox = "workspace-write" if write else "read-only"
-        argv = [binary("codex"), "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", sandbox,
+        argv = [binary("codex"), "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", sandbox,
                 "--ignore-rules", "--color", "never", "-o", out_file]
         if self._model:
             argv += ["-m", self._model]
@@ -174,7 +418,8 @@ class Codex(LLM):
     def stdin(system: str, prompt: str) -> str:
         return f"<instructions>\n{system}\n</instructions>\n\n{prompt}"
 
-    def complete(self, system, prompt, schema=None, max_tokens=1024, folder=""):
+    def complete(self, system, prompt, schema=None, max_tokens=1024, folder="",
+                 on_progress: Optional[ProgressCallback] = None):
         with tempfile.TemporaryDirectory(prefix="goa-codex-") as d:
             out_file, schema_file = os.path.join(d, "reply.txt"), ""
             if schema:
@@ -182,8 +427,9 @@ class Codex(LLM):
                 with open(schema_file, "w", encoding="utf-8") as f:
                     json.dump(strict(schema), f)
             argv = self.command(out_file, schema_file, bool(folder) and writes())
-            code, out, err = runner(argv, self.stdin(system, prompt), WORK_TIMEOUT if folder else TIMEOUT,
-                                    folder or _cwd(), _env("codex"))
+            sink = on_progress or _current_progress()
+            code, out, err = _run(argv, self.stdin(system, prompt), WORK_TIMEOUT if folder else TIMEOUT,
+                                  folder or _cwd(), _env("codex"), on_line=_line_handler(sink))
             text = ""
             if os.path.isfile(out_file):
                 with open(out_file, encoding="utf-8") as f:
@@ -195,12 +441,13 @@ class Codex(LLM):
         _log.debug("codex/%s ok chars=%d folder=%s", self.model, len(text), bool(folder))
         return text
 
-    def work(self, system, prompt, schema, max_tokens=1024, folder=""):
+    def work(self, system, prompt, schema, max_tokens=1024, folder="",
+             on_progress: Optional[ProgressCallback] = None):
         """A work step moves codex into the user's folder, where its sandbox lets it write (GOA_WRITE=0: read)."""
         if not folder or not os.path.isdir(folder):
-            return self.json(system, prompt, schema, max_tokens)
+            return parse_json(self.complete(system, prompt, schema, max_tokens, on_progress=on_progress))
         _log.info("codex work step %s %s", "reads and writes" if writes() else "reads", folder)
-        return parse_json(self.complete(system, prompt, schema, max_tokens, folder))
+        return parse_json(self.complete(system, prompt, schema, max_tokens, folder, on_progress=on_progress))
 
 
 # --- sign-in status ---------------------------------------------------------------

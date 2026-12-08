@@ -54,7 +54,8 @@ class ClaudeCodeProvider(Isolated):
         self.assertEqual(argv[0], "goa-test-claude")
         for flag in ("-p", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"):
             self.assertIn(flag, argv)
-        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", argv)
         self.assertEqual(argv[argv.index("--system-prompt") + 1], "You are terse.")
         self.assertEqual(argv[argv.index("--tools") + 1], "")          # no tools: an answer, not an agent run
         self.assertNotIn("--json-schema", argv)
@@ -107,7 +108,7 @@ class CodexProvider(Isolated):
         [c] = self.calls
         argv = c["argv"]
         self.assertEqual(argv[:2], ["goa-test-codex", "exec"])
-        for flag in ("--skip-git-repo-check", "--ephemeral", "--ignore-rules"):
+        for flag in ("--json", "--skip-git-repo-check", "--ephemeral", "--ignore-rules"):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.5")
@@ -337,6 +338,139 @@ class RealModelsFinish(unittest.TestCase):
     def test_never_done_stops_after_max_steps(self):
         n, answers, _ = self.run_with(lambda n: {"done": False, "claims": [self.claim(f"c.{n}", n)], "remaining": ["more"]})
         self.assertEqual((n, answers[-1].kind), (MAX_STEPS, "final"))
+
+
+class StreamingProgress(Isolated):
+    """Real-time stdout streaming through subprocess.Popen, Claude/Codex JSONL parsing, Agent, and serve."""
+
+    def _write_exe(self, name: str, body: str) -> str:
+        import stat
+        import sys
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\n{body}\n")
+        os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+        return path
+
+    def test_subprocess_streams_lines_before_process_exits(self):
+        gate = os.path.join(self.tmp, "go.flag")
+        script = self._write_exe("streamer", f"""
+import os, sys, time
+print('{{"type":"turn.started"}}', flush=True)
+deadline = time.monotonic() + 5.0
+while not os.path.exists({gate!r}) and time.monotonic() < deadline:
+    time.sleep(0.01)
+print('{{"type":"turn.completed"}}', flush=True)
+""")
+        seen = []
+
+        def on_line(line: str) -> None:
+            seen.append(line.strip())
+            if "turn.started" in line:
+                with open(gate, "w", encoding="utf-8") as f:
+                    f.write("ok")
+
+        code, out, err = oauth._subprocess([script], "", 5.0, self.tmp, dict(os.environ), on_line=on_line)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(seen), 2)
+        self.assertIn("turn.started", seen[0])
+        self.assertIn("turn.completed", out)
+
+    def test_subprocess_enforces_timeout(self):
+        import subprocess
+        script = self._write_exe("sleeper", "import time; time.sleep(5)")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            oauth._subprocess([script], "", 0.15, self.tmp, dict(os.environ))
+
+    def test_claude_stream_json_emits_live_progress_and_returns_result(self):
+        gate = os.path.join(self.tmp, "claude.go")
+        fake_claude = self._write_exe("fake-claude", f"""
+import json, os, sys, time
+_ = sys.stdin.read()
+events = [
+    {{"type": "assistant", "message": {{"content": [{{"type": "tool_use", "name": "Read", "input": {{"file_path": "/repo/goa/oauth.py"}}}}]}}}},
+    {{"type": "assistant", "message": {{"content": [{{"type": "tool_use", "name": "Bash", "input": {{"description": "Run oauth tests", "command": "pytest"}}}}]}}}},
+]
+print(json.dumps(events[0]), flush=True)
+deadline = time.monotonic() + 5.0
+while not os.path.exists({gate!r}) and time.monotonic() < deadline:
+    time.sleep(0.01)
+print(json.dumps(events[1]), flush=True)
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "done", "structured_output": {{"ok": True}}}}), flush=True)
+""")
+        os.environ["GOA_CLAUDE_BIN"] = fake_claude
+        notes = []
+
+        def record(note: str) -> None:
+            notes.append(note)
+            if note == "Read goa/oauth.py":
+                with open(gate, "w", encoding="utf-8") as f:
+                    f.write("go")
+
+        llm = make_llm("claude-code")
+        out = llm.complete("sys", "prompt", schema={"type": "object"}, on_progress=record)
+        self.assertEqual(json.loads(out), {"ok": True})
+        self.assertEqual(notes, ["Read goa/oauth.py", "Bash: Run oauth tests"])
+
+    def test_codex_json_emits_live_progress_and_reads_reply_file(self):
+        gate = os.path.join(self.tmp, "codex.go")
+        fake_codex = self._write_exe("fake-codex", f"""
+import json, os, sys, time
+_ = sys.stdin.read()
+out_path = sys.argv[sys.argv.index("-o") + 1]
+print(json.dumps({{"type": "turn.started"}}), flush=True)
+print(json.dumps({{"type": "item.started", "item": {{"type": "command_execution", "command": "git status"}}}}), flush=True)
+deadline = time.monotonic() + 5.0
+while not os.path.exists({gate!r}) and time.monotonic() < deadline:
+    time.sleep(0.01)
+print(json.dumps({{"type": "item.completed", "item": {{"type": "file_change", "changes": [{{"path": "/repo/goa/oauth.py"}}]}}}}), flush=True)
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write("codex reply")
+print(json.dumps({{"type": "turn.completed"}}), flush=True)
+""")
+        os.environ["GOA_CODEX_BIN"] = fake_codex
+        notes = []
+
+        def record(note: str) -> None:
+            notes.append(note)
+            if note == "Bash: git status":
+                with open(gate, "w", encoding="utf-8") as f:
+                    f.write("go")
+
+        llm = make_llm("codex")
+        out = llm.complete("sys", "prompt", on_progress=record)
+        self.assertEqual(out, "codex reply")
+        self.assertEqual(notes, ["thinking…", "Bash: git status", "Edit goa/oauth.py"])
+
+    def test_agent_and_serve_emit_progress_events(self):
+        from goa import serve
+
+        def reply(argv):
+            if "--json-schema" in argv:
+                schema = json.loads(argv[argv.index("--json-schema") + 1])
+                if "done" in (schema.get("properties") or {}):
+                    stream = "\n".join([
+                        json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "/repo/goa/oauth.py"}}]}}),
+                        json.dumps({"type": "result", "is_error": False, "result": "{}", "structured_output": {
+                            "done": True,
+                            "claims": [{"id": "finding.1", "type": "Finding", "value": "streamed", "label": "finding", "depends_on": []}],
+                            "remaining": [],
+                        }}),
+                    ])
+                    return 0, stream, ""
+                return 0, json.dumps({"type": "result", "is_error": False, "result": "{}", "structured_output": {"claims": []}}), ""
+            return 0, json.dumps({"type": "result", "is_error": False, "result": "All done."}), ""
+
+        self.fake_runner(reply)
+        repo = os.path.join(self.tmp, "serve-repo")
+        inp = io.StringIO(json.dumps({"type": "submit", "text": "Inspect oauth streaming"}) + "\n")
+        out = io.StringIO()
+        code = serve.serve(lambda on_a, on_s: Agent(repo, llm="claude-code", decision="local", lang="en",
+                                                    on_answer=on_a, on_step=on_s), inp=inp, out=out)
+        self.assertEqual(code, 0)
+        events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        progress_events = [e for e in events if e.get("type") == "progress"]
+        self.assertIn({"type": "progress", "branch": "req/1", "text": "Read goa/oauth.py"}, progress_events)
 
 
 if __name__ == "__main__":
