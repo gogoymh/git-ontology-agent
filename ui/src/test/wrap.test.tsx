@@ -174,5 +174,9 @@ test('user turns and header stay within terminal width without clipping labels',
 		for (const line of out.split('\n')) {
 			assert.ok(displayWidth(line) <= cols, `Header exceeded ${cols} cols (${displayWidth(line)}): ${JSON.stringify(line)}`);
 		}
+		const plain = stripAnsi(out);
+		assert.match(plain, /●━━╮/, `Header top mark clipped at ${cols} cols:\n${plain}`);
+		assert.match(plain, /┃ ━━/, `Header middle dash clipped at ${cols} cols:\n${plain}`);
+		assert.match(plain, /●━━╯/, `Header bottom mark clipped at ${cols} cols:\n${plain}`);
 	}
 });

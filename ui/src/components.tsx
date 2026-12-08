@@ -40,16 +40,16 @@ export function WrappedText({text, bold, color}: {text: string; bold?: boolean; 
 	);
 }
 
-/** A fork and a merge: the whole idea in three lines. */
+/** A fork and a merge shaped like a G: the whole idea in three lines. */
 function Mark() {
 	return (
 		<Box flexDirection="column" marginRight={2} flexShrink={0}>
-			<Text color={theme.accent}>●━╮</Text>
+			<Text color={theme.accent}>●━━╮</Text>
 			<Text>
 				<Text color={theme.accent}>┃ </Text>
-				<Text color={theme.interim}>◆</Text>
+				<Text color={theme.interim}>━━</Text>
 			</Text>
-			<Text color={theme.accent}>●━╯</Text>
+			<Text color={theme.accent}>●━━╯</Text>
 		</Box>
 	);
 }

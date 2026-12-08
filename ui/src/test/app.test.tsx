@@ -397,3 +397,20 @@ test('clears the pending clarification once it is answered', async () => {
 	assert.doesNotMatch(f, /\? R2|Your next message answers/);
 	ui.unmount();
 });
+
+test('renders the startup header with a G-shaped mark using a long dash instead of a diamond', async () => {
+	const engine = new FakeEngine();
+	const ui = render(
+		<App
+			boot={{llm: 'claude-code'}}
+			deps={{listConnections: async () => auth(), saveDefault: async () => {}, start: () => engine}}
+		/>,
+	);
+	engine.emit(READY);
+	const f = await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	assert.match(f, /●━━╮\s+Git Ontology Agent/);
+	assert.match(f, /┃ ━━\s+every request is a branch, every answer is a merge/);
+	assert.match(f, /●━━╯\s+claude-code/);
+	assert.doesNotMatch(f, /◆/);
+	ui.unmount();
+});

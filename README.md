@@ -315,11 +315,11 @@ The engine is Python 3.9+ with zero dependencies, standard library only. Answers
 `goa` on a terminal opens a React UI built with [Ink](https://github.com/vadimdemedes/ink), the approach Claude Code takes. It runs the engine as a child process and draws what the engine reports.
 
 ```text
-╭──────────────────────────────────────────────────────────────╮
-│ ●━╮  Git Ontology Agent v0.1.0                               │
-│ ┃ ◆  every request is a branch, every answer is a merge      │
-│ ●━╯  claude-code · sonnet · judge llm/claude-code · you/.goa │
-╰──────────────────────────────────────────────────────────────╯
+╭───────────────────────────────────────────────────────────────╮
+│ ●━━╮  Git Ontology Agent v0.1.0                               │
+│ ┃ ━━  every request is a branch, every answer is a merge      │
+│ ●━━╯  claude-code · sonnet · judge llm/claude-code · you/.goa │
+╰───────────────────────────────────────────────────────────────╯
 
 R1 › Plan my Busan business trip next week
    ◐ Got it, I've started on “Busan trip plan”. I'll keep you posted as it goes.
