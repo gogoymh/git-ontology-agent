@@ -15,10 +15,11 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from . import i18n, log, recent, tuning
+from . import i18n, log, oauth, recent, tuning
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
@@ -26,6 +27,7 @@ from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FI
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
 from .skills import Skill, UnownedSkill, default_skills, workspace
+from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
 
@@ -62,6 +64,7 @@ class Task:
     title: str = ""
     finalized: bool = False
     picked: List[Tuple[str, Any]] = field(default_factory=list)   # (label, value) the user chose for a conflict
+    worktree: Optional[Worktree] = None
 
     @property
     def req(self) -> str:
@@ -85,7 +88,11 @@ class Agent:
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
         self.lang = i18n.detect(lang)
-        self.skills = skills or default_skills(self.llm, self.lang, workspace(repo))
+        self.workspace_dir = workspace(repo)
+        self.worktrees = WorktreeManager(self.repo.path, self.workspace_dir)
+        self._inflight: Dict[int, int] = {}
+        self._discard_pending: Dict[int, Worktree] = {}
+        self.skills = skills or default_skills(self.llm, self.lang, self.workspace_dir)
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
         for s in self.skills:
             s.conversation = self.conversation
@@ -122,6 +129,12 @@ class Agent:
         """Reset this conversation to a fresh empty repository while keeping model, effort, and workspace.
         If the conversation had answers, archive a copy first so `/resume` can bring it back."""
         with self.lock:
+            active_wts = [t.worktree for t in self.tasks if t.worktree is not None]
+            active_wts += list(self._discard_pending.values())
+            self._discard_pending.clear()
+            for t in self.tasks:
+                t.worktree = None
+            self.worktrees.cleanup_all(active_wts)
             archived = recent.archive(self.repo.path)
             settings_bytes: Optional[bytes] = None
             settings_path = tuning.path(self.repo)
@@ -148,6 +161,7 @@ class Agent:
                     elif os.path.exists(target):
                         os.unlink(target)
             self.repo = Repo(self.repo.path)
+            self.worktrees = WorktreeManager(self.repo.path, self.workspace_dir)
             if settings_bytes is not None:
                 try:
                     with open(tuning.path(self.repo), "wb") as f:
@@ -201,14 +215,70 @@ class Agent:
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self) -> List[Answer]:
-        """Run one unit of work on every open request; merge the ones that are done."""
+        """Run one unit of work on every open request in parallel; merge the ones that are done."""
         with self.lock:
             self._progressed = False
-            out: List[Answer] = []
-            for task in self.open_tasks():
+            open_ = self.open_tasks()
+            if not open_:
+                self.repo.pack_loose()
+                return []
+            snapshots: List[Tuple[Task, Optional[str], State, int, str]] = []
+            for task in open_:
+                if self._inflight.get(task.n, 0) > 0:
+                    continue
+                head = self.repo.rev(task.branch)
                 state = self.repo.read_state(task.branch)
                 self.clock += 1
-                claims = task.skill.next_step(state, task.req, self.clock)
+                step_clock = self.clock
+                folder = task.worktree.workdir if task.worktree else ""
+                self._inflight[task.n] = self._inflight.get(task.n, 0) + 1
+                snapshots.append((task, head, state, step_clock, folder))
+
+        if not snapshots:
+            return []
+
+        def _run_one(item: Tuple[Task, Optional[str], State, int, str]):
+            task, head, state, step_clock, folder = item
+            try:
+                claims = task.skill.run_step(state, task.req, step_clock, folder)
+                return task, head, state, claims, None
+            except BaseException as exc:
+                return task, head, state, None, exc
+            finally:
+                with self.lock:
+                    left = self._inflight.get(task.n, 1) - 1
+                    if left <= 0:
+                        self._inflight.pop(task.n, None)
+                        pending_wt = self._discard_pending.pop(task.n, None)
+                    else:
+                        self._inflight[task.n] = left
+                        pending_wt = None
+                if pending_wt is not None:
+                    self.worktrees.discard(pending_wt)
+
+        if len(snapshots) == 1:
+            results = [_run_one(snapshots[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=len(snapshots), thread_name_prefix="goa-step") as pool:
+                results = list(pool.map(_run_one, snapshots))
+
+        out: List[Answer] = []
+        first_err: Optional[BaseException] = None
+        with self.lock:
+            for task, snap_head, state, claims, err in results:
+                if err is not None:
+                    if first_err is None:
+                        first_err = err
+                    continue
+                if task.status != "open":
+                    _log.info("discarding step result for %s: task is now %s", task.branch, task.status)
+                    continue
+                cur_head = self.repo.rev(task.branch)
+                if cur_head != snap_head:
+                    _log.info("discarding stale step result for %s: branch moved %s -> %s",
+                              task.branch, self.repo.short(snap_head or ""), self.repo.short(cur_head or ""))
+                    self._progressed = True
+                    continue
                 if claims:
                     redo = [c.id for c in claims if state.get(c.id) is not None and state.get(c.id).status == INVALID]
                     for c in claims:
@@ -227,7 +297,9 @@ class Agent:
                     out += self._merge(task)
                     self._progressed = True
             self.repo.pack_loose()
-            return out
+        if first_err is not None:
+            raise first_err
+        return out
 
     def run(self, max_ticks: int = 200) -> List[Answer]:
         out: List[Answer] = []
@@ -336,6 +408,20 @@ class Agent:
             return False
 
     # --- steps --------------------------------------------------------------------
+    def _should_use_worktree(self, skill: Skill) -> bool:
+        return self.worktrees.available and oauth.writes() and bool(getattr(skill, "uses_workspace", False))
+
+    def _discard_worktree(self, task: Task) -> None:
+        wt = task.worktree
+        task.worktree = None
+        if wt is None:
+            return
+        if self._inflight.get(task.n, 0) > 0:
+            self._discard_pending[task.n] = wt
+            _log.debug("deferring worktree discard for %s while step is in flight", task.branch)
+        else:
+            self.worktrees.discard(wt)
+
     def _route(self, text: str) -> Skill:
         for s in self.skills:
             if s.owns(text):
@@ -367,11 +453,16 @@ class Agent:
                 state.put(c)
             if self.repo.rev(task.branch) != base:  # another goa opened this repo and took the branch for unopened
                 raise RuntimeError(f"{task.branch} was closed while it was being opened")
+            if self._should_use_worktree(skill):
+                task.worktree = self.worktrees.create(n)
             self.repo.commit_state(task.branch, state, f"{task.req}: open ({_short(text)})", {
                 "Request": task.req, "Relation": "k3 independent" if independent else "",
-                "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale)})
+                "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale),
+                "Worktree-Branch": task.worktree.branch if task.worktree else "",
+                "Worktree-Base": task.worktree.base if task.worktree else ""})
         except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
             _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
+            self._discard_worktree(task)
             self._fail(task, " ".join(str(e).split()) or type(e).__name__)
             raise
         self._step(task.branch, f"{task.req}: open")
@@ -437,9 +528,13 @@ class Agent:
             chosen.from_, chosen.at = req, self.clock
             state.put(chosen)
         invalid = state.invalidate(ids)
+        if self._should_use_worktree(skill):
+            task.worktree = self.worktrees.create(n)
         self.repo.commit_state(task.branch, state, "; ".join(f"{c.id}: choose ({_short(v)})" for c, v in picks), {
             "Request": req, "Branch": task.branch, "Base": self.repo.short(base), "Chooses": ", ".join(ids),
-            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name})
+            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name,
+            "Worktree-Branch": task.worktree.branch if task.worktree else "",
+            "Worktree-Base": task.worktree.base if task.worktree else ""})
         self._step(task.branch, f"{req}: choose")
         self.tasks.append(task)
         _log.info("req.%d settles %s, redoing %s with %s", n, ids, invalid, skill.name)
@@ -565,6 +660,7 @@ class Agent:
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
+            self._discard_worktree(target)
             return [self._say("interim", {"kind": "cancel", "stopped": self._name(target), "kept": _uniq(kept)},
                               target, req, rel, conf, source_ref=f"cancelled/{target.branch}")]
         if probed is not None:
@@ -647,9 +743,25 @@ class Agent:
         merged, conflicts = merge3(self.repo.read_state(base), self.repo.read_state("main"),
                                    self.repo.read_state(task.branch), self._intent_changed,
                                    self.policy["intent_change"])
+        wt_conflict = ""
+        if task.worktree is not None:
+            wt = task.worktree
+            task.worktree = None
+            res = self.worktrees.merge(wt, title=task.title)
+            if res.status == "conflict":
+                self.clock += 1
+                files_str = ", ".join(res.files) if res.files else "workspace files"
+                wt_conflict = f"{files_str} ({res.branch})"
+                merged.put(Claim(
+                    f"worktree.conflict.{task.n}", DECISION,
+                    f"merge conflict on {files_str} (kept on branch {res.branch})",
+                    task.req, CONFLICT, [], f"file merge ({files_str})", self.clock,
+                    alternatives=["keep current workspace", f"apply branch {res.branch}"],
+                ))
         sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
             "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
             "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
+            "Worktree-Conflict": wt_conflict,
             "Decision-Model": self.decision.name if conflicts else ""})
         task.status = "merged"
         out: List[Answer] = []
@@ -900,13 +1012,17 @@ class Agent:
             requests.insert(0, req_id)
         open_trailers = _trailers(commits[-1][1])
         independent = open_trailers.get("Relation", "").startswith("k3")
+        wt_branch = open_trailers.get("Worktree-Branch", "")
+        wt_base = open_trailers.get("Worktree-Base", "")
         chooses = [i.strip() for i in open_trailers.get("Chooses", "").split(",") if i.strip()]
         if chooses:  # a reply that settled a conflict: what it picked is redone by the skill producing it
             picked = [state.get(i) for i in chooses if state.get(i) is not None]
             skill = self._redoer(text, state, chooses)
+            wt = self.worktrees.restore(n, branch=wt_branch, base=wt_base) \
+                if status == "open" and self._should_use_worktree(skill) else None
             return Task(n=n, text=text, skill=skill, base=base, status=status, requests=requests,
                         title=self._chosen_title(skill, text, picked[0]) if picked else text,
-                        picked=[(c.label or c.id, c.value) for c in picked])
+                        picked=[(c.label or c.id, c.value) for c in picked], worktree=wt)
         skill = self._route(text)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):
@@ -916,8 +1032,10 @@ class Agent:
                 c = state.get(tr.get("Request", ""))
                 if c is not None and skill.owns(str(c.value)):
                     title = skill.title(str(c.value))
+        wt = self.worktrees.restore(n, branch=wt_branch, base=wt_base) \
+            if status == "open" and self._should_use_worktree(skill) else None
         return Task(n=n, text=text, skill=skill, base=base, independent=independent,
-                    status=status, requests=requests, title=title)
+                    status=status, requests=requests, title=title, worktree=wt)
 
     def _finalized_requests(self) -> set:
         done = set()

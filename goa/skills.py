@@ -25,6 +25,7 @@ class Skill:
     # ids of the claims its work ends in. A new request does that work itself: what an earlier request
     # left under these ids is marked invalid when the request opens, never passed off as its answer.
     produces: Tuple[str, ...] = ()
+    uses_workspace: bool = False
 
     def __init__(self, lang: str = "en"):
         self.lang = i18n.template_lang(lang)
@@ -44,6 +45,10 @@ class Skill:
     def next_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
         """Claims produced by the next unit of work, or None when the request is done."""
         return None
+
+    def run_step(self, state: State, req: str, at: int, folder: str = "") -> Optional[List[Claim]]:
+        """Run one unit of work, optionally inside an isolated request worktree `folder`."""
+        return self.next_step(state, req, at)
 
     def pending(self, state: State) -> List[str]:
         """Labels of the work still to do."""
@@ -512,6 +517,7 @@ class LLMSkill(Skill):
         self.llm, self.full_lang = llm, lang
         self.project_dir = workspace
         self.workspace = workspace if workspace and getattr(llm, "reads", False) else ""
+        self.uses_workspace = bool(self.workspace)
         self._agents_cache: Optional[Tuple[Any, str]] = None
 
     def _agents_instructions(self) -> str:
@@ -568,7 +574,10 @@ class LLMSkill(Skill):
                               "properties": {"claims": {"type": "array", "items": _CLAIM_SCHEMA}}})
         return [c for c in self._claims(data.get("claims"), req, at) if c.type in (CONSTRAINT, ASSUMPTION)]
 
-    def next_step(self, state, req, at):
+    def run_step(self, state, req, at, folder: str = ""):
+        return self.next_step(state, req, at, folder=folder)
+
+    def next_step(self, state, req, at, folder: str = ""):
         """One unit of work. Ends when the model says done (its last claims are kept), when it returns
         nothing new, or after MAX_STEPS steps since the latest request: real models keep "checking"."""
         reqs = [c for c in state if c.type == "Request"]
@@ -593,10 +602,11 @@ class LLMSkill(Skill):
         prompt = _with_context(self.conversation(_req_n(newest.id) if newest else _req_n(req)), prompt)
         system = _SYS.format(lang=self.full_lang)
         instructions = self._agents_instructions()
-        if self.workspace:
+        work_dir = folder or self.workspace
+        if work_dir:
             rules = _WRITES if oauth.writes() else _READS   # GOA_WRITE=0: the folder is only read
-            data = self.llm.work(system + rules.format(folder=self.workspace) + instructions,
-                                 prompt, _STEP_SCHEMA, 1500, self.workspace)
+            data = self.llm.work(system + rules.format(folder=work_dir) + instructions,
+                                 prompt, _STEP_SCHEMA, 1500, work_dir)
         else:
             data = self.llm.json(system + instructions, prompt, _STEP_SCHEMA, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]

@@ -72,6 +72,7 @@
     "tests.test_workflow_guard": 5.0,
     "tests.test_workspace_reads": 2.0,
     "tests.test_workspace_ui": 2.0,
-    "tests.test_workspace_writes": 2.0
+    "tests.test_workspace_writes": 2.0,
+    "tests.test_worktree_parallel": 6.0
   }
 }
