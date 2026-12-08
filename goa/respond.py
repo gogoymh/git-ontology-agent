@@ -29,6 +29,8 @@ RULES = (
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
     "value to keep. "
+    "For kind check_failed, say which claim's check failed (with its command and exit status) and that the "
+    "branch was not merged into main. "
     "A conversation field holds earlier turns only as context: use it to understand what the latest request refers "
     "to and to answer it as a follow-up, but never repeat an earlier answer as this request's result. "
     "Files listed as changed or commands listed as run were done in the user's folder: name them. "
@@ -265,6 +267,16 @@ class Responder:
         if ko:
             return f"지금 하던 {f['target']}에 반영할까요, 별도로 처리할까요?"
         return f"Should I apply this to {_the(f['target'])} in progress, or handle it separately?"
+
+    def _check_failed(self, f, ko):
+        items = f.get("failed") or []
+        parts = [f"{label} (`{cmd}`, exit {rc})" for label, cmd, rc, _ in items]
+        detail = ", ".join(parts)
+        if ko:
+            return (f"‘{f['title']}’ 확인 명령이 통과하지 않아 main에 병합하지 않았습니다."
+                    + (f" 실패: {detail}." if detail else ""))
+        return (f"Checks failed for “{f['title']}”, so it was not merged into main."
+                + (f" Failed: {detail}." if detail else ""))
 
     def _final(self, f, ko):
         picked = self._picked(f, ko)

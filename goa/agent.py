@@ -12,13 +12,14 @@ interim answers read the branch, the final answer reads the merge commit.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from . import i18n, log, recent, tuning
+from . import i18n, log, recent, tuning, verify
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
@@ -63,6 +64,7 @@ class Task:
     title: str = ""
     finalized: bool = False
     picked: List[Tuple[str, Any]] = field(default_factory=list)   # (label, value) the user chose for a conflict
+    check_blocked: Optional[Tuple[str, str]] = None               # (main_head, branch_head) held after failed check
 
     @property
     def req(self) -> str:
@@ -77,12 +79,15 @@ class Agent:
     def __init__(self, repo: str, llm: Union[str, LLM] = "offline", decision: Union[str, DecisionModel] = "local",
                  lang: str = "", skills: Optional[List[Skill]] = None,
                  on_answer: Optional[Callable[[Answer], None]] = None,
-                 on_step: Optional[Callable[[str, str], None]] = None):
+                 on_step: Optional[Callable[[str, str], None]] = None,
+                 checker: Optional[verify.Checker] = None):
         # on_answer fires the moment an answer exists (before slow work that follows it);
         # on_step(branch, subject) fires after every work commit, so a UI can show it is alive.
         # Both are set once the repo is open: what opening writes is read as history, never announced.
         self.on_answer = self.on_step = None
         self.repo = Repo(repo)
+        self._checker: verify.Checker = checker or verify.run_check
+        self._check_cwd = workspace(repo) or os.path.abspath(repo)
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
         self.lang = i18n.detect(lang)
@@ -206,7 +211,7 @@ class Agent:
                 return [ask]
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
-    def tick(self) -> List[Answer]:
+    def tick(self, recheck: bool = False) -> List[Answer]:
         """Run one unit of work on every open request; merge the ones that are done.
 
         Model calls (`next_step`, merge conflict checks, answer prose) run outside `self.lock` so a user
@@ -289,7 +294,7 @@ class Agent:
                 else:
                     should_merge = True
             if should_merge:
-                out += self._merge(task, gen)
+                out += self._merge(task, gen, recheck=recheck)
         with self.lock:
             if self._gen == gen:
                 self.repo.pack_loose()
@@ -297,13 +302,26 @@ class Agent:
 
     def run(self, max_ticks: int = 200) -> List[Answer]:
         out: List[Answer] = []
-        for _ in range(max_ticks):
+        for i in range(max_ticks):
             if not self.open_tasks():
                 break
-            out += self.tick()
+            out += self.tick(recheck=(i == 0))
             if not self._progressed:
                 break
         return out
+
+    def recheck(self) -> List[Answer]:
+        """Re-run claim checks on open tasks currently held after a failed check."""
+        with self.lock:
+            for t in self.open_tasks():
+                t.check_blocked = None
+        return self.tick(recheck=True)
+
+    def held_on_checks(self) -> bool:
+        """True when every open task is held waiting on a failed claim check and no answer is in flight."""
+        with self.lock:
+            open_ = self.open_tasks()
+            return bool(open_) and self._answering == 0 and all(t.check_blocked is not None for t in open_)
 
     def open_tasks(self) -> List[Task]:
         return [t for t in self.tasks if t.status == "open"]
@@ -734,7 +752,7 @@ class Agent:
         _log.debug("supplement on %s: redoing %s, working on %s", target.branch, facts["redoing"], facts["working_on"])
         return facts
 
-    def _merge(self, task: Task, gen: Optional[int] = None) -> List[Answer]:
+    def _merge(self, task: Task, gen: Optional[int] = None, recheck: bool = False) -> List[Answer]:
         with self.lock:
             if gen is None:
                 gen = self._gen
@@ -745,15 +763,32 @@ class Agent:
                 return []
             main_head = self.repo.rev("main")
             branch_head = self.repo.rev(task.branch)
+            if not recheck and task.check_blocked == (main_head, branch_head):
+                _log.debug("holding merge of %s after failed check until branch changes or recheck", task.branch)
+                return []
             base = self.repo.merge_base("main", task.branch)
             base_state = self.repo.read_state(base)
             main_state = self.repo.read_state("main")
             branch_state = self.repo.read_state(task.branch)
             threshold = self.policy["intent_change"]
+            reqs = list(task.requests)
+            check_cwd = self._check_cwd
             token = self._start_inflight(task.branch, f"{task.branch} merge")
         try:
             with cancel_scope(token):
                 merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
+                to_check = _checks_for_merge(base_state, branch_state, merged, reqs)
+                check_results: List[Tuple[Claim, verify.CheckResult]] = []
+                seen_cmds: Dict[str, verify.CheckResult] = {}
+                for c in to_check:
+                    cmd = c.check.strip()
+                    if cmd in seen_cmds:
+                        prev = seen_cmds[cmd]
+                        res = verify.CheckResult(c.id, cmd, prev.ok, prev.returncode, prev.output, prev.timed_out)
+                    else:
+                        res = self._checker(cmd, check_cwd, verify.check_timeout(), c.id)
+                        seen_cmds[cmd] = res
+                    check_results.append((c, res))
         except Cancelled as e:
             with self.lock:
                 if self._gen != gen or task.status != "open":
@@ -792,28 +827,56 @@ class Agent:
                 _log.info("discarding stale merge for %s: refs advanced during merge", task.branch)
                 self._progressed = True
                 return []
-            sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
-                "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
-                "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
-                "Decision-Model": self.decision.name if conflicts else ""})
-            task.status = "merged"
-            self._progressed = True
-            if task.independent:
-                own = self._own([task], merged)
-                ans = [(c.label or c.id, c.value) for c in merged
-                       if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
-                # an independent request gets no final answer of its own: this reply says what was only noted
-                facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
-                         "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
-                earlier = self.conversation(task.n)
-                if earlier:
-                    facts["conversation"] = earlier
-                pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
-            if not self.open_tasks():
-                roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
-                if roots:
-                    facts, req_field = self._final_facts(roots, merged)
-                    pending_answers.append(("final", facts, req_field, "", 1.0, "main", sha))
+            failed = [(c, r) for c, r in check_results if not r.ok]
+            if failed:
+                payload = [{"id": c.id, "command": r.command, "returncode": r.returncode,
+                            "timed_out": r.timed_out, "output": r.output} for c, r in failed]
+                passed = len(check_results) - len(failed)
+                failed_ids = ", ".join(c.id for c, _ in failed)
+                trailer = f"{passed}/{len(check_results)} passed ({failed_ids} failed)"
+                self.clock += 1
+                branch_state.put(Claim("progress.checks", PROGRESS, json.dumps(payload, ensure_ascii=False),
+                                       task.req, label="checks", at=self.clock))
+                subject = f"{task.req}: check failed ({failed_ids})"
+                new_branch_head = self.repo.commit_state(task.branch, branch_state, subject, {
+                    "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base),
+                    "Checks": trailer})
+                task.check_blocked = (main_head, new_branch_head)
+                self._step(task.branch, subject)
+                _log.warning("holding merge of %s into main: %s", task.branch, trailer)
+                facts = {
+                    "kind": "check_failed",
+                    "branch": task.branch,
+                    "title": self._name(task),
+                    "failed": [(c.label or c.id, r.command, r.returncode, _short(r.output, 160)) for c, r in failed],
+                }
+                pending_answers.append(("interim", facts, task.req, "", 1.0, task.branch, new_branch_head))
+            else:
+                task.check_blocked = None
+                checks_trailer = f"{len(check_results)}/{len(check_results)} passed" if check_results else ""
+                sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
+                    "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
+                    "Checks": checks_trailer,
+                    "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
+                    "Decision-Model": self.decision.name if conflicts else ""})
+                task.status = "merged"
+                self._progressed = True
+                if task.independent:
+                    own = self._own([task], merged)
+                    ans = [(c.label or c.id, c.value) for c in merged
+                           if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
+                    # an independent request gets no final answer of its own: this reply says what was only noted
+                    facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
+                             "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
+                    earlier = self.conversation(task.n)
+                    if earlier:
+                        facts["conversation"] = earlier
+                    pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
+                if not self.open_tasks():
+                    roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
+                    if roots:
+                        facts, req_field = self._final_facts(roots, merged)
+                        pending_answers.append(("final", facts, req_field, "", 1.0, "main", sha))
             if pending_answers:
                 self._answering += 1
                 ans_token = self._start_inflight("__answer__", "merge answer")
@@ -1228,6 +1291,21 @@ def _uniq(items) -> List[str]:
     for i in items:
         if i not in out:
             out.append(i)
+    return out
+
+
+def _checks_for_merge(base: State, branch: State, merged: State, reqs: Sequence[str]) -> List[Claim]:
+    """Confirmed claims with a `check` command introduced or changed by this request branch."""
+    req_set = set(reqs)
+    out: List[Claim] = []
+    for c in merged:
+        if c.status != CONFIRMED or c.type in (REQUEST, PROGRESS) or not c.check.strip():
+            continue
+        bc = branch.get(c.id)
+        if bc is None:
+            continue
+        if bc.from_ in req_set or not bc.same(base.get(c.id)):
+            out.append(c)
     return out
 
 

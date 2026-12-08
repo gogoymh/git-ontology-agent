@@ -295,10 +295,12 @@ class Server:
             quit_now = True
         gave_up = ""
         if not quit_now:  # end of input: finish the work in progress, like a pipe expects
-            while self.agent.busy() and not self.agent.pending and worker.is_alive() and self.errors < GIVE_UP:
+            held = lambda: bool(getattr(self.agent, "held_on_checks", lambda: False)())  # noqa: E731
+            while (self.agent.busy() and not self.agent.pending and not held()
+                   and worker.is_alive() and self.errors < GIVE_UP):
                 time.sleep(0.05)
             reasons = []
-            if self.agent.busy() and not self.agent.pending:  # not finished, and no question to wait on
+            if self.agent.busy() and not self.agent.pending and not held():  # not finished, and no question to wait on
                 reasons.append(f"{GIVE_UP} steps failed in a row" if self.errors >= GIVE_UP else "the worker stopped")
             if self.unapplied:  # like `goa ask --json` whose message failed: the input was not all taken
                 n = len(self.unapplied)

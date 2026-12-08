@@ -388,7 +388,8 @@ _CLAIM_SCHEMA = {
     "type": "object", "required": ["id", "type", "value", "label", "depends_on"],
     "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES[1:])},
                    "value": {"type": "string"}, "label": {"type": "string"},
-                   "depends_on": {"type": "array", "items": {"type": "string"}}}}
+                   "depends_on": {"type": "array", "items": {"type": "string"}},
+                   "check": {"type": "string"}}}
 _STEP_SCHEMA = {"type": "object", "required": ["done", "claims", "remaining"], "properties": {
     "done": {"type": "boolean"}, "claims": {"type": "array", "items": _CLAIM_SCHEMA},
     "remaining": {"type": "array", "items": {"type": "string"}}}}
@@ -407,7 +408,9 @@ _WRITES = (" You work in the user's working folder {folder} and may read it (Rea
            "code, read them first (README, manifests, the directory tree, then key sources) and record what you "
            "read as Finding claims with file paths. When a request asks to create, change, fix or run something, "
            "do it in the folder yourself, check it, and record each file you changed or command you ran as a "
-           "Finding claim (id files.<name> or run.<name>) whose value names the path and what changed. Never ask "
+           "Finding claim (id files.<name> or run.<name>) whose value names the path and what changed. "
+           "Attach a shell verification command (such as a test command) in the claim's `check` field when the "
+           "result can be verified; it must exit 0 before the branch merges into main. Never ask "
            "the user to paste files, edit files or run commands you can do yourself. Change only what the "
            "request needs and never touch files outside {folder}.")
 _CONTEXT = ("Conversation so far (earlier turns, oldest first; use it to resolve what the latest request refers "
@@ -500,8 +503,9 @@ def _json(claim: Optional[Claim], default):
 
 
 def _new(c: Claim, old: Optional[Claim]) -> bool:
-    """A claim worth a commit: unknown, invalid, or with a different value or type."""
-    return old is None or old.status == INVALID or old.type != c.type or str(old.value) != str(c.value)
+    """A claim worth a commit: unknown, invalid, or with a different value, type, or check."""
+    return (old is None or old.status == INVALID or old.type != c.type
+            or str(old.value) != str(c.value) or old.check != c.check)
 
 
 class LLMSkill(Skill):
@@ -551,7 +555,8 @@ class LLMSkill(Skill):
             if c.get("type") not in TYPES[1:]:
                 continue
             out.append(Claim(str(c["id"]), c["type"], c.get("value"), req, CONFIRMED,
-                             list(c.get("depends_on") or []), c.get("label", ""), at))
+                             list(c.get("depends_on") or []), c.get("label", ""), at,
+                             check=str(c.get("check") or "").strip()))
         return out
 
     def title(self, text):

@@ -40,6 +40,7 @@ class Claim:
     prev: object = None              # value before the correction
     alternatives: List[object] = field(default_factory=list)
     noted: bool = False              # a Request no claim was read from: its words were only written down
+    check: str = ""                  # shell command that must exit 0 before this claim merges into main
 
     def __post_init__(self) -> None:
         if self.type not in TYPES:
@@ -165,7 +166,7 @@ class State:
         An invalid or conflicting claim said again is not restated; the value the user said comes back.
         """
         old = self.get(claim.id)
-        return old is not None and old.status == CONFIRMED and old.value == claim.value
+        return old is not None and old.status == CONFIRMED and old.value == claim.value and old.check == claim.check
 
     def correct(self, claim: Claim) -> Tuple[Optional[Claim], List[str]]:
         """Retract the old value of claim.id, commit the new one, invalidate dependents."""
@@ -293,6 +294,7 @@ def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge],
             merged = Claim.from_dict(t.to_dict())
             merged.value = vals[0] if len(vals) == 1 else vals
             merged.at = max(o.at, t.at)
+            merged.check = t.check or o.check
             return merged
         if kind == FINDING:                                # the later finding wins
             return t if t.at >= o.at else o
@@ -305,6 +307,10 @@ def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge],
         if o.value == t.value and o.status == t.status == CONFIRMED:
             # two requests reached the same value: nothing competes, so nobody is asked and main's claim stays
             _log.debug("%s: %s and %s agree on %r, kept as it is", t.id, o.from_, t.from_, t.value)
+            if t.check and not o.check:
+                merged = Claim.from_dict(o.to_dict())
+                merged.check = t.check
+                return merged
             return o
     # Independent requests changed the same Assumption/Decision (or type) differently.
     later, earlier = (t, o) if t.at >= o.at else (o, t)

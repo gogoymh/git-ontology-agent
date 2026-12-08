@@ -22,6 +22,7 @@
     "tests.test_city_question": 4.0,
     "tests.test_city_set_aside": 2.0,
     "tests.test_city_turned_into": 3.0,
+    "tests.test_claim_checks": 3.0,
     "tests.test_clarify_resume": 2.0,
     "tests.test_clear": 2.0,
     "tests.test_cli_ask": 3.0,
