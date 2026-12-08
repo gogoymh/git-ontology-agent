@@ -2,6 +2,7 @@
   "note": "CPU seconds (this process and its children) each test module may take; written by scripts/test_timing.py --record-budgets as measured CPU x 2.0 + 1 s, rounded up",
   "modules": {
     "tests.test_agent_template": 3.0,
+    "tests.test_agents_md": 2.0,
     "tests.test_article": 2.0,
     "tests.test_asked_again": 3.0,
     "tests.test_banner_check": 2.0,

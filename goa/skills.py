@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from . import i18n, log, oauth
 from .llm import LLM
@@ -419,6 +419,64 @@ def _with_context(conversation: str, prompt: str) -> str:
 
 
 MAX_STEPS = 8
+MAX_AGENTS_MD_CHARS = 32768
+
+
+def agents_md_enabled() -> bool:
+    """Whether project AGENTS.md files are read by default (on unless GOA_AGENTS_MD=0)."""
+    return os.environ.get("GOA_AGENTS_MD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def find_agents_md(folder: str) -> List[str]:
+    """AGENTS.md files for `folder`: from the git root down to `folder` when inside a git repo,
+    otherwise just `folder/AGENTS.md`."""
+    if not folder or not os.path.isdir(folder):
+        return []
+    cur = os.path.abspath(folder)
+    chain = [cur]
+    d = cur
+    in_git = os.path.exists(os.path.join(d, ".git"))
+    while not in_git:
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+        chain.append(d)
+        if os.path.exists(os.path.join(d, ".git")):
+            in_git = True
+    dirs = list(reversed(chain)) if in_git else [cur]
+    return [p for p in (os.path.join(x, "AGENTS.md") for x in dirs) if os.path.isfile(p)]
+
+
+def load_agents_md(folder: str, max_chars: int = MAX_AGENTS_MD_CHARS) -> Tuple[List[str], str]:
+    """Read project AGENTS.md file(s) for `folder`. Returns (loaded_paths, formatted_text)."""
+    if not folder or not agents_md_enabled():
+        return [], ""
+    paths = find_agents_md(folder)
+    if not paths:
+        return [], ""
+    base = os.path.dirname(paths[0])
+    loaded: List[str] = []
+    parts: List[str] = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                text = f.read().strip()
+        except OSError as e:
+            _log.warning("could not read %s: %s", p, e)
+            continue
+        if not text:
+            continue
+        loaded.append(p)
+        rel = os.path.relpath(p, base)
+        parts.append(f"--- {rel} ---\n{text}")
+    if not parts:
+        return [], ""
+    combined = "\n\n".join(parts)
+    if len(combined) > max_chars:
+        _log.warning("AGENTS.md content truncated from %d to %d chars", len(combined), max_chars)
+        combined = combined[:max_chars].rstrip() + "\n[truncated]"
+    return loaded, combined
 
 
 def _req_n(rid: str) -> int:
@@ -452,7 +510,37 @@ class LLMSkill(Skill):
     def __init__(self, llm: LLM, lang: str = "en", workspace: str = ""):
         super().__init__(lang)
         self.llm, self.full_lang = llm, lang
+        self.project_dir = workspace
         self.workspace = workspace if workspace and getattr(llm, "reads", False) else ""
+        self._agents_cache: Optional[Tuple[Any, str]] = None
+
+    def _agents_instructions(self) -> str:
+        """Project instructions from AGENTS.md in `self.project_dir`, cached by file stat."""
+        if not self.project_dir or not agents_md_enabled():
+            if self._agents_cache is not None and self._agents_cache[0] != ("off",):
+                _log.debug("AGENTS.md loading disabled or no project folder")
+            self._agents_cache = (("off",), "")
+            return ""
+        paths = find_agents_md(self.project_dir)
+        sig = []
+        for p in paths:
+            try:
+                st = os.stat(p)
+                sig.append((p, st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append((p, -1, -1))
+        key = tuple(sig)
+        if self._agents_cache is not None and self._agents_cache[0] == key:
+            return self._agents_cache[1]
+        loaded, text = load_agents_md(self.project_dir)
+        if text:
+            _log.info("loaded AGENTS.md from %s (%d chars)", ", ".join(loaded), len(text))
+            block = "\n\nProject instructions from AGENTS.md (follow these rules for this project):\n" + text
+        else:
+            _log.debug("no AGENTS.md found for %s", self.project_dir)
+            block = ""
+        self._agents_cache = (key, block)
+        return block
 
     def owns(self, text):
         return True
@@ -474,7 +562,8 @@ class LLMSkill(Skill):
                                f"Current claims:\n{state.to_yaml()}\nNew message: {text}\n"
                                "Return only the Constraint or Assumption claims this message states or changes. "
                                "Reuse an existing id when it changes that claim.")
-        data = self.llm.json(_SYS.format(lang=self.full_lang), prompt,
+        system = _SYS.format(lang=self.full_lang) + self._agents_instructions()
+        data = self.llm.json(system, prompt,
                              {"type": "object", "required": ["claims"],
                               "properties": {"claims": {"type": "array", "items": _CLAIM_SCHEMA}}})
         return [c for c in self._claims(data.get("claims"), req, at) if c.type in (CONSTRAINT, ASSUMPTION)]
@@ -503,12 +592,13 @@ class LLMSkill(Skill):
                   "when nothing is missing or invalid. Do not add claims that only check or restate others.")
         prompt = _with_context(self.conversation(_req_n(newest.id) if newest else _req_n(req)), prompt)
         system = _SYS.format(lang=self.full_lang)
+        instructions = self._agents_instructions()
         if self.workspace:
             rules = _WRITES if oauth.writes() else _READS   # GOA_WRITE=0: the folder is only read
-            data = self.llm.work(system + rules.format(folder=self.workspace), prompt, _STEP_SCHEMA, 1500,
-                                 self.workspace)
+            data = self.llm.work(system + rules.format(folder=self.workspace) + instructions,
+                                 prompt, _STEP_SCHEMA, 1500, self.workspace)
         else:
-            data = self.llm.json(system, prompt, _STEP_SCHEMA, 1500)
+            data = self.llm.json(system + instructions, prompt, _STEP_SCHEMA, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]
         remaining = [str(x) for x in data.get("remaining") or []]
         invalid_left = [c for c in invalid if c.id not in {x.id for x in claims}]
