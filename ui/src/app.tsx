@@ -284,7 +284,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 
 	return (
 		<>
-			<Static items={items}>
+			{/* Ink's Static uses position: absolute; width 100% keeps wrapped rows inside the terminal width. */}
+			<Static items={items} style={{width: '100%'}}>
 				{item => {
 					switch (item.kind) {
 						case 'header':

@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Box, Text, useAnimation, useInput, usePaste} from 'ink';
+import {Box, Text, Transform, useAnimation, useInput, usePaste} from 'ink';
 import type {AnswerEvent, Connection, Conversation, Ready} from './engine.js';
 import type {Strings} from './i18n.js';
 
@@ -19,10 +19,31 @@ export function Spinner({color = theme.accent}: {color?: string}) {
 	return <Text color={color}>{FRAMES[frame % FRAMES.length]}</Text>;
 }
 
+/** Ink's wrap-ansi runs with trim: false, leaving a leading space on soft-wrapped rows; strip it after any ANSI SGR prefix. */
+const stripWrapIndent = (line: string, row: number) => (row > 0 ? line.replace(/^((?:\x1b\[[0-9;]*m)*) +/, '$1') : line);
+
+/** Multi-paragraph text that shrinks inside a flex row, preserves blank lines and paragraph indents, and never starts a wrapped line with a stray space. */
+export function WrappedText({text, bold, color}: {text: string; bold?: boolean; color?: string}) {
+	return (
+		<Box flexDirection="column" flexShrink={1}>
+			{text.split('\n').map((para, i) => {
+				const clean = para.trimEnd();
+				return (
+					<Transform key={i} transform={stripWrapIndent}>
+						<Text bold={bold} color={color}>
+							{clean || ' '}
+						</Text>
+					</Transform>
+				);
+			})}
+		</Box>
+	);
+}
+
 /** A fork and a merge: the whole idea in three lines. */
 function Mark() {
 	return (
-		<Box flexDirection="column" marginRight={2}>
+		<Box flexDirection="column" marginRight={2} flexShrink={0}>
 			<Text color={theme.accent}>●━╮</Text>
 			<Text>
 				<Text color={theme.accent}>┃ </Text>
@@ -56,20 +77,22 @@ export function Header({ready, t, first}: {ready: Ready; t: Strings; first: bool
 		);
 	}
 	return (
-		<Box borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
-			<Mark />
-			<Box flexDirection="column">
-				<Text>
-					<Text bold>Git Ontology Agent</Text>
-					<Text color={theme.muted}> v{ready.version}</Text>
-				</Text>
-				<Text color={theme.muted}>{t.tagline}</Text>
-				<Text>
-					<Text color={theme.accent}>{ready.llm}</Text>
-					<Text color={theme.muted}>
-						{model} · {t.judge} {ready.decision} · {place(ready)}
+		<Box>
+			<Box borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+				<Mark />
+				<Box flexDirection="column" flexShrink={1}>
+					<Text>
+						<Text bold>Git Ontology Agent</Text>
+						<Text color={theme.muted}> v{ready.version}</Text>
 					</Text>
-				</Text>
+					<Text color={theme.muted}>{t.tagline}</Text>
+					<Text>
+						<Text color={theme.accent}>{ready.llm}</Text>
+						<Text color={theme.muted}>
+							{model} · {t.judge} {ready.decision} · {place(ready)}
+						</Text>
+					</Text>
+				</Box>
 			</Box>
 		</Box>
 	);
@@ -78,11 +101,13 @@ export function Header({ready, t, first}: {ready: Ready; t: Strings; first: bool
 export function UserLine({n, text}: {n: number | null; text: string}) {
 	return (
 		<Box marginTop={1}>
-			<Text color={theme.accent} bold>
-				{n ? `R${n}` : '↳'}
-			</Text>
-			<Text color={theme.accent}> › </Text>
-			<Text bold>{text}</Text>
+			<Box flexShrink={0}>
+				<Text color={theme.accent} bold>
+					{n ? `R${n}` : '↳'}
+				</Text>
+				<Text color={theme.accent}> › </Text>
+			</Box>
+			<WrappedText text={text} bold />
 		</Box>
 	);
 }
@@ -97,7 +122,7 @@ export function AnswerLine({a, t}: {a: AnswerEvent; t: Strings}) {
 				<Box width={2} flexShrink={0}>
 					<Text color={color}>{final ? '●' : '◐'}</Text>
 				</Box>
-				<Text>{a.text}</Text>
+				<WrappedText text={a.text} />
 			</Box>
 			<Box paddingLeft={2}>
 				<Text color={theme.muted}>
@@ -112,7 +137,7 @@ export function AnswerLine({a, t}: {a: AnswerEvent; t: Strings}) {
 export function Note({text, color}: {text: string; color?: string}) {
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Text color={color ?? theme.muted}>{text}</Text>
+			<WrappedText text={text} color={color ?? theme.muted} />
 		</Box>
 	);
 }
@@ -126,9 +151,7 @@ export function Asked({n, question}: {n: number; question: string}) {
 					? R{n}{' '}
 				</Text>
 			</Box>
-			<Box flexShrink={1}>
-				<Text>{question}</Text>
-			</Box>
+			<WrappedText text={question} />
 		</Box>
 	);
 }
@@ -211,19 +234,23 @@ export function Prompt({
 	const at = value[cursor] ?? ' ';
 	return (
 		<Box borderStyle="round" borderColor={!active ? theme.muted : reply ? theme.interim : theme.accent} paddingX={1}>
-			<Text color={reply ? theme.interim : theme.accent}>{reply ? '↳ › ' : '› '}</Text>
-			{value ? (
-				<Text>
-					{value.slice(0, cursor)}
-					<Text inverse>{at}</Text>
-					{value.slice(cursor + 1)}
-				</Text>
-			) : (
-				<Text>
-					<Text inverse> </Text>
-					<Text color={theme.muted}>{placeholder}</Text>
-				</Text>
-			)}
+			<Box flexShrink={0}>
+				<Text color={reply ? theme.interim : theme.accent}>{reply ? '↳ › ' : '› '}</Text>
+			</Box>
+			<Box flexShrink={1}>
+				{value ? (
+					<Text>
+						{value.slice(0, cursor)}
+						<Text inverse>{at}</Text>
+						{value.slice(cursor + 1)}
+					</Text>
+				) : (
+					<Text>
+						<Text inverse> </Text>
+						<Text color={theme.muted}>{placeholder}</Text>
+					</Text>
+				)}
+			</Box>
 		</Box>
 	);
 }
