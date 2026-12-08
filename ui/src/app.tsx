@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
-import {AnswerLine, Asked, Header, Note, Picker, Prompt, ResumePicker, Spinner, UserLine, theme} from './components.js';
+import {AnswerLine, Asked, Header, Note, Picker, Prompt, ResumePicker, Spinner, TunePicker, UserLine, theme} from './components.js';
 import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, OpenTask, Pending, Ready, TuneEvent} from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
@@ -20,7 +20,8 @@ type Item =
 	| {id: number; kind: 'answer'; a: AnswerEvent}
 	| {id: number; kind: 'note'; text: string; color?: string};
 type NewItem = Item extends infer I ? (I extends {id: number} ? Omit<I, 'id'> : never) : never;
-type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'starting' | 'ready' | 'stopped';
+type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'starting' | 'ready' | 'stopped';
+type TunePick = {what: 'model' | 'effort'; llm: string; choices: string[]; current: string};
 
 export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const {exit} = useApp();
@@ -40,6 +41,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const headers = useRef(0);
 	const shown = useRef(new Set<string>()); // answers commits on screen: history never draws one twice
 	const [earlier, setEarlier] = useState<Conversation[]>([]); // the /resume list on screen
+	const [tunePick, setTunePick] = useState<TunePick | null>(null); // the /model or /effort picker on screen
 	const repo = useRef<string | undefined>(undefined); // the conversation /resume opened; /connect keeps it
 	const model = useRef({llm: boot.llm ?? 'auto', decision: boot.decision ?? 'auto'}); // what the engine runs on
 	const [recall, setRecall] = useState<string[]>([]); // prompt ↑↓, newest first
@@ -115,6 +117,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				const tail = e.stderr.trim().split('\n').slice(-3).join('\n');
 				add({kind: 'note', text: [strings(detectLang(boot.lang)).exited(e.code), tail].filter(Boolean).join('\n'), color: theme.error});
 				setPhase('stopped');
+				setTunePick(null);
 				setTasks([]);
 				setPending(null);
 				setReading(0);
@@ -140,8 +143,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		} else if (!choices.length) {
 			add({kind: 'note', text: what === 'model' ? t.noModel(e.llm) : t.noEffort(e.llm), color: theme.error});
 		} else {
-			const rows = choices.map(c => (c === current ? `  ● ${c}  ${t.current}` : `  ○ ${c}`));
-			add({kind: 'note', text: [`${what === 'model' ? t.modelTitle : t.effortTitle} · ${e.llm}`, ...rows, what === 'model' ? t.modelHint : t.effortHint].join('\n')});
+			log(`${what} picker opened for ${e.llm} (${choices.length} choices, current=${current || 'default'})`);
+			setTunePick({what, llm: e.llm, choices, current});
+			setPhase('tune');
 		}
 	};
 
@@ -160,6 +164,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		model.current = {llm, decision};
 		log(`connect llm=${llm} decision=${decision}${repo.current ? ` repo=${repo.current}` : ''}${wait ? ' (waiting for the previous engine to stop)' : ''}`);
 		setPhase('starting');
+		setTunePick(null);
 		setTasks([]);
 		setPending(null);
 		setSteps({});
@@ -305,6 +310,26 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				{phase === 'resume' && (
 					<ResumePicker conversations={earlier} t={t} onPick={reopen} onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')} />
 				)}
+				{phase === 'tune' && tunePick && (
+					<TunePicker
+						title={tunePick.what === 'model' ? t.modelTitle : t.effortTitle}
+						llm={tunePick.llm}
+						choices={tunePick.choices}
+						current={tunePick.current}
+						t={t}
+						onPick={choice => {
+							log(`${tunePick.what} picked ${choice} on ${tunePick.llm}`);
+							setTunePick(null);
+							setPhase(ready && engine.current ? 'ready' : 'stopped');
+							engine.current?.send(tunePick.what === 'model' ? {type: 'tune', model: choice} : {type: 'tune', effort: choice});
+						}}
+						onCancel={() => {
+							log(`${tunePick.what} picker cancelled`);
+							setTunePick(null);
+							setPhase(ready && engine.current ? 'ready' : 'stopped');
+						}}
+					/>
+				)}
 				{phase === 'starting' && <Busy text={t.starting} />}
 				{phase === 'pick' && auth && (
 					<Picker
@@ -328,8 +353,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						</Box>
 					</Box>
 				))}
-				{phase !== 'pick' && phase !== 'resume' && pending && <Asked n={pending.n} question={pending.question} />}
-				{phase !== 'pick' && phase !== 'resume' && (
+				{phase !== 'pick' && phase !== 'resume' && phase !== 'tune' && pending && <Asked n={pending.n} question={pending.question} />}
+				{phase !== 'pick' && phase !== 'resume' && phase !== 'tune' && (
 					<Prompt
 						active={phase === 'ready'}
 						placeholder={pending ? t.replyTo(pending.n) : t.placeholder}

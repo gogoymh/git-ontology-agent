@@ -54,7 +54,7 @@ function setup() {
 	return {ui, engines};
 }
 
-test('/model lists the choices with the current one, and the status line names model and effort', async () => {
+test('interactive /model picker moves with arrows, wraps around, and applies on enter', async () => {
 	const {ui, engines} = setup();
 	engines[0]!.emit(READY);
 	let f = await frameWith(ui.lastFrame, 'claude-code · sonnet · idle');
@@ -63,7 +63,26 @@ test('/model lists the choices with the current one, and the status line names m
 	f = await frameWith(ui.lastFrame, 'Models · claude-code');
 	assert.deepEqual(engines[0]!.sent, [{type: 'tune', model: ''}]);
 	for (const m of MODELS) assert.match(f, new RegExp(`[●○] ${m}`));
-	assert.match(f, /● sonnet\s+current/);
+	assert.match(f, /❯ ● sonnet\s+current/);
+	assert.match(f, /↑↓ choose · enter select · esc cancel/);
+	assert.doesNotMatch(f, /Talk any time/, 'prompt hides while picking');
+	// up from the first row wraps to the last row (fable), down goes back to sonnet, down again to opus
+	await type(ui.stdin, KEY.up);
+	await frameWith(ui.lastFrame, /❯ ○ fable/);
+	await type(ui.stdin, KEY.down, KEY.down);
+	await frameWith(ui.lastFrame, /❯ ○ opus/);
+	await type(ui.stdin, KEY.enter);
+	f = await frameWith(ui.lastFrame, '✓ claude-code · opus  from the next request');
+	assert.match(f, /claude-code · opus · idle/);
+	assert.match(f, /Talk any time/, 'prompt returns after selection');
+	assert.equal(engines[0]!.model, 'opus');
+	// opening /model again starts the cursor on the newly active model
+	await type(ui.stdin, '/model', KEY.enter);
+	f = await frameWith(ui.lastFrame, /❯ ● opus\s+current/);
+	await type(ui.stdin, '\u001B');
+	await frameWith(ui.lastFrame, 'Talk any time');
+	await type(ui.stdin, 'Plan my Busan business trip', KEY.enter);
+	assert.deepEqual(engines[0]!.sent.at(-1), {type: 'submit', text: 'Plan my Busan business trip'});
 	assert.doesNotMatch(f, /Unknown command/);
 	ui.unmount();
 });
@@ -85,18 +104,41 @@ test('/model opus switches: the next message goes after the switch, on opus', as
 	ui.unmount();
 });
 
-test('/effort lists and /effort high switches', async () => {
+test('interactive /effort picker selects with arrows and enter', async () => {
 	const {ui, engines} = setup();
 	engines[0]!.emit(READY);
 	await frameWith(ui.lastFrame, 'Git Ontology Agent');
 	await type(ui.stdin, '/effort', KEY.enter);
 	let f = await frameWith(ui.lastFrame, 'Effort · claude-code');
 	for (const e of EFFORTS) assert.match(f, new RegExp(`○ ${e}`));
-	await type(ui.stdin, '/effort high', KEY.enter);
+	assert.match(f, /❯ ○ low/);
+	await type(ui.stdin, KEY.down, KEY.down); // low -> medium -> high
+	await frameWith(ui.lastFrame, /❯ ○ high/);
+	await type(ui.stdin, KEY.enter);
 	f = await frameWith(ui.lastFrame, '✓ claude-code · sonnet · effort high');
 	assert.match(f, /claude-code · sonnet · effort high · idle/);
 	assert.deepEqual(engines[0]!.sent.at(-1), {type: 'tune', effort: 'high'});
 	assert.doesNotMatch(f, /Unknown command/);
+	ui.unmount();
+});
+
+test('cancelling the tune picker with esc leaves model and effort unchanged', async () => {
+	const {ui, engines} = setup();
+	engines[0]!.emit(READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	await type(ui.stdin, '/model', KEY.enter);
+	await frameWith(ui.lastFrame, 'Models · claude-code');
+	await type(ui.stdin, KEY.down, '\u001B');
+	let f = await frameWith(ui.lastFrame, 'Talk any time');
+	assert.deepEqual(engines[0]!.sent, [{type: 'tune', model: ''}]);
+	assert.equal(engines[0]!.model, 'sonnet');
+	assert.match(f, /claude-code · sonnet · idle/);
+	await type(ui.stdin, '/effort', KEY.enter);
+	await frameWith(ui.lastFrame, 'Effort · claude-code');
+	await type(ui.stdin, '\u001B');
+	await frameWith(ui.lastFrame, 'Talk any time');
+	assert.deepEqual(engines[0]!.sent, [{type: 'tune', model: ''}, {type: 'tune', effort: ''}]);
+	assert.equal(engines[0]!.effort, '');
 	ui.unmount();
 });
 
@@ -119,22 +161,26 @@ test('a restored model and effort show in the status line, and /help lists both'
 	engines[0]!.emit({...READY, model: 'opus', effort: 'max'} as typeof READY);
 	await frameWith(ui.lastFrame, 'claude-code · opus · effort max · idle');
 	await type(ui.stdin, '/help', KEY.enter);
-	const f = await frameWith(ui.lastFrame, '/effort    list effort levels');
-	assert.match(f, /\/model {5}list models/);
+	const f = await frameWith(ui.lastFrame, '/effort    pick an effort level');
+	assert.match(f, /\/model {5}pick a model/);
 	ui.unmount();
 });
 
-test('a Korean session (ready.lang=ko, no boot lang) answers /model and /effort in Korean', async () => {
+test('a Korean session (ready.lang=ko, no boot lang) renders the /model picker and answers in Korean', async () => {
 	const {ui, engines} = setup();
 	engines[0]!.emit({...READY, lang: 'ko'} as typeof READY);
 	await frameWith(ui.lastFrame, '대기 중');
 	await type(ui.stdin, '/model', KEY.enter);
 	let f = await frameWith(ui.lastFrame, '모델 · claude-code');
-	assert.match(f, /● sonnet\s+현재/);
+	assert.match(f, /❯ ● sonnet\s+현재/);
+	assert.match(f, /↑↓ 고르기 · enter 선택 · esc 취소/);
 	assert.doesNotMatch(f, /Models ·|current/);
-	await type(ui.stdin, '/effort high', KEY.enter);
+	await type(ui.stdin, KEY.down, KEY.enter);
 	f = await frameWith(ui.lastFrame, '다음 요청부터 적용');
-	assert.match(f, /claude-code · sonnet · 노력 high · 대기 중/);
+	assert.match(f, /claude-code · opus · 대기 중/);
+	await type(ui.stdin, '/effort high', KEY.enter);
+	f = await frameWith(ui.lastFrame, 'claude-code · opus · 노력 high · 대기 중');
+	assert.match(f, /다음 요청부터 적용/);
 	ui.unmount();
 });
 

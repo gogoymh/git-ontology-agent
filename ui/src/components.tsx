@@ -363,3 +363,56 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 		</Box>
 	);
 }
+
+/** Interactive model or effort picker: arrows or tab move, enter selects, esc cancels. */
+export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: {
+	title: string;
+	llm: string;
+	choices: string[];
+	current: string;
+	t: Strings;
+	onPick: (choice: string) => void;
+	onCancel: () => void;
+}) {
+	const [i, setI] = useState(Math.max(0, choices.indexOf(current)));
+	const n = choices.length;
+	useInput((_input, key) => {
+		if (key.upArrow || (key.tab && key.shift)) setI(x => (x - 1 + n) % n);
+		else if (key.downArrow || key.tab) setI(x => (x + 1) % n);
+		else if (key.return && choices[i]) onPick(choices[i]!);
+		else if (key.escape) onCancel();
+	});
+	return (
+		<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
+			<Text bold>
+				<Text color={theme.accent}>◆ </Text>
+				{title}
+				<Text color={theme.muted}> · {llm}</Text>
+			</Text>
+			<Box flexDirection="column" marginTop={1}>
+				{choices.map((c, k) => {
+					const on = k === i;
+					const active = c === current;
+					return (
+						<Box key={c}>
+							<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+							<Text color={active ? theme.final : theme.muted}>{active ? '● ' : '○ '}</Text>
+							<Text bold={on} color={on ? theme.accent : undefined}>
+								{c}
+							</Text>
+							{active && (
+								<Text color={theme.muted}>
+									{'  '}
+									{t.current}
+								</Text>
+							)}
+						</Box>
+					);
+				})}
+			</Box>
+			<Box marginTop={1}>
+				<Text color={theme.muted}>{t.tuneHint}</Text>
+			</Box>
+		</Box>
+	);
+}
