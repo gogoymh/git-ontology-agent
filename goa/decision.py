@@ -292,14 +292,34 @@ _STOP_CLAUSE = (
 _STOP_OBJECT = (r"\b((?:stop|cancel|abort|drop|forget(?: about)?|never ?mind)"
                 r"(?: (?:working on|planning|looking for|searching for|checking))?)((?: [^\s,.!?;~]+)+)")
 _JOINS = frozenset("the a an my our your that this to in for of on".split())
+# Bilingual domain aliases expanded only from words that actually appear in an open request.
+_BILINGUAL_ALIASES: Tuple[frozenset, ...] = (
+    frozenset(("부산", "busan")),
+    frozenset(("대구", "daegu")),
+    frozenset(("출장", "여행", "trip", "travel", "business")),
+    frozenset(("일정", "계획", "plan", "itinerary", "schedule")),
+    frozenset(("회의", "미팅", "meeting")),
+)
+
+
+def _expand_aliases(own: Set[str]) -> Set[str]:
+    """Expand an open request's words with matching bilingual domain aliases."""
+    expanded = set(own)
+    stems = {re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) for w in own}
+    for group in _BILINGUAL_ALIASES:
+        if stems & group:
+            expanded.update(group)
+    return expanded
 
 
 def _as_it(text: str, own: Set[str]) -> str:
     """`text` with the words of an open request said as "it" where a stop would name them: after an
     English stop verb ("cancel the busan trip" -> "cancel it"), and around a Korean one ("부산 출장 취소해줘")."""
+    known_words = _expand_aliases(own)
+
     def known(word: str) -> bool:
         word = re.sub(r"['’]s$", "", word)
-        return word in own or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", word) in own
+        return word in known_words or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", word) in known_words
 
     def obj(m) -> str:
         words, n = m.group(2).split(), 0
@@ -322,6 +342,7 @@ def _stopped(text: str, names: Iterable[str] = ()) -> Optional[int]:
 
     `names` are the open requests in their own words. One that is itself about stopping something
     ("cancel my hotel booking") is not named by saying those words again."""
+    text = text.lower()
     if re.search(_STOP_CLAUSE, text):
         return -1
     for i, name in enumerate(names):

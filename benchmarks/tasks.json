@@ -228,6 +228,36 @@
       "clarify_reply": "별도로 처리해줘",
       "expected_post_clarify_relation": "k3",
       "tags": ["ko", "clarify"]
+    },
+    {
+      "id": "rel_k1_budget_500k_mixed",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "keep the budget under 500k won please",
+      "expected_relation": "k1",
+      "tags": ["ko", "en", "mixed", "k1", "supplement"]
+    },
+    {
+      "id": "rel_k4_cancel_mixed_ko_en",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "cancel Busan trip please",
+      "expected_relation": "k4",
+      "tags": ["ko", "en", "mixed", "k4", "cancel"]
+    },
+    {
+      "id": "rel_k4_cancel_mixed_en_ko",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan my Busan business trip next week", "ticks": 2}
+      ],
+      "followup": "Busan 출장 취소해줘",
+      "expected_relation": "k4",
+      "tags": ["en", "ko", "mixed", "k4", "cancel"]
     }
   ],
   "invalidation_cases": [

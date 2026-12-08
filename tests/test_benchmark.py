@@ -192,6 +192,52 @@ class HeadlessRunnerTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 urllib.request.urlopen("https://example.com")
 
+    def test_git_metadata_base_commit_fallback_order(self) -> None:
+        calls = []
+
+        def fake_git(*args: str) -> str:
+            calls.append(args)
+            if args == ("rev-parse", "HEAD"):
+                return "head111"
+            if args == ("rev-parse", "--short", "HEAD"):
+                return "head111"
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "HEAD"
+            if args == ("rev-parse", "--verify", "origin/preconquer-gogoymh^{commit}"):
+                return "orig222"
+            return ""
+
+        orig = bench._git_output
+        bench._git_output = fake_git
+        try:
+            meta = bench._git_metadata("preconquer-gogoymh")
+        finally:
+            bench._git_output = orig
+        self.assertEqual(meta["base_commit"], "orig222")
+        verify_refs = [c[2] for c in calls if len(c) == 3 and c[:2] == ("rev-parse", "--verify")]
+        self.assertEqual(verify_refs, ["preconquer-gogoymh^{commit}", "origin/preconquer-gogoymh^{commit}"])
+
+        calls.clear()
+
+        def fake_git_head_only(*args: str) -> str:
+            calls.append(args)
+            if args in (("rev-parse", "HEAD"), ("rev-parse", "--verify", "HEAD")):
+                return "head111"
+            if args == ("rev-parse", "--short", "HEAD"):
+                return "head111"
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "HEAD"
+            return ""
+
+        bench._git_output = fake_git_head_only
+        try:
+            meta = bench._git_metadata("preconquer-gogoymh")
+        finally:
+            bench._git_output = orig
+        self.assertEqual(meta["base_commit"], "head111")
+        verify_refs = [c[2] for c in calls if len(c) == 3 and c[:2] == ("rev-parse", "--verify")]
+        self.assertEqual(verify_refs, ["preconquer-gogoymh^{commit}", "origin/preconquer-gogoymh^{commit}", "HEAD"])
+
 
 class BaselineRecordTest(unittest.TestCase):
     def test_baseline_file_metadata_and_schema(self) -> None:

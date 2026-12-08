@@ -92,5 +92,42 @@ class Particle(Budget):
             self.assertEqual(i18n.josa(word, "으로/로"), want)
 
 
+class KSuffix(Budget):
+    def test_k_abbreviated_money_formats(self):
+        for text, want in (
+                ("keep the budget under 500k won please", 500000),
+                ("₩500k", 500000),
+                ("KRW 500k", 500000),
+                ("500k원", 500000),
+                ("예산은 500k 이하로", 500000),
+                ("budget under 500k", 500000),
+                ("450.5k won", 450500),
+                ("from 500k to 600k", 600000),
+                ("from 500k won to 600k won", 600000),
+                ("500k에서 600k으로 바꿔줘", 600000),
+                ("500k 말고 600k으로 해줘", 600000),
+                ("budget: not 500k, make it 600k", 600000),
+                ("600k won, not 500k won", 600000)):
+            with self.subTest(text=text):
+                self.assertEqual(parse_money(text), want)
+
+    def test_k_negated_and_non_budget_expressions_are_ignored(self):
+        for text in ("2k resolution", "5km", "4k video", "budget for 2k resolution monitor",
+                     "upgrade from 2k to 4k resolution", "not 500k", "500k 말고",
+                     "budget not 500k", "예산 500k 말고", "not 500k won"):
+            with self.subTest(text=text):
+                self.assertIsNone(parse_money(text))
+
+    def test_mixed_language_k_budget_supplements_open_trip(self):
+        for lang, text, want in (
+                ("ko", "keep the budget under 500k won please", "50만원"),
+                ("ko", "예산은 500k 이하로", "50만원"),
+                ("en", "budget under 500k", "₩500,000")):
+            with self.subTest(lang=lang, text=text):
+                budget, replies = self.planned(lang, text)
+                self.assertEqual(budget, want)
+                self.assertEqual(replies[0].relation, "k1")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -225,6 +225,28 @@ class RealCancels(Base):
         self.assertIn("k4 cancel", out)
         self.assertNotIn("Agent (final)", out)
 
+    def test_mixed_language_cancel_classifies_as_k4(self):
+        for lang, texts in (
+                ("ko", ("cancel Busan trip please", "Cancel the Busan trip", "stop Busan travel",
+                        "cancel the Busan itinerary")),
+                ("en", ("Busan 출장 취소해줘", "부산 출장 취소해줘", "Busan 여행 그만해",
+                        "부산 trip 취소해줘"))):
+            agent = self.working(lang)
+            for text in texts:
+                with self.subTest(lang=lang, text=text):
+                    self.assertEqual(self.judged(agent, text), ("k4", True, "req/1"))
+
+    def test_mixed_language_guards_do_not_cancel(self):
+        for lang, texts in (
+                ("ko", ("cancel my hotel booking", "How do I cancel the trip?",
+                        "Cancel the meeting with Kim tomorrow", "Cancel the hotel in Busan")),
+                ("en", ("호텔 예약 취소해줘", "회의 취소해줘", "코피는 어떻게 멈춰?",
+                        "출장 취소하면 어떻게 돼?", "부산 숙소 취소해줘"))):
+            agent = self.working(lang)
+            for text in texts:
+                with self.subTest(lang=lang, text=text):
+                    self.assertNotEqual(self.judged(agent, text)[0], "k4")
+
 
 if __name__ == "__main__":
     unittest.main()

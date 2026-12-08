@@ -83,7 +83,25 @@ _TELL = (r"^\W*(?:(?:please|hey|ok|okay|oh|so|and|also|then|now|just|actually|(?
          r"|(?<!면 )(?:알려|말해|보여|확인해) ?[줘주줄달봐]|알아봐")
 _PLANS = r"\bplan(?:s|ned|ning)?\b|itinerar|schedul|일정|계획|(?<![가-힣])짜"   # not "plane", not "진짜"
 # What a message can set on the plan: a city, or an amount of money.
-_MONEY = r"(?:₩|krw\s*)\d[\d,]*|\d[\d,.]*\s*(?:만\s*원?|won|krw|원)"
+_K_NUM = r"\d[\d,.]*k(?![a-z])"
+_NON_BUDGET_K = (
+    r"(?!\s*(?:resolution|display|monitor|screen|tv|video|image|photo|pixels?|run|race|marathon|walk"
+    r"|hz|rpm|bytes?|followers|users|views|lines|tokens|해상도|모니터|화면|영상|마라톤)\b)"
+)
+_BUDGET_CUE = (
+    r"예산|비용|경비|금액|한도|총액|합계"
+    r"|\b(?:budget|cost|spend(?:ing)?|cap|limit|price|expense|total)\b"
+)
+_MONEY_EXPLICIT = (
+    rf"(?:₩|krw\s*)\d[\d,.]*(?:k(?![a-z]))?(?:\s*(?:won|krw|원))?"
+    rf"|{_K_NUM}\s*(?:won|krw|원)"
+    r"|\d[\d,.]*\s*(?:만\s*원?|won|krw|원)"
+)
+_MONEY_K_CTX = (
+    rf"{_K_NUM}{_NON_BUDGET_K}(?=\s*(?:예산|이하|이내|정도|안|짜리|에서|으로|로|까지|말고|아니라|아니고))"
+    rf"|(?:\b(?:budget|cap|limit|under|below|within|up to|at most)\s+(?:(?:is|of|at)\s+)?){_K_NUM}{_NON_BUDGET_K}"
+)
+_MONEY = rf"{_MONEY_EXPLICIT}|{_MONEY_K_CTX}"
 _VALUE = "|".join(n for c in CITIES.values() for n in c["names"]) + "|" + _MONEY
 # Words that may stand between "not", "from" or "to" and the amount they lead to ("from a budget of 500,000 won").
 _LEAD = r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\s+)*"
@@ -91,9 +109,10 @@ _LEAD = r"(?:(?:a|an|the|my|our|just|budget|of|under|below|within|around|about)\
 # after and is marked as that ("50만원에서 60만원으로", "from 500,000 won to 600,000 won"). With no such amount
 # after it the first one stands: "50만원 안에서 잡아줘" caps the budget, and "50만원에서 10만원 더" names a
 # difference, not a new budget.
-_MOVED = (rf"(?:{_MONEY})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\s*에서"
-          rf"(?=.*?(?:{_MONEY})(?:\s*(?:원|이하|이내|정도|안|사이))*\s*(?:으로|로|까지))"
-          rf"|\bfrom\s+{_LEAD}(?:{_MONEY})(?:\s*(?:won|krw|원))?(?=.*?\bto\s+{_LEAD}(?:{_MONEY}))")
+_MOVED_AMT = rf"{_MONEY}|{_K_NUM}{_NON_BUDGET_K}"
+_MOVED = (rf"(?:{_MOVED_AMT})(?:\s*(?:원|예산|이하|이내|정도|안|짜리))*\s*에서"
+          rf"(?=.*?(?:{_MOVED_AMT})(?:\s*(?:원|이하|이내|정도|안|사이))*\s*(?:으로|로|까지))"
+          rf"|\bfrom\s+{_LEAD}(?:{_MOVED_AMT})(?:\s*(?:won|krw|원))?(?=.*?\bto\s+{_LEAD}(?:{_MOVED_AMT}))")
 # A city the message moves the trip away from, with the word that says so: one another city takes the place of
 # ("change Busan to Daegu", "replace Busan with Daegu"), one "대신" sets aside ("부산 대신", not the 대신동 in
 # Busan), or one left when another city comes after and is marked as where it moves to ("부산에서 대구로",
@@ -191,7 +210,9 @@ def _asks(t: str) -> bool:
     if not (re.search(_QUESTION, t) or re.search(_TELL, t)) or re.search(_PLANS, t):
         return False
     # a city or an amount the message moves away from is no part of what it sets ("50만원에서 60만원으로 바꿔줄래?")
-    rest, named = re.subn(_VALUE, " ", re.sub(_MOVED, " ", re.sub(_LEFT, " ", t)))
+    cleaned, moved = re.subn(_MOVED, " ", re.sub(_LEFT, " ", t))
+    value_pat = rf"{_VALUE}|{_K_NUM}{_NON_BUDGET_K}" if (moved or re.search(_BUDGET_CUE, cleaned)) else _VALUE
+    rest, named = re.subn(value_pat, " ", cleaned)
     if not named:
         return True
     if re.fullmatch(_PROPOSAL, rest):
@@ -210,13 +231,39 @@ def parse_money(text: str) -> Optional[int]:
     t, moved = re.subn(_MOVED, " ", text.lower().replace(",", ""))
     if moved:
         _log.debug("money: moved away from, not read: %s", text)
-    for pattern, unit in ((r"(\d+(?:\.\d+)?)\s*만\s*원?", 10000),
-                          (r"(?:₩|krw\s*)(\d+)(?:\s*(?:won|krw|원))?|(\d+)\s*(?:won|krw|원)", 1)):
-        for m in re.finditer(pattern, t):
-            if re.match(_DROPPED_AFTER, t[m.end():]) or re.search(_DROPPED_BEFORE, t[:m.start()]):
-                _log.debug("money: turned down, not read: %s", m.group(0))
-                continue
-            return int(float(next(g for g in m.groups() if g)) * unit)
+    has_budget_ctx = bool(moved or re.search(_BUDGET_CUE, t))
+    candidates: List[Tuple[int, int, int, str]] = []  # (start, -end, value, raw)
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*만\s*원?", t):
+        candidates.append((m.start(), -m.end(), int(float(m.group(1)) * 10000), m.group(0)))
+    for m in re.finditer(
+        r"(?:₩|krw\s*)(\d+(?:\.\d+)?)k(?![a-z])(?:\s*(?:won|krw|원))?|(\d+(?:\.\d+)?)k(?![a-z])\s*(?:won|krw|원)",
+        t,
+    ):
+        num = next(g for g in m.groups() if g)
+        candidates.append((m.start(), -m.end(), int(float(num) * 1000), m.group(0)))
+    for m in re.finditer(
+        r"(?:₩|krw\s*)(\d+)(?!\.?\d|k(?![a-z]))(?:\s*(?:won|krw|원))?|(\d+)\s*(?:won|krw|원)",
+        t,
+    ):
+        num = next(g for g in m.groups() if g)
+        candidates.append((m.start(), -m.end(), int(float(num)), m.group(0)))
+    for m in re.finditer(rf"(?<![a-z0-9.])(\d+(?:\.\d+)?)k(?![a-z]){_NON_BUDGET_K}", t):
+        if any(s <= m.start() and m.end() <= -e for s, e, _, _ in candidates):
+            continue
+        local_ctx = (
+            has_budget_ctx
+            or bool(re.match(r"\s*(?:예산|이하|이내|정도|안|짜리|에서|으로|로|까지)", t[m.end():]))
+            or bool(re.search(r"\b(?:under|below|within|up to|at most)\s+" + _LEAD + "$", t[:m.start()]))
+        )
+        if local_ctx:
+            candidates.append((m.start(), -m.end(), int(float(m.group(1)) * 1000), m.group(0)))
+
+    for start, neg_end, value, raw in sorted(candidates):
+        end = -neg_end
+        if re.match(_DROPPED_AFTER, t[end:]) or re.search(_DROPPED_BEFORE, t[:start]):
+            _log.debug("money: turned down, not read: %s", raw)
+            continue
+        return value
     return None
 
 

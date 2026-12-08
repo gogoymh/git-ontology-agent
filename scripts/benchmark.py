@@ -120,7 +120,11 @@ def _git_metadata(base_branch: str = "preconquer-gogoymh") -> Dict[str, Any]:
     commit = _git_output("rev-parse", "HEAD")
     short_commit = _git_output("rev-parse", "--short", "HEAD")
     branch = _git_output("rev-parse", "--abbrev-ref", "HEAD")
-    base_commit = _git_output("rev-parse", "--verify", f"{base_branch}^{{commit}}")
+    base_commit = ""
+    for ref in (f"{base_branch}^{{commit}}", f"origin/{base_branch}^{{commit}}", "HEAD"):
+        base_commit = _git_output("rev-parse", "--verify", ref)
+        if base_commit:
+            break
     dirty = bool(_git_output("status", "--porcelain"))
     return {
         "commit": commit,
