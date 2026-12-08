@@ -10,9 +10,11 @@ Tests and `--mock` swap `runner`, so this path runs with no binary and no networ
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -25,6 +27,7 @@ _log = log.get("oauth")
 
 TIMEOUT = 300.0
 WORK_TIMEOUT = 900.0   # a work step that edits files and runs commands takes longer than a reply
+KILL_GRACE = 0.5       # seconds after SIGTERM before escalating to SIGKILL on a cancelled CLI
 READ_TOOLS = ("Read", "Glob", "Grep")   # what a work step may use in the user's folder when writing is off
 WORK_TOOLS = READ_TOOLS + ("Edit", "Write", "Bash")   # reading and changing the folder, and running its commands
 MAX_TURNS = 32
@@ -175,6 +178,116 @@ def _line_handler(sink: Optional[ProgressCallback]) -> Optional[Callable[[str], 
     return handle
 
 
+class Cancelled(Exception):
+    """Raised when an in-flight CLI or model call is aborted because its task was cancelled or changed."""
+
+
+_current_cancel: contextvars.ContextVar[Optional["CancelToken"]] = contextvars.ContextVar("goa_cancel", default=None)
+
+
+def current_cancel() -> Optional["CancelToken"]:
+    """The CancelToken active in the current execution context, or None."""
+    return _current_cancel.get()
+
+
+@contextlib.contextmanager
+def cancel_scope(token: Optional["CancelToken"]) -> Iterator[Optional["CancelToken"]]:
+    """Bind `token` as the active cancellation scope for CLI/model calls in this context."""
+    tok = _current_cancel.set(token)
+    try:
+        yield token
+    finally:
+        _current_cancel.reset(tok)
+
+
+def _terminate_proc(p: subprocess.Popen, force: bool = False) -> None:
+    """Send SIGTERM (or SIGKILL when `force=True`) to `p` and its process group if still running."""
+    if p.poll() is not None:
+        return
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    if os.name != "nt":
+        try:
+            os.killpg(p.pid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+    try:
+        p.kill() if force else p.terminate()
+    except OSError:
+        pass
+
+
+class CancelToken:
+    """Thread-safe cancellation handle for an in-flight work step.
+
+    CLI subprocesses started while this token is active via `cancel_scope()` register here.
+    Calling `cancel()` immediately terminates all registered process groups and escalates to
+    SIGKILL after `KILL_GRACE` seconds if any ignore SIGTERM."""
+
+    def __init__(self, label: str = ""):
+        self.label = label
+        self.reason = ""
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._procs: List[subprocess.Popen] = []
+        self._timers: Dict[int, threading.Timer] = {}
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._event.wait(timeout)
+
+    def register(self, p: subprocess.Popen) -> None:
+        with self._lock:
+            if not self._event.is_set():
+                self._procs.append(p)
+                return
+            reason = self.reason or "cancelled"
+        _log.info("killing newly started CLI pid=%s for %s (%s)", p.pid, self.label or "step", reason)
+        _terminate_proc(p, force=False)
+        try:
+            p.wait(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            _terminate_proc(p, force=True)
+            try:
+                p.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        raise Cancelled(reason)
+
+    def unregister(self, p: subprocess.Popen) -> None:
+        with self._lock:
+            if p in self._procs:
+                self._procs.remove(p)
+            timer = self._timers.pop(id(p), None)
+        if timer is not None:
+            timer.cancel()
+
+    def cancel(self, reason: str = "") -> bool:
+        """Mark cancelled and immediately terminate registered CLI processes. Returns True on first cancel."""
+        with self._lock:
+            if self._event.is_set():
+                return False
+            self.reason = reason or "cancelled"
+            self._event.set()
+            procs = list(self._procs)
+            for p in procs:
+                if p.poll() is None:
+                    timer = threading.Timer(KILL_GRACE, _terminate_proc, args=(p, True))
+                    timer.daemon = True
+                    self._timers[id(p)] = timer
+                    timer.start()
+        if procs:
+            _log.info("cancelling %d running CLI process(es) for %s (%s)", len(procs),
+                      self.label or "step", self.reason)
+        for p in procs:
+            _terminate_proc(p, force=False)
+        return True
+
+
 def binary(tool: str) -> str:
     """`claude` or `codex`, overridable with GOA_CLAUDE_BIN / GOA_CODEX_BIN."""
     return os.environ.get(f"GOA_{tool.upper()}_BIN") or tool
@@ -182,30 +295,34 @@ def binary(tool: str) -> str:
 
 def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict[str, str],
                 on_line: Optional[Callable[[str], None]] = None) -> Tuple[int, str, str]:
+    token = current_cancel()
+    if token is not None and token.is_cancelled():
+        raise Cancelled(token.reason or "cancelled")
     exe = shutil.which(argv[0])
     if not exe:
         tool = "codex" if "codex" in os.path.basename(argv[0]) else "claude"
         raise RuntimeError(f"{argv[0]} is not installed. Install it: {INSTALL[tool]}")
-    proc = subprocess.Popen(
-        [exe, *argv[1:]],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        cwd=cwd,
-        env=env,
-    )
+    popen_kw: Dict[str, Any] = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "bufsize": 1,
+        "cwd": cwd,
+        "env": env,
+    }
+    if os.name != "nt":
+        popen_kw["start_new_session"] = True
+    proc = subprocess.Popen([exe, *argv[1:]], **popen_kw)
+    if token is not None:
+        token.register(proc)
     out_lines: List[str] = []
     err_lines: List[str] = []
     timed_out = threading.Event()
 
     def _kill() -> None:
         timed_out.set()
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        _terminate_proc(proc, force=True)
 
     def _feed_stdin() -> None:
         assert proc.stdin is not None
@@ -238,17 +355,29 @@ def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict
     err_reader.start()
     try:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            out_lines.append(line)
-            if on_line is not None:
+        try:
+            for line in proc.stdout:
+                out_lines.append(line)
+                if on_line is not None:
+                    try:
+                        on_line(line)
+                    except Exception as exc:
+                        _log.debug("on_line callback ignored error: %s", exc)
+            proc.wait()
+        except OSError:
+            if token is not None and token.is_cancelled():
+                _terminate_proc(proc, force=True)
                 try:
-                    on_line(line)
-                except Exception as exc:
-                    _log.debug("on_line callback ignored error: %s", exc)
-        proc.wait()
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise Cancelled(token.reason or "cancelled") from None
+            raise
     finally:
         if timer:
             timer.cancel()
+        if token is not None:
+            token.unregister(proc)
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None:
                 try:
@@ -258,6 +387,8 @@ def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict
         writer.join(timeout=2.0)
         err_reader.join(timeout=2.0)
     out_text, err_text = "".join(out_lines), "".join(err_lines)
+    if token is not None and token.is_cancelled():
+        raise Cancelled(token.reason or "cancelled")
     if timed_out.is_set():
         _log.warning("sign-in CLI timed out after %.1fs: %s", timeout, argv[0])
         raise subprocess.TimeoutExpired([exe, *argv[1:]], timeout, output=out_text, stderr=err_text)
@@ -356,10 +487,15 @@ class ClaudeCode(LLM):
 
     def complete(self, system, prompt, schema=None, max_tokens=1024, folder="",
                  on_progress: Optional[ProgressCallback] = None):
+        token = current_cancel()
+        if token is not None and token.is_cancelled():
+            raise Cancelled(token.reason or "cancelled")
         argv = self.command(system, schema, folder)
         sink = on_progress or _current_progress()
         code, out, err = _run(argv, prompt, WORK_TIMEOUT if folder else TIMEOUT, folder or _cwd(),
                               _env("claude"), on_line=_line_handler(sink))
+        if token is not None and token.is_cancelled():
+            raise Cancelled(token.reason or "cancelled")
         data = self._result(out)
         if not data or data.get("is_error") or code != 0:
             why = data.get("result") or _tail(err) or _tail(out) or f"exit {code}"
@@ -420,6 +556,9 @@ class Codex(LLM):
 
     def complete(self, system, prompt, schema=None, max_tokens=1024, folder="",
                  on_progress: Optional[ProgressCallback] = None):
+        token = current_cancel()
+        if token is not None and token.is_cancelled():
+            raise Cancelled(token.reason or "cancelled")
         with tempfile.TemporaryDirectory(prefix="goa-codex-") as d:
             out_file, schema_file = os.path.join(d, "reply.txt"), ""
             if schema:
@@ -430,6 +569,8 @@ class Codex(LLM):
             sink = on_progress or _current_progress()
             code, out, err = _run(argv, self.stdin(system, prompt), WORK_TIMEOUT if folder else TIMEOUT,
                                   folder or _cwd(), _env("codex"), on_line=_line_handler(sink))
+            if token is not None and token.is_cancelled():
+                raise Cancelled(token.reason or "cancelled")
             text = ""
             if os.path.isfile(out_file):
                 with open(out_file, encoding="utf-8") as f:

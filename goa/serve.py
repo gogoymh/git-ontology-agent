@@ -308,6 +308,8 @@ class Server:
                 reasons.append(f"{n} message{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} not applied")
             gave_up = "; ".join(reasons)
         self.stop.set()
+        if (quit_now or gave_up) and hasattr(self.agent, "cancel_inflight"):
+            self.agent.cancel_inflight("serve quit" if quit_now else "serve stopped")
         worker.join(timeout=STOP_WAIT)
         self.tasks()
         if gave_up:  # like a failed `goa ask --json`: the last line is an error, no `done`, exit code 1

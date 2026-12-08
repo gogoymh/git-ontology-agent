@@ -84,8 +84,13 @@ def post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: 
               retries: int = 2) -> Dict[str, Any]:
     """POST JSON with retry on 429/5xx. A 429 waits until the advertised reset (at most MAX_WAIT).
     Never logs request headers (they hold keys)."""
+    from . import oauth
+
     where = url.split("?")[0]
+    token = oauth.current_cancel()
     for attempt in range(retries + 1):
+        if token is not None and token.is_cancelled():
+            raise oauth.Cancelled(token.reason or "cancelled")
         started = time.monotonic()
         try:
             out = transport(url, headers, body, timeout)
@@ -101,5 +106,9 @@ def post_json(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: 
             if e.status == 429:
                 _log.warning("POST %s rate limited, waiting %.1f s (%s)", where, wait,
                              "until the advertised reset" if hint is not None else "no reset hint, backoff")
-            time.sleep(wait)
+            if token is not None:
+                if token.wait(wait):
+                    raise oauth.Cancelled(token.reason or "cancelled") from None
+            else:
+                time.sleep(wait)
     raise AssertionError("unreachable")

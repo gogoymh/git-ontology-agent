@@ -23,6 +23,7 @@ from . import i18n, log, oauth, recent, tuning
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
+from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
@@ -92,7 +93,7 @@ class Agent:
         self.lang = i18n.detect(lang)
         self.workspace_dir = workspace(repo)
         self.worktrees = WorktreeManager(self.repo.path, self.workspace_dir)
-        self._inflight: Dict[int, int] = {}
+        self._wt_inflight: Dict[int, int] = {}
         self._discard_pending: Dict[int, Worktree] = {}
         self.skills = skills or default_skills(self.llm, self.lang, self.workspace_dir)
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
@@ -119,6 +120,9 @@ class Agent:
             self.pending = self._restore_pending(answered)
         self._incoming: Optional[Tuple[str, str]] = None
         self._progressed = False
+        self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
+        self._answering = 0    # merge answers currently being written outside self.lock
+        self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
         self._close_unopened(answered)
@@ -131,6 +135,7 @@ class Agent:
         """Reset this conversation to a fresh empty repository while keeping model, effort, and workspace.
         If the conversation had answers, archive a copy first so `/resume` can bring it back."""
         with self.lock:
+            self.cancel_inflight("conversation cleared")
             active_wts = [t.worktree for t in self.tasks if t.worktree is not None]
             active_wts += list(self._discard_pending.values())
             self._discard_pending.clear()
@@ -178,6 +183,7 @@ class Agent:
             self._turns.clear()
             self._incoming = None
             self._progressed = False
+            self._gen += 1
             self.answers.clear()
             self.n = 0
             self.clock = 0
@@ -217,44 +223,50 @@ class Agent:
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self) -> List[Answer]:
-        """Run one unit of work on every open request in parallel; merge the ones that are done."""
+        """Run one unit of work on every open request in parallel; merge the ones that are done.
+
+        Model calls (`run_step`, merge conflict checks, answer prose) run outside `self.lock` so a user
+        message sent mid-work (`submit`) is handled at once instead of waiting for the step to finish.
+        Commits re-acquire `self.lock` and discard any result whose branch or conversation moved meanwhile."""
         with self.lock:
             self._progressed = False
+            gen = self._gen
             open_ = self.open_tasks()
             if not open_:
                 self.repo.pack_loose()
                 return []
-            snapshots: List[Tuple[Task, Optional[str], State, int, str]] = []
+            snapshots: List[Tuple[Task, Optional[str], State, int, str, CancelToken]] = []
             for task in open_:
-                if self._inflight.get(task.n, 0) > 0:
+                if self._wt_inflight.get(task.n, 0) > 0:
                     continue
                 head = self.repo.rev(task.branch)
                 state = self.repo.read_state(task.branch)
-                self.clock += 1
-                step_clock = self.clock
+                step_clock = self.clock + 1
                 folder = task.worktree.workdir if task.worktree else ""
-                self._inflight[task.n] = self._inflight.get(task.n, 0) + 1
-                snapshots.append((task, head, state, step_clock, folder))
+                self._wt_inflight[task.n] = self._wt_inflight.get(task.n, 0) + 1
+                token = self._start_inflight(task.branch, f"{task.branch} step")
+                snapshots.append((task, head, state, step_clock, folder, token))
 
         if not snapshots:
             return []
 
-        def _run_one(item: Tuple[Task, Optional[str], State, int, str]):
-            task, head, state, step_clock, folder = item
+        def _run_one(item: Tuple[Task, Optional[str], State, int, str, CancelToken]):
+            task, head, state, step_clock, folder, token = item
             try:
-                with oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
+                with cancel_scope(token), oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
                     claims = task.skill.run_step(state, task.req, step_clock, folder)
                 return task, head, state, claims, None
             except BaseException as exc:
                 return task, head, state, None, exc
             finally:
                 with self.lock:
-                    left = self._inflight.get(task.n, 1) - 1
+                    self._finish_inflight(task.branch, token)
+                    left = self._wt_inflight.get(task.n, 1) - 1
                     if left <= 0:
-                        self._inflight.pop(task.n, None)
+                        self._wt_inflight.pop(task.n, None)
                         pending_wt = self._discard_pending.pop(task.n, None)
                     else:
-                        self._inflight[task.n] = left
+                        self._wt_inflight[task.n] = left
                         pending_wt = None
                 if pending_wt is not None:
                     self.worktrees.discard(pending_wt)
@@ -266,10 +278,30 @@ class Agent:
                 results = list(pool.map(_run_one, snapshots))
 
         out: List[Answer] = []
+        to_merge: List[Task] = []
         first_err: Optional[BaseException] = None
         with self.lock:
+            if self._gen != gen:
+                return out
             for task, snap_head, state, claims, err in results:
+                if isinstance(err, Cancelled):
+                    if task.status != "open":
+                        _log.info("interrupted step for %s: task is now %s (%s)", task.branch, task.status, err)
+                        continue
+                    if self.repo.rev(task.branch) != snap_head:
+                        _log.info("interrupted stale step for %s: branch advanced during work (%s)", task.branch, err)
+                        self._progressed = True
+                        continue
+                    _log.info("interrupted step for %s (%s)", task.branch, err)
+                    continue
                 if err is not None:
+                    if task.status != "open":
+                        _log.info("discarding failed step for %s (task is now %s): %s", task.branch, task.status, err)
+                        continue
+                    if self.repo.rev(task.branch) != snap_head:
+                        _log.info("discarding failed stale step for %s (branch advanced): %s", task.branch, err)
+                        self._progressed = True
+                        continue
                     if first_err is None:
                         first_err = err
                     continue
@@ -283,8 +315,10 @@ class Agent:
                     self._progressed = True
                     continue
                 if claims:
+                    self.clock += 1
                     redo = [c.id for c in claims if state.get(c.id) is not None and state.get(c.id).status == INVALID]
                     for c in claims:
+                        c.at = self.clock
                         state.put(c)
                     main = next((c for c in claims if c.type != PROGRESS), claims[0])
                     verb = "redo" if main.id in redo else {FINDING: "find", DECISION: "decide"}.get(main.type, "update")
@@ -294,12 +328,14 @@ class Agent:
                     self._step(task.branch, subject)
                     self._progressed = True
                 elif self.pending and self.pending["target"] is task:
-                    self.clock -= 1
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 else:
-                    out += self._merge(task)
-                    self._progressed = True
-            self.repo.pack_loose()
+                    to_merge.append(task)
+        for task in to_merge:
+            out += self._merge(task, gen)
+        with self.lock:
+            if self._gen == gen:
+                self.repo.pack_loose()
         if first_err is not None:
             raise first_err
         return out
@@ -318,7 +354,30 @@ class Agent:
         return [t for t in self.tasks if t.status == "open"]
 
     def busy(self) -> bool:
-        return bool(self.open_tasks())
+        return bool(self.open_tasks()) or self._answering > 0
+
+    def cancel_inflight(self, reason: str = "stopped") -> int:
+        """Immediately abort all in-flight CLI/model calls (used on clear() and serve quit)."""
+        with self.lock:
+            tokens = [t for lst in self._inflight.values() for t in lst]
+        return sum(1 for t in tokens if t.cancel(reason))
+
+    def _start_inflight(self, key: str, label: str = "") -> CancelToken:
+        token = CancelToken(label or key)
+        self._inflight.setdefault(key, []).append(token)
+        return token
+
+    def _finish_inflight(self, key: str, token: CancelToken) -> None:
+        tokens = self._inflight.get(key)
+        if tokens and token in tokens:
+            tokens.remove(token)
+            if not tokens:
+                del self._inflight[key]
+
+    def _cancel_inflight(self, key: str, reason: str) -> int:
+        with self.lock:
+            tokens = list(self._inflight.get(key, ()))
+        return sum(1 for t in tokens if t.cancel(reason))
 
     def history(self, limit: int = 50, before: str = "") -> List[Dict[str, Any]]:
         """Conversation turns (user messages and answers) read from git in chronological order.
@@ -419,7 +478,7 @@ class Agent:
         task.worktree = None
         if wt is None:
             return
-        if self._inflight.get(task.n, 0) > 0:
+        if self._wt_inflight.get(task.n, 0) > 0:
             self._discard_pending[task.n] = wt
             _log.debug("deferring worktree discard for %s while step is in flight", task.branch)
         else:
@@ -663,6 +722,7 @@ class Agent:
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
+            self._cancel_inflight(target.branch, f"{req} cancel")
             self._discard_worktree(target)
             return [self._say("interim", {"kind": "cancel", "stopped": self._name(target), "kept": _uniq(kept)},
                               target, req, rel, conf, source_ref=f"cancelled/{target.branch}")]
@@ -687,6 +747,7 @@ class Agent:
                      for c, old in zip(claims, olds) if old is None or old.value != c.value]
             self.repo.commit_state(target.branch, state, "; ".join(parts) or f"{req}: correct",
                                    {**trailers, "Invalidates": ", ".join(invalid)})
+            self._cancel_inflight(target.branch, f"{req} correction")
             if target.skill.owns(text):
                 target.title = target.skill.title(text)
             # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
@@ -723,6 +784,7 @@ class Agent:
             state.get(req).noted = True
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
+        self._cancel_inflight(target.branch, f"{req} supplement")
         # its own words go under `noted`, and the reply only quotes them
         facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread else [])
         return [self._say("interim", facts, target, req, rel, conf)]
@@ -741,51 +803,129 @@ class Agent:
         _log.debug("supplement on %s: redoing %s, working on %s", target.branch, facts["redoing"], facts["working_on"])
         return facts
 
-    def _merge(self, task: Task) -> List[Answer]:
-        base = self.repo.merge_base("main", task.branch)
-        merged, conflicts = merge3(self.repo.read_state(base), self.repo.read_state("main"),
-                                   self.repo.read_state(task.branch), self._intent_changed,
-                                   self.policy["intent_change"])
-        wt_conflict = ""
-        if task.worktree is not None:
-            wt = task.worktree
-            task.worktree = None
-            res = self.worktrees.merge(wt, title=task.title)
-            if res.status == "conflict":
-                self.clock += 1
-                files_str = ", ".join(res.files) if res.files else "workspace files"
-                wt_conflict = f"{files_str} ({res.branch})"
-                merged.put(Claim(
-                    f"worktree.conflict.{task.n}", DECISION,
-                    f"merge conflict on {files_str} (kept on branch {res.branch})",
-                    task.req, CONFLICT, [], f"file merge ({files_str})", self.clock,
-                    alternatives=["keep current workspace", f"apply branch {res.branch}"],
-                ))
-        sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
-            "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
-            "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
-            "Worktree-Conflict": wt_conflict,
-            "Decision-Model": self.decision.name if conflicts else ""})
-        task.status = "merged"
+    def _merge(self, task: Task, gen: Optional[int] = None) -> List[Answer]:
+        with self.lock:
+            if gen is None:
+                gen = self._gen
+            if self._gen != gen or task.status != "open":
+                return []
+            if self.pending and self.pending["target"] is task:
+                _log.debug("holding merge of %s while clarification is pending", task.branch)
+                return []
+            main_head = self.repo.rev("main")
+            branch_head = self.repo.rev(task.branch)
+            base = self.repo.merge_base("main", task.branch)
+            base_state = self.repo.read_state(base)
+            main_state = self.repo.read_state("main")
+            branch_state = self.repo.read_state(task.branch)
+            threshold = self.policy["intent_change"]
+            token = self._start_inflight(task.branch, f"{task.branch} merge")
+        try:
+            with cancel_scope(token):
+                merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
+        except Cancelled as e:
+            with self.lock:
+                if self._gen != gen or task.status != "open":
+                    _log.info("interrupted merge for %s: task is now %s (%s)", task.branch, task.status, e)
+                    return []
+                if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
+                    _log.info("interrupted stale merge for %s: refs advanced (%s)", task.branch, e)
+                    self._progressed = True
+                    return []
+                _log.info("interrupted merge for %s (%s)", task.branch, e)
+                return []
+        except Exception as e:
+            with self.lock:
+                if self._gen != gen or task.status != "open":
+                    _log.info("discarding failed merge for %s (task is now %s): %s", task.branch, task.status, e)
+                    return []
+                if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
+                    _log.info("discarding failed stale merge for %s (refs advanced): %s", task.branch, e)
+                    self._progressed = True
+                    return []
+            raise
+        finally:
+            with self.lock:
+                self._finish_inflight(task.branch, token)
+        pending_answers: List[Tuple[str, Dict[str, Any], str, str, float, str, str]] = []
+        with self.lock:
+            if self._gen != gen:
+                return []
+            if task.status != "open":
+                _log.info("discarding merge for %s: task is now %s", task.branch, task.status)
+                return []
+            if self.pending and self.pending["target"] is task:
+                _log.debug("holding merge of %s while clarification is pending", task.branch)
+                return []
+            if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
+                _log.info("discarding stale merge for %s: refs advanced during merge", task.branch)
+                self._progressed = True
+                return []
+            wt_conflict = ""
+            if task.worktree is not None:
+                wt = task.worktree
+                task.worktree = None
+                res = self.worktrees.merge(wt, title=task.title)
+                if res.status == "conflict":
+                    self.clock += 1
+                    files_str = ", ".join(res.files) if res.files else "workspace files"
+                    wt_conflict = f"{files_str} ({res.branch})"
+                    merged.put(Claim(
+                        f"worktree.conflict.{task.n}", DECISION,
+                        f"merge conflict on {files_str} (kept on branch {res.branch})",
+                        task.req, CONFLICT, [], f"file merge ({files_str})", self.clock,
+                        alternatives=["keep current workspace", f"apply branch {res.branch}"],
+                    ))
+            sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
+                "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
+                "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
+                "Worktree-Conflict": wt_conflict,
+                "Decision-Model": self.decision.name if conflicts else ""})
+            task.status = "merged"
+            self._progressed = True
+            if task.independent:
+                own = self._own([task], merged)
+                ans = [(c.label or c.id, c.value) for c in merged
+                       if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
+                # an independent request gets no final answer of its own: this reply says what was only noted
+                facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
+                         "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
+                earlier = self.conversation(task.n)
+                if earlier:
+                    facts["conversation"] = earlier
+                pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
+            if not self.open_tasks():
+                roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
+                if roots:
+                    facts, req_field = self._final_facts(roots, merged)
+                    pending_answers.append(("final", facts, req_field, "", 1.0, "main", sha))
+            if pending_answers:
+                self._answering += 1
+                ans_token = self._start_inflight("__answer__", "merge answer")
+            else:
+                ans_token = None
         out: List[Answer] = []
-        if task.independent:
-            own = self._own([task], merged)
-            ans = [(c.label or c.id, c.value) for c in merged
-                   if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
-            # an independent request gets no final answer of its own: this reply says what was only noted
-            facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
-                     "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
-            earlier = self.conversation(task.n)
-            if earlier:
-                facts["conversation"] = earlier
-            out.append(self._say("interim", facts, task, task.req, "k3", 1.0, source_ref="main"))
-        if not self.open_tasks():
-            roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
-            if roots:
-                out.append(self._final(roots, merged, sha))
-        return out
+        if not pending_answers:
+            return out
+        try:
+            for kind, facts, req, rel, conf, source_ref, ans_sha in pending_answers:
+                with cancel_scope(ans_token):
+                    text = self.responder.write({**facts, "answer_type": kind})
+                with self.lock:
+                    if self._gen != gen:
+                        return out
+                    out.append(self._record_answer(kind, text, req, rel, conf, source_ref, ans_sha))
+            return out
+        except Cancelled as e:
+            _log.info("interrupted merge answer (%s)", e)
+            return out
+        finally:
+            with self.lock:
+                if ans_token is not None:
+                    self._finish_inflight("__answer__", ans_token)
+                self._answering -= 1
 
-    def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:
+    def _final_facts(self, roots: List[Task], merged: State) -> Tuple[Dict[str, Any], str]:
         reqs = {r for t in roots for r in t.requests}
         first = {t.req for t in roots}
         base = self.repo.read_state(roots[0].base)
@@ -815,7 +955,11 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-        return self._say("final", facts, roots[0], ", ".join(sorted(reqs, key=_req_num)), "", 1.0, source_ref="main", sha=sha)
+        return facts, ", ".join(sorted(reqs, key=_req_num))
+
+    def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:
+        facts, req_field = self._final_facts(roots, merged)
+        return self._say("final", facts, roots[0], req_field, "", 1.0, source_ref="main", sha=sha)
 
     # --- helpers ------------------------------------------------------------------
     def _own(self, tasks: List[Task], merged: State) -> set:
@@ -871,6 +1015,11 @@ class Agent:
             self._incoming = None
         facts = {**facts, "answer_type": kind}
         text = self.responder.write(facts)
+        return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra)
+
+    def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
+                       ref: str, sha: str, user_text: str = "",
+                       extra: Optional[Dict[str, str]] = None) -> Answer:
         source = f"{ref}@{self.repo.short(sha)}"
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
