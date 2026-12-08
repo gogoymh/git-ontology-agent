@@ -13,6 +13,7 @@ import contextlib
 import contextvars
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -288,13 +289,56 @@ class CancelToken:
         return True
 
 
+_TOOLS = ("claude", "codex")
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
+_EFFORT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+
+
+def _validate_tool(tool: str) -> str:
+    if tool not in _TOOLS:
+        raise ValueError(f"unsupported sign-in tool: {tool!r}")
+    return tool
+
+
+def _validate_binary(value: str, tool: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"empty binary for {tool}")
+    if value.startswith("-") or any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+        raise ValueError(f"invalid binary for {tool}: {value!r}")
+    return value
+
+
+def _validate_model(model: str, allow_empty: bool = False) -> str:
+    if not model and allow_empty:
+        return ""
+    if not isinstance(model, str) or not _MODEL_RE.match(model):
+        raise ValueError(f"invalid model name: {model!r}")
+    return model
+
+
+def _validate_effort(effort: str) -> str:
+    if not effort:
+        return ""
+    if not isinstance(effort, str) or not _EFFORT_RE.match(effort):
+        raise ValueError(f"invalid effort value: {effort!r}")
+    return effort
+
+
 def binary(tool: str) -> str:
     """`claude` or `codex`, overridable with GOA_CLAUDE_BIN / GOA_CODEX_BIN."""
-    return os.environ.get(f"GOA_{tool.upper()}_BIN") or tool
+    _validate_tool(tool)
+    raw = os.environ.get(f"GOA_{tool.upper()}_BIN") or tool
+    return _validate_binary(raw, tool)
 
 
 def _subprocess(argv: List[str], stdin: str, timeout: float, cwd: str, env: Dict[str, str],
                 on_line: Optional[Callable[[str], None]] = None) -> Tuple[int, str, str]:
+    if not argv or not isinstance(argv[0], str) or not argv[0]:
+        raise ValueError("empty subprocess argv")
+    if any("\x00" in str(a) for a in argv):
+        raise ValueError("subprocess argv contains NUL byte")
+    if cwd and ("\x00" in cwd or not os.path.isdir(cwd)):
+        raise ValueError(f"invalid subprocess cwd: {cwd!r}")
     token = current_cancel()
     if token is not None and token.is_cancelled():
         raise Cancelled(token.reason or "cancelled")
@@ -451,16 +495,18 @@ class ClaudeCode(LLM):
     name, offline, reads = "claude-code", False, True
 
     def __init__(self, model: str = "sonnet"):
-        self.model = model
-        self.effort = os.environ.get("GOA_CLAUDE_CODE_EFFORT", "")   # "" = Claude Code's own default; `/effort` sets it
+        self.model = _validate_model(model)
+        self.effort = _validate_effort(os.environ.get("GOA_CLAUDE_CODE_EFFORT", ""))   # "" = Claude Code's own default; `/effort` sets it
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
+        model = _validate_model(self.model)
+        effort = _validate_effort(self.effort)
         tools = ",".join(work_tools()) if folder else ""
-        argv = [binary("claude"), "-p", "--output-format", "stream-json", "--verbose", "--model", self.model,
+        argv = [binary("claude"), "-p", "--output-format", "stream-json", "--verbose", "--model", model,
                 "--system-prompt", system, "--tools", tools, "--no-session-persistence",
                 "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
-        if self.effort:
-            argv += ["--effort", self.effort]
+        if effort:
+            argv += ["--effort", effort]
         if folder:
             argv += ["--allowedTools", tools, "--max-turns", str(MAX_TURNS)]
         if schema:
@@ -534,18 +580,20 @@ class Codex(LLM):
     name, offline, reads = "codex", False, True
 
     def __init__(self, model: str = ""):
-        self.model = model or "default"
-        self._model = model
-        self.effort = os.environ.get("GOA_CODEX_EFFORT", "low")   # model_reasoning_effort; `/effort` sets it
+        self._model = _validate_model(model, allow_empty=True)
+        self.model = self._model or "default"
+        self.effort = _validate_effort(os.environ.get("GOA_CODEX_EFFORT", "low"))   # model_reasoning_effort; `/effort` sets it
 
     def command(self, out_file: str, schema_file: str = "", write: bool = False) -> List[str]:
+        model = _validate_model(self._model, allow_empty=True)
+        effort = _validate_effort(self.effort)
         sandbox = "workspace-write" if write else "read-only"
         argv = [binary("codex"), "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--sandbox", sandbox,
                 "--ignore-rules", "--color", "never", "-o", out_file]
-        if self._model:
-            argv += ["-m", self._model]
-        if self.effort:
-            argv += ["-c", f'model_reasoning_effort="{self.effort}"']
+        if model:
+            argv += ["-m", model]
+        if effort:
+            argv += ["-c", f'model_reasoning_effort="{effort}"']
         if schema_file:
             argv += ["--output-schema", schema_file]
         return argv + ["-"]
@@ -644,6 +692,7 @@ def status() -> Dict[str, Dict[str, Any]]:
 
 def login(tool: str) -> int:
     """Hand the terminal to the official sign-in flow (browser OAuth)."""
+    _validate_tool(tool)
     argv = {"claude": [binary("claude"), "auth", "login"], "codex": [binary("codex"), "login"]}[tool]
     exe = shutil.which(argv[0])
     if not exe:

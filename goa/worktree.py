@@ -13,6 +13,7 @@ Set `GOA_WORKTREE=0` to disable worktree isolation. Non-git folders fall back tr
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -23,6 +24,29 @@ from typing import Dict, List, Optional, Tuple
 from . import log
 
 _log = log.get("worktree")
+
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def _validate_req_n(n: int) -> int:
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        raise ValueError(f"invalid request number: {n!r}")
+    return n
+
+
+def _validate_branch(branch: str) -> str:
+    if (not isinstance(branch, str) or not _BRANCH_RE.match(branch)
+            or ".." in branch or "//" in branch or "/." in branch
+            or branch.endswith("/") or branch.endswith(".lock")):
+        raise ValueError(f"invalid worktree branch: {branch!r}")
+    return branch
+
+
+def _validate_sha(sha: str) -> str:
+    if not isinstance(sha, str) or not _SHA_RE.match(sha):
+        raise ValueError(f"invalid commit sha: {sha!r}")
+    return sha
 
 
 def enabled() -> bool:
@@ -102,22 +126,43 @@ class WorktreeManager:
         self._identity_args = args
         return list(args)
 
+    def _worktrees_dir(self) -> str:
+        return os.path.realpath(os.path.join(self.repo_dir, "worktrees"))
+
+    def _validate_root(self, root: str) -> str:
+        if not isinstance(root, str) or not root.strip():
+            raise ValueError("empty worktree root")
+        if root.startswith("-") or any(ord(ch) < 32 or ch == "\x7f" for ch in root):
+            raise ValueError(f"invalid worktree root: {root!r}")
+        base = self._worktrees_dir()
+        target = os.path.realpath(root)
+        try:
+            common = os.path.commonpath([base, target])
+        except ValueError as exc:
+            raise ValueError(f"worktree root outside {base}: {root!r}") from exc
+        if common != base or target == base:
+            raise ValueError(f"worktree root escapes {base}: {root!r}")
+        return root
+
     def _worktree_root(self, n: int) -> str:
+        _validate_req_n(n)
         return os.path.join(self.repo_dir, "worktrees", f"req-{n}")
 
     def _workdir(self, root: str) -> str:
         return os.path.join(root, self.relpath) if self.relpath else root
 
     def _branch_exists(self, branch: str) -> bool:
+        _validate_branch(branch)
         code, _, _ = _git(self.toplevel, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
         return code == 0
 
     def _pick_branch(self, n: int) -> str:
+        _validate_req_n(n)
         base_name = f"goa/req/{n}"
         if not self._branch_exists(base_name):
             return base_name
         # Stale branch from a previous conversation: delete it if not checked out anywhere
-        code, _, _ = _git(self.toplevel, "branch", "-D", base_name)
+        code, _, _ = _git(self.toplevel, "branch", "-D", "--", base_name)
         if code == 0:
             _log.debug("deleted stale worktree branch %s before reuse", base_name)
             return base_name
@@ -125,6 +170,7 @@ class WorktreeManager:
 
     def create(self, n: int) -> Optional[Worktree]:
         """Create an isolated git worktree branched from current HEAD for request `n`."""
+        _validate_req_n(n)
         if not self.available or not enabled():
             return None
         with self._lock:
@@ -132,13 +178,13 @@ class WorktreeManager:
             if code != 0 or not head.strip():
                 _log.warning("cannot create worktree for req/%d: %s", n, err.strip())
                 return None
-            base = head.strip()
-            root = self._worktree_root(n)
+            base = _validate_sha(head.strip())
+            root = self._validate_root(self._worktree_root(n))
             os.makedirs(os.path.dirname(root), exist_ok=True)
             if os.path.exists(root):
                 self._remove_path_unlocked(root)
-            branch = self._pick_branch(n)
-            code, _, err = _git(self.toplevel, "worktree", "add", "-b", branch, root, base)
+            branch = _validate_branch(self._pick_branch(n))
+            code, _, err = _git(self.toplevel, "worktree", "add", "-b", branch, "--", root, base)
             if code != 0:
                 _log.error("git worktree add failed for req/%d: %s", n, err.strip())
                 return None
@@ -148,11 +194,18 @@ class WorktreeManager:
 
     def restore(self, n: int, branch: str = "", root: str = "", base: str = "") -> Optional[Worktree]:
         """Reconnect an existing worktree for an open task after restart, or create one if missing."""
+        _validate_req_n(n)
+        if branch:
+            _validate_branch(branch)
+        if root:
+            self._validate_root(root)
+        if base:
+            _validate_sha(base)
         if not self.available or not enabled():
             return None
         with self._lock:
-            root = root or self._worktree_root(n)
-            branch = branch or f"goa/req/{n}"
+            root = self._validate_root(root or self._worktree_root(n))
+            branch = _validate_branch(branch or f"goa/req/{n}")
             if os.path.isdir(root):
                 code, cur, _ = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
                 if code == 0 and cur.strip() == branch:
@@ -162,6 +215,8 @@ class WorktreeManager:
                     if not base:
                         c3, h, _ = _git(root, "rev-parse", "--verify", "HEAD")
                         base = h.strip() if c3 == 0 else ""
+                    if base:
+                        _validate_sha(base)
                     wt = Worktree(n=n, branch=branch, root=root, workdir=self._workdir(root), base=base)
                     _log.info("restored worktree %s (branch %s)", wt.root, wt.branch)
                     return wt
@@ -172,6 +227,11 @@ class WorktreeManager:
 
         On merge conflict, aborts the merge in the main workspace so it stays clean and preserves `wt.branch`.
         """
+        _validate_req_n(wt.n)
+        _validate_branch(wt.branch)
+        self._validate_root(wt.root)
+        if wt.base:
+            _validate_sha(wt.base)
         if not self.available or not os.path.isdir(wt.root):
             return MergeResult("noop")
         with self._lock:
@@ -249,18 +309,22 @@ class WorktreeManager:
             _git(self.toplevel, "worktree", "prune")
 
     def _remove_path_unlocked(self, root: str) -> None:
-        code, _, _ = _git(self.toplevel, "worktree", "remove", "--force", root)
+        self._validate_root(root)
+        code, _, _ = _git(self.toplevel, "worktree", "remove", "--force", "--", root)
         if code != 0 and os.path.exists(root):
             shutil.rmtree(root, ignore_errors=True)
             _git(self.toplevel, "worktree", "prune")
 
     def _remove_unlocked(self, wt: Worktree, delete_branch: bool) -> None:
+        self._validate_root(wt.root)
         if os.path.exists(wt.root):
             self._remove_path_unlocked(wt.root)
         else:
             _git(self.toplevel, "worktree", "prune")
-        if delete_branch and wt.branch and self._branch_exists(wt.branch):
-            _git(self.toplevel, "branch", "-D", wt.branch)
+        if delete_branch and wt.branch:
+            _validate_branch(wt.branch)
+            if self._branch_exists(wt.branch):
+                _git(self.toplevel, "branch", "-D", "--", wt.branch)
         wt_dir = os.path.join(self.repo_dir, "worktrees")
         if os.path.isdir(wt_dir):
             try:

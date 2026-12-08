@@ -16,8 +16,10 @@ not acted on. `goa bench --print-config` prints the model file MultiVerse needs.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -32,6 +34,7 @@ _log = log.get("bench")
 SERVED = "goa"
 HOST, PORT = "127.0.0.1", 8777   # where MultiVerse looks for a self-served (vLLM) model
 UPSTREAM_TIMEOUT = 300.0
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB default request body cap
 
 EFFECT = {
     "": "a new request",
@@ -164,7 +167,25 @@ def _chunks(reply: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def make_server(bench: Bench, host: str = HOST, port: int = PORT) -> ThreadingHTTPServer:
+def _max_body_bytes() -> int:
+    raw = os.environ.get("GOA_BENCH_MAX_BODY_BYTES", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return MAX_BODY_BYTES
+
+
+def make_server(bench: Bench, host: str = HOST, port: int = PORT,
+                token: Optional[str] = None, max_body_bytes: Optional[int] = None) -> ThreadingHTTPServer:
+    auth_token = (token if token is not None else os.environ.get("GOA_BENCH_TOKEN", "")).strip()
+    if not auth_token:
+        auth_token = secrets.token_urlsafe(32)
+    body_limit = max_body_bytes if max_body_bytes is not None else _max_body_bytes()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *a):   # http.server prints to stderr; keep one logger
             _log.debug("http " + fmt, *a)
@@ -177,21 +198,53 @@ def make_server(bench: Bench, host: str = HOST, port: int = PORT) -> ThreadingHT
             self.end_headers()
             self.wfile.write(data)
 
+        def _authorized(self) -> bool:
+            header = self.headers.get("Authorization") or ""
+            scheme, _, supplied = header.partition(" ")
+            if scheme.lower() == "bearer" and hmac.compare_digest(supplied.strip(), auth_token):
+                return True
+            _log.warning("bench rejected unauthorized %s %s", self.command, self.path)
+            self._send(401, {"error": {"message": "unauthorized"}})
+            return False
+
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/")
+            if path in ("/health", "/v1/health", ""):
+                return self._send(200, {"status": "ok", "version": __version__})
+            if not self._authorized():
+                return
             if path in ("/v1/models", "/models"):
                 return self._send(200, {"object": "list", "data": [
                     {"id": SERVED, "object": "model", "owned_by": "goa", "created": 0}]})
-            if path in ("/health", "/v1/health", ""):
-                return self._send(200, {"status": "ok", "version": __version__})
             self._send(404, {"error": {"message": f"no route {self.path}"}})
 
         def do_POST(self):
             path = self.path.split("?")[0].rstrip("/")
             if path not in ("/v1/chat/completions", "/chat/completions"):
                 return self._send(404, {"error": {"message": f"no route {self.path}"}})
+            if not self._authorized():
+                return
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                length = 0
+            else:
+                try:
+                    length = int(raw_len.strip())
+                except ValueError:
+                    return self._send(400, {"error": {"message": "invalid Content-Length"}})
+            if length < 0:
+                return self._send(400, {"error": {"message": "invalid Content-Length"}})
+            if length > body_limit:
+                _log.warning("bench rejected oversized request (%d > %d bytes)", length, body_limit)
+                return self._send(413, {"error": {"message": f"request body exceeds {body_limit} bytes"}})
             try:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                raw = self.rfile.read(length) if length else b"{}"
+                body = json.loads(raw or b"{}")
+                if not isinstance(body, dict):
+                    return self._send(400, {"error": {"message": "request body must be a JSON object"}})
+            except ValueError:
+                return self._send(400, {"error": {"message": "invalid JSON body"}})
+            try:
                 reply = bench.complete(body)
             except http.HTTPError as e:
                 _log.error("bench upstream failed: %s", e.status)
@@ -208,7 +261,10 @@ def make_server(bench: Bench, host: str = HOST, port: int = PORT) -> ThreadingHT
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
 
-    return ThreadingHTTPServer((host, port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.auth_token = auth_token  # type: ignore[attr-defined]
+    server.max_body_bytes = body_limit  # type: ignore[attr-defined]
+    return server
 
 
 def make_upstream(spec: str, url: str = "", model: str = "") -> OpenAICompatible:
@@ -223,11 +279,12 @@ def make_upstream(spec: str, url: str = "", model: str = "") -> OpenAICompatible
     return llm
 
 
-def run(bench: Bench, host: str, port: int, ready=None) -> Tuple[str, int]:
-    server = make_server(bench, host, port)
+def run(bench: Bench, host: str, port: int, ready=None,
+        token: Optional[str] = None, max_body_bytes: Optional[int] = None) -> Tuple[str, int]:
+    server = make_server(bench, host, port, token=token, max_body_bytes=max_body_bytes)
     addr = server.server_address[:2]
-    _log.info("bench serving %s on %s:%d, upstream %s/%s", SERVED, addr[0], addr[1], bench.upstream.name,
-              bench.upstream.model)
+    _log.info("bench serving %s on %s:%d, upstream %s/%s (auth=bearer, max_body_bytes=%d)", SERVED, addr[0], addr[1],
+              bench.upstream.name, bench.upstream.model, server.max_body_bytes)  # type: ignore[attr-defined]
     if ready:
         ready(server)
     try:

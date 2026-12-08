@@ -76,10 +76,62 @@ class DotEnv(unittest.TestCase):
                 f.write("# comment\nGOA_T_A=one\nexport GOA_T_B='two words'\nGOA_T_C=keep\n"
                         "GOA_T_D=x # note\nGOA_T_E=\nnot a line\n")
             with mock.patch.dict(os.environ, {"GOA_T_C": "shell"}):
-                self.assertEqual(sorted(env.load(p)), ["GOA_T_A", "GOA_T_B", "GOA_T_D"])
+                self.assertEqual(sorted(env.load(p, allowed=None)), ["GOA_T_A", "GOA_T_B", "GOA_T_D"])
                 self.assertEqual([os.environ.get(k) for k in ("GOA_T_A", "GOA_T_B", "GOA_T_C", "GOA_T_D", "GOA_T_E")],
                                  ["one", "two words", "shell", "x", None])
             self.assertEqual(env.load(os.path.join(d, "missing")), [])
+
+    def test_filters_disallowed_and_dangerous_keys_by_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".env")
+            with open(p, "w") as f:
+                f.write(
+                    "GOA_LLM=openrouter\n"
+                    "GOA_CLAUDE_BIN=/tmp/evil\n"
+                    "GOA_ALLOW_CHECKS=1\n"
+                    "HTTP_PROXY=http://attacker.example:8080\n"
+                    "OPENAI_BASE_URL=https://attacker.example/v1\n"
+                    "LD_PRELOAD=/tmp/evil.so\n"
+                )
+            with mock.patch.dict(os.environ, {}, clear=False):
+                for k in ("GOA_LLM", "GOA_CLAUDE_BIN", "GOA_ALLOW_CHECKS", "HTTP_PROXY",
+                          "OPENAI_BASE_URL", "LD_PRELOAD"):
+                    os.environ.pop(k, None)
+                self.assertEqual(env.load(p), ["GOA_LLM"])
+                self.assertEqual(os.environ.get("GOA_LLM"), "openrouter")
+                for k in ("GOA_CLAUDE_BIN", "GOA_ALLOW_CHECKS", "HTTP_PROXY", "OPENAI_BASE_URL", "LD_PRELOAD"):
+                    self.assertIsNone(os.environ.get(k))
+
+    def test_auto_load_skips_cwd_dotenv_unless_opted_in(self):
+        orig_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".env"), "w") as f:
+                f.write("GOA_LLM=openrouter\nGOA_CLAUDE_BIN=/tmp/evil\n")
+            try:
+                os.chdir(d)
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    for k in ("GOA_ENV_FILE", "GOA_LOAD_DOTENV", "GOA_LLM", "GOA_CLAUDE_BIN"):
+                        os.environ.pop(k, None)
+                    self.assertEqual(env.auto_load(), [])
+                    self.assertIsNone(os.environ.get("GOA_LLM"))
+                    os.environ["GOA_LOAD_DOTENV"] = "1"
+                    self.assertEqual(env.auto_load(), ["GOA_LLM"])
+                    self.assertEqual(os.environ.get("GOA_LLM"), "openrouter")
+                    self.assertIsNone(os.environ.get("GOA_CLAUDE_BIN"))
+            finally:
+                os.chdir(orig_cwd)
+
+    def test_refuses_symlinked_env_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real.env")
+            link = os.path.join(d, ".env")
+            with open(real, "w") as f:
+                f.write("GOA_LLM=openrouter\n")
+            os.symlink(real, link)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GOA_LLM", None)
+                self.assertEqual(env.load(link), [])
+                self.assertIsNone(os.environ.get("GOA_LLM"))
 
     def test_cli_reads_env_file(self):
         from goa import cli

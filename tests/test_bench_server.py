@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -66,6 +67,7 @@ class Base(unittest.TestCase):
         upstream = bench.make_upstream("", self.stub.url, "stub-model")
         self.server = bench.make_server(bench.Bench(upstream, self.tmp), "127.0.0.1", 0)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.token = self.server.auth_token
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
 
     def tearDown(self):
@@ -75,9 +77,12 @@ class Base(unittest.TestCase):
         self.stub.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def post(self, body):
-        req = urllib.request.Request(self.base + "/chat/completions", json.dumps(body).encode(),
-                                     {"Content-Type": "application/json"})
+    def post(self, body, token=None):
+        headers = {"Content-Type": "application/json"}
+        tok = self.token if token is None else token
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        req = urllib.request.Request(self.base + "/chat/completions", json.dumps(body).encode(), headers)
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.read().decode()
 
@@ -100,7 +105,8 @@ class Config(unittest.TestCase):
 
 class Relay(Base):
     def test_models_lists_goa(self):
-        with urllib.request.urlopen(self.base + "/models", timeout=10) as r:
+        req = urllib.request.Request(self.base + "/models", headers={"Authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
             ids = [m["id"] for m in json.loads(r.read())["data"]]
         self.assertEqual(ids, ["goa"])
 
@@ -161,6 +167,55 @@ class Ledger(Base):
         for first in ("Email Bob the report", "Play some jazz on the speaker"):
             self.post({"model": "goa", "tools": TOOLS, "messages": [{"role": "user", "content": first}]})
         self.assertEqual(len(os.listdir(self.tmp)), 2)
+
+
+class Security(Base):
+    def test_missing_or_wrong_token_rejected_with_401(self):
+        for tok in ("", "wrong-token"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.post({"model": "goa", "messages": [{"role": "user", "content": "hi"}]}, token=tok)
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(self.base + "/models", timeout=10)
+        self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
+
+    def test_health_endpoint_stays_accessible(self):
+        with urllib.request.urlopen(self.base + "/health", timeout=10) as r:
+            self.assertEqual(json.loads(r.read())["status"], "ok")
+
+    def test_oversized_body_rejected_with_413(self):
+        tmp = tempfile.mkdtemp(prefix="goa-bench-limit-")
+        upstream = bench.make_upstream("", self.stub.url, "stub-model")
+        srv = bench.make_server(bench.Bench(upstream, tmp), "127.0.0.1", 0, token="secret-tok", max_body_bytes=64)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions"
+            payload = json.dumps({"messages": [{"role": "user", "content": "x" * 200}]}).encode()
+            req = urllib.request.Request(url, payload, {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer secret-tok",
+            })
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=10)
+            self.assertEqual(ctx.exception.code, 413)
+            ctx.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_env_token_is_honored(self):
+        tmp = tempfile.mkdtemp(prefix="goa-bench-envtok-")
+        upstream = bench.make_upstream("", self.stub.url, "stub-model")
+        with mock.patch.dict(os.environ, {"GOA_BENCH_TOKEN": "env-secret-123"}):
+            srv = bench.make_server(bench.Bench(upstream, tmp), "127.0.0.1", 0)
+        try:
+            self.assertEqual(srv.auth_token, "env-secret-123")
+        finally:
+            srv.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from goa.agent import Agent
 from goa.llm import LLM
@@ -129,8 +130,11 @@ class TestClaimCheckBlocksMerge(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = os.path.join(self.tmp.name, ".goa")
+        self._env = mock.patch.dict(os.environ, {"GOA_ALLOW_CHECKS": "1", "GOA_WRITE": "1"})
+        self._env.start()
 
     def tearDown(self):
+        self._env.stop()
         self.tmp.cleanup()
 
     def test_failing_check_blocks_merge_and_records_failure(self):
@@ -228,8 +232,11 @@ class TestClaimCheckAllowsMerge(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = os.path.join(self.tmp.name, ".goa")
+        self._env = mock.patch.dict(os.environ, {"GOA_ALLOW_CHECKS": "1", "GOA_WRITE": "1"})
+        self._env.start()
 
     def tearDown(self):
+        self._env.stop()
         self.tmp.cleanup()
 
     def test_passing_check_merges_with_trailer_and_deduplicates(self):
@@ -337,8 +344,11 @@ class TestClaimCheckCancelAndServe(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = os.path.join(self.tmp.name, ".goa")
+        self._env = mock.patch.dict(os.environ, {"GOA_ALLOW_CHECKS": "1", "GOA_WRITE": "1"})
+        self._env.start()
 
     def tearDown(self):
+        self._env.stop()
         self.tmp.cleanup()
 
     def test_cancel_interrupts_running_check_subprocess(self):
@@ -406,6 +416,58 @@ class TestClaimCheckCancelAndServe(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
         self.assertTrue(any(e.get("type") == "answer" and "not merged into main" in e.get("text", "") for e in events))
+
+
+class TestClaimCheckSecurity(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_blocked_by_default_without_confirmation(self):
+        marker = os.path.join(self.tmp.name, "ran.txt")
+        cmd = _py_cmd(f"open({marker!r}, 'w').write('x')")
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "1"}, clear=False):
+            os.environ.pop("GOA_ALLOW_CHECKS", None)
+            res = run_check(cmd, cwd=self.tmp.name, claim_id="c.unconfirmed")
+        self.assertFalse(res.ok)
+        self.assertIn("confirmation required", res.output)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_blocked_when_writes_disabled_even_with_confirm(self):
+        marker = os.path.join(self.tmp.name, "ran.txt")
+        cmd = _py_cmd(f"open({marker!r}, 'w').write('x')")
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "0", "GOA_ALLOW_CHECKS": "1"}):
+            res = run_check(cmd, cwd=self.tmp.name, claim_id="c.nowrite", confirm=lambda *a: True)
+        self.assertFalse(res.ok)
+        self.assertIn("writes are disabled", res.output)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_confirm_callback_gates_execution(self):
+        marker = os.path.join(self.tmp.name, "ran.txt")
+        cmd = _py_cmd(f"open({marker!r}, 'w').write('x')")
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "1"}, clear=False):
+            os.environ.pop("GOA_ALLOW_CHECKS", None)
+            denied = run_check(cmd, cwd=self.tmp.name, claim_id="c.deny", confirm=lambda *a: False)
+            self.assertFalse(denied.ok)
+            self.assertFalse(os.path.exists(marker))
+            allowed = run_check(cmd, cwd=self.tmp.name, claim_id="c.allow", confirm=lambda *a: True)
+            self.assertTrue(allowed.ok)
+            self.assertTrue(os.path.exists(marker))
+
+    def test_no_shell_metacharacter_execution(self):
+        pwned = os.path.join(self.tmp.name, "pwned.txt")
+        cmd = f'"{sys.executable}" -c "print(1)" ; touch "{pwned}"'
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "1", "GOA_ALLOW_CHECKS": "1"}):
+            run_check(cmd, cwd=self.tmp.name, claim_id="c.shell")
+        self.assertFalse(os.path.exists(pwned))
+
+    def test_rejects_control_characters(self):
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "1", "GOA_ALLOW_CHECKS": "1"}):
+            res = run_check("echo hi\nid", cwd=self.tmp.name, claim_id="c.ctrl")
+        self.assertFalse(res.ok)
+        self.assertIn("control characters", res.output)
 
 
 if __name__ == "__main__":

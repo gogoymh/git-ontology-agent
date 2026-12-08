@@ -651,9 +651,9 @@ def cmd_bench(args) -> int:
     def ready(server):
         host, port = server.server_address[:2]
         print(f"goa bench: serving `{bench.SERVED}` on http://{host}:{port}/v1 "
-              f"(upstream {upstream.name}/{upstream.model}, conversations in {root})", flush=True)
+              f"(upstream {upstream.name}/{upstream.model}, conversations in {root}, bearer auth required)", flush=True)
 
-    bench.run(b, args.host, args.port, ready)
+    bench.run(b, args.host, args.port, ready, token=args.token or None)
     return 0
 
 
@@ -768,7 +768,7 @@ def cmd_install(args) -> int:
 
 
 def main(argv=None) -> int:
-    env.load(os.environ.get("GOA_ENV_FILE", ".env"))
+    env.auto_load()
     p = argparse.ArgumentParser(prog="goa", description="Git Ontology Agent: talk to an agent mid-task; "
                                 "git branches and an ontology merge every request into one answer. "
                                 "Run `goa` alone for the terminal UI.")
@@ -835,6 +835,7 @@ def main(argv=None) -> int:
     be.add_argument("--repo", default="", help="folder for the per-conversation git repos (default: a temp folder)")
     be.add_argument("--host", default="127.0.0.1")
     be.add_argument("--port", type=int, default=8777, help="MultiVerse looks for a self-served model here (default 8777)")
+    be.add_argument("--token", default="", help="Bearer token required on requests (default: GOA_BENCH_TOKEN or random)")
     be.add_argument("--print-config", action="store_true",
                     help="print the MultiVerse model file (multiverse/model_registry/configs/goa.json) and exit")
     be.add_argument("--alias", default="goa", help="alias in the printed model file, for --agent_model")

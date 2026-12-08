@@ -473,5 +473,33 @@ print(json.dumps({{"type": "turn.completed"}}), flush=True)
         self.assertIn({"type": "progress", "branch": "req/1", "text": "Read goa/oauth.py"}, progress_events)
 
 
+class TestOAuthArgValidation(unittest.TestCase):
+    def test_binary_and_login_reject_unknown_tool_and_bad_bin(self):
+        with self.assertRaises(ValueError):
+            oauth.binary("unknown")
+        with self.assertRaises(ValueError):
+            oauth.login("unknown")
+        for bad in ("--evil", "claude\nid", "claude\rx"):
+            with unittest.mock.patch.dict(os.environ, {"GOA_CLAUDE_BIN": bad}):
+                with self.assertRaises(ValueError):
+                    oauth.binary("claude")
+        with self.assertRaises(ValueError):
+            oauth._validate_binary("claude\x00x", "claude")
+
+    def test_claude_and_codex_reject_flag_and_toml_injection(self):
+        for bad_model in ("--dangerously-skip-permissions", "sonnet\nid", "a b", 'm"x'):
+            with self.assertRaises(ValueError):
+                oauth.ClaudeCode(bad_model)
+            with self.assertRaises(ValueError):
+                oauth.Codex(bad_model)
+        for bad_effort in ('low"\nsandbox_mode="danger-full-access', "--high", "high low"):
+            with unittest.mock.patch.dict(os.environ, {"GOA_CODEX_EFFORT": bad_effort}):
+                with self.assertRaises(ValueError):
+                    oauth.Codex()
+            with unittest.mock.patch.dict(os.environ, {"GOA_CLAUDE_CODE_EFFORT": bad_effort}):
+                with self.assertRaises(ValueError):
+                    oauth.ClaudeCode()
+
+
 if __name__ == "__main__":
     unittest.main()

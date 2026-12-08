@@ -403,6 +403,28 @@ class CancelAndConflict(BaseWorktreeTest):
         self.assertFalse(os.path.exists(os.path.join(self.ws, "wip.txt")))
         self.assertEqual(_branches(self.ws), ["main"])
 
+    def test_worktree_manager_rejects_invalid_arguments_and_escaping_roots(self):
+        from goa.worktree import Worktree, WorktreeManager
+        mgr = WorktreeManager(self.repo, self.ws)
+        for bad_n in (0, -1, True):
+            with self.assertRaises(ValueError):
+                mgr.create(bad_n)
+        for bad_branch in ("--delete", "-D", "goa/req/1..2", "goa//req/1", "goa/req/1.lock", "bad branch"):
+            with self.assertRaises(ValueError):
+                mgr.restore(1, branch=bad_branch)
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside, exist_ok=True)
+        for bad_root in (outside, os.path.join(self.repo, "worktrees"), os.path.join(self.repo, "worktrees", "..", "x"), "-evil"):
+            with self.assertRaises(ValueError):
+                mgr.restore(1, root=bad_root)
+        for bad_sha in ("--all", "not-a-sha", "abc"):
+            with self.assertRaises(ValueError):
+                mgr.restore(1, base=bad_sha)
+        bad_wt = Worktree(n=1, branch="--delete", root=outside, workdir=outside, base="deadbeef")
+        with self.assertRaises(ValueError):
+            mgr.merge(bad_wt)
+        self.assertTrue(os.path.isdir(outside))
+
 
 if __name__ == "__main__":
     unittest.main()
