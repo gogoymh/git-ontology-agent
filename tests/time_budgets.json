@@ -25,6 +25,7 @@
     "tests.test_clarify_resume": 2.0,
     "tests.test_clear": 2.0,
     "tests.test_cli_ask": 3.0,
+    "tests.test_cli_cancel": 3.0,
     "tests.test_cli_pending": 7.0,
     "tests.test_concept_hook": 4.0,
     "tests.test_concurrent_submit": 2.0,

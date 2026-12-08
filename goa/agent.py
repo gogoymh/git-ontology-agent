@@ -22,6 +22,7 @@ from . import i18n, log, recent, tuning
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
+from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
@@ -112,6 +113,7 @@ class Agent:
         self._progressed = False
         self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
         self._answering = 0    # merge answers currently being written outside self.lock
+        self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
         self._close_unopened(answered)
@@ -124,6 +126,7 @@ class Agent:
         """Reset this conversation to a fresh empty repository while keeping model, effort, and workspace.
         If the conversation had answers, archive a copy first so `/resume` can bring it back."""
         with self.lock:
+            self.cancel_inflight("conversation cleared")
             archived = recent.archive(self.repo.path)
             settings_bytes: Optional[bytes] = None
             settings_path = tuning.path(self.repo)
@@ -223,7 +226,40 @@ class Agent:
                 head = self.repo.rev(task.branch)
                 state = self.repo.read_state(task.branch)
                 step_clock = self.clock + 1
-            claims = task.skill.next_step(state, task.req, step_clock)
+                token = self._start_inflight(task.branch, f"{task.branch} step")
+            try:
+                with cancel_scope(token):
+                    claims = task.skill.next_step(state, task.req, step_clock)
+            except Cancelled as e:
+                with self.lock:
+                    if self._gen != gen:
+                        _log.info("interrupted step for %s after clear (%s)", task.branch, e)
+                        return out
+                    if task.status != "open":
+                        _log.info("interrupted step for %s: task is now %s (%s)", task.branch, task.status, e)
+                        continue
+                    if self.repo.rev(task.branch) != head:
+                        _log.info("interrupted stale step for %s: branch advanced during work (%s)", task.branch, e)
+                        self._progressed = True
+                        continue
+                    _log.info("interrupted step for %s (%s)", task.branch, e)
+                    return out
+            except Exception as e:
+                with self.lock:
+                    if self._gen != gen:
+                        _log.info("discarding failed step for %s after clear: %s", task.branch, e)
+                        return out
+                    if task.status != "open":
+                        _log.info("discarding failed step for %s (task is now %s): %s", task.branch, task.status, e)
+                        continue
+                    if self.repo.rev(task.branch) != head:
+                        _log.info("discarding failed stale step for %s (branch advanced): %s", task.branch, e)
+                        self._progressed = True
+                        continue
+                raise
+            finally:
+                with self.lock:
+                    self._finish_inflight(task.branch, token)
             should_merge = False
             with self.lock:
                 if self._gen != gen:
@@ -274,6 +310,29 @@ class Agent:
 
     def busy(self) -> bool:
         return bool(self.open_tasks()) or self._answering > 0
+
+    def cancel_inflight(self, reason: str = "stopped") -> int:
+        """Immediately abort all in-flight CLI/model calls (used on clear() and serve quit)."""
+        with self.lock:
+            tokens = [t for lst in self._inflight.values() for t in lst]
+        return sum(1 for t in tokens if t.cancel(reason))
+
+    def _start_inflight(self, key: str, label: str = "") -> CancelToken:
+        token = CancelToken(label or key)
+        self._inflight.setdefault(key, []).append(token)
+        return token
+
+    def _finish_inflight(self, key: str, token: CancelToken) -> None:
+        tokens = self._inflight.get(key)
+        if tokens and token in tokens:
+            tokens.remove(token)
+            if not tokens:
+                del self._inflight[key]
+
+    def _cancel_inflight(self, key: str, reason: str) -> int:
+        with self.lock:
+            tokens = list(self._inflight.get(key, ()))
+        return sum(1 for t in tokens if t.cancel(reason))
 
     def history(self, limit: int = 50, before: str = "") -> List[Dict[str, Any]]:
         """Conversation turns (user messages and answers) read from git in chronological order.
@@ -595,6 +654,7 @@ class Agent:
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
+            self._cancel_inflight(target.branch, f"{req} cancel")
             return [self._say("interim", {"kind": "cancel", "stopped": self._name(target), "kept": _uniq(kept)},
                               target, req, rel, conf, source_ref=f"cancelled/{target.branch}")]
         if probed is not None:
@@ -618,6 +678,7 @@ class Agent:
                      for c, old in zip(claims, olds) if old is None or old.value != c.value]
             self.repo.commit_state(target.branch, state, "; ".join(parts) or f"{req}: correct",
                                    {**trailers, "Invalidates": ", ".join(invalid)})
+            self._cancel_inflight(target.branch, f"{req} correction")
             if target.skill.owns(text):
                 target.title = target.skill.title(text)
             # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
@@ -654,6 +715,7 @@ class Agent:
             state.get(req).noted = True
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
+        self._cancel_inflight(target.branch, f"{req} supplement")
         # its own words go under `noted`, and the reply only quotes them
         facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread else [])
         return [self._say("interim", facts, target, req, rel, conf)]
@@ -688,7 +750,34 @@ class Agent:
             main_state = self.repo.read_state("main")
             branch_state = self.repo.read_state(task.branch)
             threshold = self.policy["intent_change"]
-        merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
+            token = self._start_inflight(task.branch, f"{task.branch} merge")
+        try:
+            with cancel_scope(token):
+                merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
+        except Cancelled as e:
+            with self.lock:
+                if self._gen != gen or task.status != "open":
+                    _log.info("interrupted merge for %s: task is now %s (%s)", task.branch, task.status, e)
+                    return []
+                if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
+                    _log.info("interrupted stale merge for %s: refs advanced (%s)", task.branch, e)
+                    self._progressed = True
+                    return []
+                _log.info("interrupted merge for %s (%s)", task.branch, e)
+                return []
+        except Exception as e:
+            with self.lock:
+                if self._gen != gen or task.status != "open":
+                    _log.info("discarding failed merge for %s (task is now %s): %s", task.branch, task.status, e)
+                    return []
+                if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
+                    _log.info("discarding failed stale merge for %s (refs advanced): %s", task.branch, e)
+                    self._progressed = True
+                    return []
+            raise
+        finally:
+            with self.lock:
+                self._finish_inflight(task.branch, token)
         pending_answers: List[Tuple[str, Dict[str, Any], str, str, float, str, str]] = []
         with self.lock:
             if self._gen != gen:
@@ -727,19 +816,28 @@ class Agent:
                     pending_answers.append(("final", facts, req_field, "", 1.0, "main", sha))
             if pending_answers:
                 self._answering += 1
+                ans_token = self._start_inflight("__answer__", "merge answer")
+            else:
+                ans_token = None
         out: List[Answer] = []
         if not pending_answers:
             return out
         try:
             for kind, facts, req, rel, conf, source_ref, ans_sha in pending_answers:
-                text = self.responder.write({**facts, "answer_type": kind})
+                with cancel_scope(ans_token):
+                    text = self.responder.write({**facts, "answer_type": kind})
                 with self.lock:
                     if self._gen != gen:
                         return out
                     out.append(self._record_answer(kind, text, req, rel, conf, source_ref, ans_sha))
             return out
+        except Cancelled as e:
+            _log.info("interrupted merge answer (%s)", e)
+            return out
         finally:
             with self.lock:
+                if ans_token is not None:
+                    self._finish_inflight("__answer__", ans_token)
                 self._answering -= 1
 
     def _final_facts(self, roots: List[Task], merged: State) -> Tuple[Dict[str, Any], str]:
