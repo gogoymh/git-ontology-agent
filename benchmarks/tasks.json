@@ -779,6 +779,53 @@
         "total ₩460,000 (within the ₩500,000 budget)"
       ],
       "expected_merges": 1
+    },
+    {
+      "id": "e2e_serve_tune_model_effort",
+      "mode": "serve",
+      "lang": "en",
+      "llm": "claude-code",
+      "decision": "local",
+      "mock": false,
+      "commands": [
+        {"type": "tune", "model": ""},
+        {"type": "tune", "model": "opus"},
+        {"type": "tune", "effort": "high"},
+        {"type": "tune", "model": "gpt-9"},
+        {"type": "tune", "effort": "turbo"}
+      ],
+      "expected_tunes": [
+        {"ask": "model", "changed": "", "error": "", "model": "sonnet"},
+        {"ask": "model", "changed": "model", "error": "", "model": "opus"},
+        {"ask": "effort", "changed": "effort", "error": "", "model": "opus", "effort": "high"},
+        {"ask": "model", "changed": "", "model": "opus", "error_contains": "unknown Claude model"},
+        {"ask": "effort", "changed": "", "effort": "high", "error_contains": "unknown effort"}
+      ],
+      "expected_saved_settings": {
+        "claude-code": {"model": "opus", "effort": "high"}
+      },
+      "expected_merges": 0
+    },
+    {
+      "id": "e2e_serve_clear_offline",
+      "mode": "serve",
+      "lang": "en",
+      "llm": "offline",
+      "decision": "local",
+      "mock": false,
+      "commands": [
+        {"type": "submit", "text": "Plan my Busan business trip next week"},
+        {"type": "submit", "text": "Remember to bring umbrella"},
+        {"type": "clear"},
+        {"type": "submit", "text": "What time is tomorrow's meeting?"}
+      ],
+      "expected_cleared": 1,
+      "expect_archived": true,
+      "expected_post_clear_user_n": 1,
+      "expected_final_substrings": [
+        "2:00 PM"
+      ],
+      "expected_merges": 1
     }
   ]
 }

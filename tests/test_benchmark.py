@@ -82,6 +82,14 @@ class TaskSuiteTest(unittest.TestCase):
         self.assertTrue(any(c["mode"] == "agent" and not c.get("mock") for c in sc_cases))
         self.assertTrue(any(c["mode"] == "agent" and c.get("mock") for c in sc_cases))
         self.assertTrue(any(c["mode"] == "serve" for c in sc_cases))
+        serve_cmds = [
+            cmd.get("type")
+            for c in sc_cases
+            if c["mode"] == "serve"
+            for cmd in c.get("commands", [])
+        ]
+        self.assertIn("tune", serve_cmds)
+        self.assertIn("clear", serve_cmds)
 
 
 class HeadlessRunnerTest(unittest.TestCase):
@@ -178,6 +186,15 @@ class HeadlessRunnerTest(unittest.TestCase):
         self.assertEqual(case_rep["id"], "e2e_serve_jsonlines_offline")
         self.assertGreater(case_rep["p50_ms"], 0.0)
         self.assertGreater(case_rep["cpu_p50_ms"], 0.0)
+
+    def test_headless_serve_tune_and_clear_scenarios(self) -> None:
+        for case_id in ("e2e_serve_tune_model_effort", "e2e_serve_clear_offline"):
+            data = bench.run_benchmark(suites=("scenarios",), iterations=1, case_filter=case_id)
+            summary = data["summary"]
+            self.assertEqual(summary["scenario_pass_rate"], 1.0, data["suites"]["scenarios"]["cases"])
+            self.assertGreater(summary["serve_roundtrip_p50_ms"], 0.0)
+            self.assertGreater(summary["serve_roundtrip_cpu_p50_ms"], 0.0)
+            self.assertEqual(data["suites"]["scenarios"]["cases"][0]["id"], case_id)
 
     def test_single_case_reproduction_filter(self) -> None:
         res = _run_cli("--suite", "relation", "--case", "rel_k1_budget_en", "--json")

@@ -51,7 +51,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from goa import Agent, mock  # noqa: E402
+from goa import Agent, mock, tuning  # noqa: E402
 from goa.ontology import INVALID, SUPERSEDED, Claim, State, merge3  # noqa: E402
 from goa.serve import Server  # noqa: E402
 
@@ -542,9 +542,15 @@ def _run_agent_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
 
 def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dict[str, Any]]:
     tmp = tempfile.mkdtemp(prefix="goa-bench-serve-")
+    repo_dir = os.path.join(tmp, "repo")
+    old_conv = os.environ.get("GOA_CONVERSATIONS")
+    os.environ["GOA_CONVERSATIONS"] = os.path.join(tmp, "conversations.json")
     errors: List[str] = []
     try:
-        lines = "\n".join(json.dumps({"type": "submit", "text": m}, ensure_ascii=False) for m in case["messages"]) + "\n"
+        cmds = list(case["commands"]) if "commands" in case else [
+            {"type": "submit", "text": m} for m in case.get("messages", [])
+        ]
+        lines = "\n".join(json.dumps(c, ensure_ascii=False) for c in cmds) + "\n"
         inp = io.StringIO(lines)
         out = io.StringIO()
         ctx = mock.session() if case.get("mock") else contextlib.nullcontext(None)
@@ -553,7 +559,7 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
         with ctx:
             server = Server(
                 lambda on_answer, on_step: Agent(
-                    tmp,
+                    repo_dir,
                     llm=case["llm"],
                     decision=case["decision"],
                     lang=case["lang"],
@@ -572,20 +578,73 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
         types = [e.get("type") for e in events]
         if not types or types[0] != "ready":
             errors.append("missing initial ready event")
+        if not types or types[-1] != "done":
+            errors.append("missing final done event")
         if "error" in types:
             errors.append(f"serve emitted error event: {[e for e in events if e.get('type') == 'error']}")
-        answers = [e for e in events if e.get("type") == "answer"]
-        final_answers = [e for e in answers if e.get("kind") == "final"]
-        if not final_answers:
-            errors.append("missing final answer event")
-        else:
-            last_text = final_answers[-1].get("text", "")
-            for sub in case["expected_final_substrings"]:
-                if sub not in last_text:
-                    errors.append(f"missing substring in serve final answer: {sub!r}")
+
+        expected_subs = case.get("expected_final_substrings") or []
+        if expected_subs:
+            answers = [e for e in events if e.get("type") == "answer"]
+            final_answers = [e for e in answers if e.get("kind") == "final"]
+            if not final_answers:
+                errors.append("missing final answer event")
+            else:
+                last_text = final_answers[-1].get("text", "")
+                for sub in expected_subs:
+                    if sub not in last_text:
+                        errors.append(f"missing substring in serve final answer: {sub!r}")
+
+        if "expected_tunes" in case:
+            tune_events = [e for e in events if e.get("type") == "tune"]
+            exp_tunes = case["expected_tunes"]
+            if len(tune_events) != len(exp_tunes):
+                errors.append(f"tune events: expected {len(exp_tunes)}, got {len(tune_events)}")
+            else:
+                for idx, (act, exp) in enumerate(zip(tune_events, exp_tunes)):
+                    for key, val in exp.items():
+                        if key == "error_contains":
+                            if val not in str(act.get("error", "")):
+                                errors.append(f"tune[{idx}].error: expected substring {val!r}, got {act.get('error')!r}")
+                        elif act.get(key) != val:
+                            errors.append(f"tune[{idx}].{key}: expected {val!r}, got {act.get(key)!r}")
+
+        if "expected_saved_settings" in case:
+            settings_file = tuning.path(server.agent.repo)
+            if not os.path.isfile(settings_file):
+                errors.append(f"missing saved settings file: {settings_file}")
+            else:
+                with open(settings_file, encoding="utf-8") as sf:
+                    saved = json.load(sf)
+                for engine, exp_entry in case["expected_saved_settings"].items():
+                    if saved.get(engine) != exp_entry:
+                        errors.append(f"saved settings[{engine}]: expected {exp_entry!r}, got {saved.get(engine)!r}")
+
+        if "expected_cleared" in case:
+            cleared_events = [e for e in events if e.get("type") == "cleared"]
+            if len(cleared_events) != case["expected_cleared"]:
+                errors.append(f"cleared events: expected {case['expected_cleared']}, got {len(cleared_events)}")
+            else:
+                if case.get("expect_archived"):
+                    for idx, ev in enumerate(cleared_events):
+                        arch = ev.get("archived", "")
+                        if not arch or not os.path.isdir(arch):
+                            errors.append(f"cleared[{idx}].archived missing or not a dir: {arch!r}")
+                if "expected_post_clear_user_n" in case and cleared_events:
+                    clear_idx = max(i for i, e in enumerate(events) if e.get("type") == "cleared")
+                    after_users = [e for e in events[clear_idx + 1:] if e.get("type") == "user"]
+                    if not after_users:
+                        errors.append("missing user event after clear")
+                    elif after_users[0].get("n") != case["expected_post_clear_user_n"]:
+                        errors.append(
+                            f"post-clear user.n: expected {case['expected_post_clear_user_n']!r}, got {after_users[0].get('n')!r}"
+                        )
+
         task_events = [e for e in events if e.get("type") == "tasks"]
-        if not task_events or task_events[-1].get("open") != []:
+        if task_events and task_events[-1].get("open") != []:
             errors.append("serve did not reach idle tasks state")
+        elif any(c.get("type") == "submit" for c in cmds) and not task_events:
+            errors.append("serve emitted no tasks events after submit")
 
         merges_raw = server.agent.repo.git("log", "--merges", "--format=%s", "main").splitlines()
         merges = [m for m in merges_raw if m.strip()]
@@ -594,6 +653,10 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
 
         return not errors, errors, {"serve_ms": total_ms, "serve_cpu_ms": total_cpu_ms}
     finally:
+        if old_conv is None:
+            os.environ.pop("GOA_CONVERSATIONS", None)
+        else:
+            os.environ["GOA_CONVERSATIONS"] = old_conv
         shutil.rmtree(tmp, ignore_errors=True)
 
 

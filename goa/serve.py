@@ -45,7 +45,6 @@ import contextlib
 import json
 import sys
 import threading
-import time
 from typing import IO, Any, Dict, Iterator, Optional, Set
 
 from . import __version__, log, tuning
@@ -56,6 +55,7 @@ _log = log.get("serve")
 GIVE_UP = 3   # at end of input, stop waiting after this many failed ticks in a row
 RETRY_WAIT = 2.0   # seconds the worker waits after a failed tick before it tries again; a stop cuts it short
 STOP_WAIT = 5.0   # seconds a stopping serve waits for the step in progress before it writes `done`
+IDLE_WAIT = 0.5   # safety fallback timeout on the condition wait; normal wakeups are immediate via notify_all()
 HISTORY_LIMIT = 50
 HISTORY_MAX = 1000   # one history command never replays more answers than this
 
@@ -138,6 +138,9 @@ class Server:
         if hasattr(self.agent, "on_progress") and self.agent.on_progress is None:
             self.agent.on_progress = lambda b, text: self.ev.emit("progress", branch=b, text=text)
         self.stop = threading.Event()
+        self._state_cv = threading.Condition()
+        self._work_gen = 0
+        self._worker_done = False
         self.inbox = Inbox()
         self.last: Dict[str, Any] = {"open": [], "pending": None}
         self.tasks_lock = threading.Lock()
@@ -188,6 +191,13 @@ class Server:
                   f"refused ({error})" if error else "changed" if changed else "reported")
         self.ev.emit("tune", ask=ask, changed=changed, error=error, **tuning.describe(self.agent.llm))
 
+    def _notify(self, bump: bool = True) -> None:
+        """Wake the worker and/or main wait loop after a state transition."""
+        with self._state_cv:
+            if bump:
+                self._work_gen += 1
+            self._state_cv.notify_all()
+
     def clear(self) -> None:
         """Reset the conversation to a fresh empty repository while keeping model, effort, and workspace."""
         with self.inbox.message(), self.agent.lock:
@@ -198,24 +208,42 @@ class Server:
         _log.info("serve cleared conversation (archived=%s)", archived or "none")
         self.ev.emit("cleared", archived=archived)
         self.tasks()
+        self._notify()
 
     def work(self) -> None:
-        while not self.stop.is_set():
-            self.inbox.let_in()
-            if self.agent.busy():
-                try:
-                    self.agent.tick()
-                    self.errors = 0
-                except Exception as e:  # a provider error must not kill the loop
-                    self.errors += 1
-                    _log.error("tick failed (%d in a row): %s", self.errors, e)
-                    self.ev.emit("error", message=str(e))
-                    self.stop.wait(RETRY_WAIT)
-                self.tasks()
-                if not getattr(self.agent, "_progressed", True):
-                    time.sleep(0.05)
-            else:
-                time.sleep(0.05)
+        try:
+            while not self.stop.is_set():
+                self.inbox.let_in()
+                if self.stop.is_set():
+                    break
+                with self._state_cv:
+                    gen = self._work_gen
+                if self.agent.busy():
+                    try:
+                        self.agent.tick()
+                        self.errors = 0
+                    except Exception as e:  # a provider error must not kill the loop
+                        self.errors += 1
+                        _log.error("tick failed (%d in a row): %s", self.errors, e)
+                        self.ev.emit("error", message=str(e))
+                        self._notify(bump=False)
+                        self.stop.wait(RETRY_WAIT)
+                        continue
+                    self.tasks()
+                    progressed = getattr(self.agent, "_progressed", True)
+                    with self._state_cv:
+                        self._state_cv.notify_all()
+                        if not progressed and not self.stop.is_set() and self._work_gen == gen:
+                            self._state_cv.wait(IDLE_WAIT)
+                else:
+                    with self._state_cv:
+                        self._state_cv.notify_all()
+                        if not self.stop.is_set() and self._work_gen == gen:
+                            self._state_cv.wait(IDLE_WAIT)
+        finally:
+            with self._state_cv:
+                self._worker_done = True
+                self._state_cv.notify_all()
 
     def handle(self, line: str) -> bool:
         """One input line; False means quit."""
@@ -278,6 +306,7 @@ class Server:
                                       len(self.unapplied))
                 self.ev.emit("submitted")
                 self.tasks()
+                self._notify()
         else:
             self.ev.emit("error", message=f"unknown command type {kind!r}")
         return True
@@ -299,9 +328,10 @@ class Server:
         gave_up = ""
         if not quit_now:  # end of input: finish the work in progress, like a pipe expects
             held = lambda: bool(getattr(self.agent, "held_on_checks", lambda: False)())  # noqa: E731
-            while (self.agent.busy() and not self.agent.pending and not held()
-                   and worker.is_alive() and self.errors < GIVE_UP):
-                time.sleep(0.05)
+            with self._state_cv:
+                while (self.agent.busy() and not self.agent.pending and not held()
+                       and not self._worker_done and worker.is_alive() and self.errors < GIVE_UP):
+                    self._state_cv.wait(IDLE_WAIT)
             reasons = []
             if self.agent.busy() and not self.agent.pending and not held():  # not finished, and no question to wait on
                 reasons.append(f"{GIVE_UP} steps failed in a row" if self.errors >= GIVE_UP else "the worker stopped")
@@ -310,6 +340,7 @@ class Server:
                 reasons.append(f"{n} message{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} not applied")
             gave_up = "; ".join(reasons)
         self.stop.set()
+        self._notify()
         if (quit_now or gave_up) and hasattr(self.agent, "cancel_inflight"):
             self.agent.cancel_inflight("serve quit" if quit_now else "serve stopped")
         worker.join(timeout=STOP_WAIT)
