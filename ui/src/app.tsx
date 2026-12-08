@@ -35,6 +35,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const [pending, setPending] = useState<Pending | null>(null); // the question the next message answers
 	const [steps, setSteps] = useState<Record<string, string>>({});
 	const [reading, setReading] = useState(0);
+	const [readingNote, setReadingNote] = useState('');
 	const [tuned, setTuned] = useState<{model: string; effort: string}>({model: '', effort: ''}); // the status line's model · effort
 	const engine = useRef<Engine | null>(null);
 	const connSeq = useRef(0);
@@ -99,6 +100,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'step':
 				setSteps(s => ({...s, [e.branch]: e.subject}));
 				break;
+			case 'progress':
+				if (e.branch) setSteps(s => ({...s, [e.branch]: e.text}));
+				else setReadingNote(e.text);
+				break;
 			case 'tasks':
 				setTasks(e.open);
 				setPending(e.pending ?? null);
@@ -113,6 +118,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setPending(null);
 				setSteps({});
 				setReading(0);
+				setReadingNote('');
 				if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
 				setClearSeq(n => n + 1);
 				const fresh: Item[] = [];
@@ -123,6 +129,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			}
 			case 'submitted':
 				setReading(r => Math.max(0, r - 1));
+				setReadingNote('');
 				break;
 			case 'log':
 				add({kind: 'note', text: e.text});
@@ -130,6 +137,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'error':
 				add({kind: 'note', text: `✕ ${e.message}`, color: theme.error});
 				setReading(0);
+				setReadingNote('');
 				break;
 			case 'exit': {
 				const tail = e.stderr.trim().split('\n').slice(-3).join('\n');
@@ -139,6 +147,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setTasks([]);
 				setPending(null);
 				setReading(0);
+				setReadingNote('');
 				break;
 			}
 		}
@@ -363,7 +372,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						onCancel={ready && engine.current ? () => setPhase('ready') : undefined}
 					/>
 				)}
-				{reading > 0 && <Busy text={t.reading} />}
+				{reading > 0 && <Busy text={readingNote ? `${t.reading} · ${readingNote}` : t.reading} />}
 				{tasks.map(task => (
 					<Box key={task.branch} paddingLeft={1}>
 						<Spinner color={theme.interim} />

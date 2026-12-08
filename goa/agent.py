@@ -16,10 +16,11 @@ import json
 import os
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from . import i18n, log, recent, tuning, verify
+from . import i18n, log, oauth, recent, tuning, verify
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .gitstore import Repo
 from .llm import LLM, make_llm
@@ -28,6 +29,7 @@ from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FI
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
 from .skills import Skill, UnownedSkill, default_skills, workspace
+from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
 
@@ -65,6 +67,7 @@ class Task:
     finalized: bool = False
     picked: List[Tuple[str, Any]] = field(default_factory=list)   # (label, value) the user chose for a conflict
     check_blocked: Optional[Tuple[str, str]] = None               # (main_head, branch_head) held after failed check
+    worktree: Optional[Worktree] = None
 
     @property
     def req(self) -> str:
@@ -80,18 +83,24 @@ class Agent:
                  lang: str = "", skills: Optional[List[Skill]] = None,
                  on_answer: Optional[Callable[[Answer], None]] = None,
                  on_step: Optional[Callable[[str, str], None]] = None,
+                 on_progress: Optional[Callable[[str, str], None]] = None,
                  checker: Optional[verify.Checker] = None):
         # on_answer fires the moment an answer exists (before slow work that follows it);
-        # on_step(branch, subject) fires after every work commit, so a UI can show it is alive.
-        # Both are set once the repo is open: what opening writes is read as history, never announced.
-        self.on_answer = self.on_step = None
+        # on_step(branch, subject) fires after every work commit, so a UI can show it is alive;
+        # on_progress(branch, text) fires while a sign-in CLI streams live output during a step.
+        # All are set once the repo is open: what opening writes is read as history, never announced.
+        self.on_answer = self.on_step = self.on_progress = None
         self.repo = Repo(repo)
         self._checker: verify.Checker = checker or verify.run_check
         self._check_cwd = workspace(repo) or os.path.abspath(repo)
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
         self.decision = make_decision(decision) if isinstance(decision, str) else decision
         self.lang = i18n.detect(lang)
-        self.skills = skills or default_skills(self.llm, self.lang, workspace(repo))
+        self.workspace_dir = workspace(repo)
+        self.worktrees = WorktreeManager(self.repo.path, self.workspace_dir)
+        self._wt_inflight: Dict[int, int] = {}
+        self._discard_pending: Dict[int, Worktree] = {}
+        self.skills = skills or default_skills(self.llm, self.lang, self.workspace_dir)
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
         for s in self.skills:
             s.conversation = self.conversation
@@ -122,7 +131,7 @@ class Agent:
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
         self._close_unopened(answered)
-        self.on_answer, self.on_step = on_answer, on_step
+        self.on_answer, self.on_step, self.on_progress = on_answer, on_step, on_progress
         _log.info("agent ready repo=%s llm=%s decision=%s lang=%s open=%d", self.repo.path, self.llm.name,
                   self.decision.name, self.lang, len(self.open_tasks()))
 
@@ -132,6 +141,12 @@ class Agent:
         If the conversation had answers, archive a copy first so `/resume` can bring it back."""
         with self.lock:
             self.cancel_inflight("conversation cleared")
+            active_wts = [t.worktree for t in self.tasks if t.worktree is not None]
+            active_wts += list(self._discard_pending.values())
+            self._discard_pending.clear()
+            for t in self.tasks:
+                t.worktree = None
+            self.worktrees.cleanup_all(active_wts)
             archived = recent.archive(self.repo.path)
             settings_bytes: Optional[bytes] = None
             settings_path = tuning.path(self.repo)
@@ -158,6 +173,7 @@ class Agent:
                     elif os.path.exists(target):
                         os.unlink(target)
             self.repo = Repo(self.repo.path)
+            self.worktrees = WorktreeManager(self.repo.path, self.workspace_dir)
             if settings_bytes is not None:
                 try:
                     with open(tuning.path(self.repo), "wb") as f:
@@ -181,7 +197,7 @@ class Agent:
 
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
-        with self.lock:
+        with self.lock, oauth.on_progress(lambda p: self._progress("", p)):
             text = text.strip()
             if not text:
                 return []
@@ -212,68 +228,95 @@ class Agent:
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self, recheck: bool = False) -> List[Answer]:
-        """Run one unit of work on every open request; merge the ones that are done.
+        """Run one unit of work on every open request in parallel; merge the ones that are done.
 
-        Model calls (`next_step`, merge conflict checks, answer prose) run outside `self.lock` so a user
+        Model calls (`run_step`, merge conflict checks, answer prose) run outside `self.lock` so a user
         message sent mid-work (`submit`) is handled at once instead of waiting for the step to finish.
         Commits re-acquire `self.lock` and discard any result whose branch or conversation moved meanwhile."""
         with self.lock:
             self._progressed = False
             gen = self._gen
-            tasks = self.open_tasks()
-        out: List[Answer] = []
-        for task in tasks:
-            with self.lock:
-                if self._gen != gen:
-                    return out
-                if task.status != "open":
+            open_ = self.open_tasks()
+            if not open_:
+                self.repo.pack_loose()
+                return []
+            snapshots: List[Tuple[Task, Optional[str], State, int, str, CancelToken]] = []
+            for task in open_:
+                if self._wt_inflight.get(task.n, 0) > 0:
                     continue
                 head = self.repo.rev(task.branch)
                 state = self.repo.read_state(task.branch)
                 step_clock = self.clock + 1
+                folder = task.worktree.workdir if task.worktree else ""
+                self._wt_inflight[task.n] = self._wt_inflight.get(task.n, 0) + 1
                 token = self._start_inflight(task.branch, f"{task.branch} step")
+                snapshots.append((task, head, state, step_clock, folder, token))
+
+        if not snapshots:
+            return []
+
+        def _run_one(item: Tuple[Task, Optional[str], State, int, str, CancelToken]):
+            task, head, state, step_clock, folder, token = item
             try:
-                with cancel_scope(token):
-                    claims = task.skill.next_step(state, task.req, step_clock)
-            except Cancelled as e:
-                with self.lock:
-                    if self._gen != gen:
-                        _log.info("interrupted step for %s after clear (%s)", task.branch, e)
-                        return out
-                    if task.status != "open":
-                        _log.info("interrupted step for %s: task is now %s (%s)", task.branch, task.status, e)
-                        continue
-                    if self.repo.rev(task.branch) != head:
-                        _log.info("interrupted stale step for %s: branch advanced during work (%s)", task.branch, e)
-                        self._progressed = True
-                        continue
-                    _log.info("interrupted step for %s (%s)", task.branch, e)
-                    return out
-            except Exception as e:
-                with self.lock:
-                    if self._gen != gen:
-                        _log.info("discarding failed step for %s after clear: %s", task.branch, e)
-                        return out
-                    if task.status != "open":
-                        _log.info("discarding failed step for %s (task is now %s): %s", task.branch, task.status, e)
-                        continue
-                    if self.repo.rev(task.branch) != head:
-                        _log.info("discarding failed stale step for %s (branch advanced): %s", task.branch, e)
-                        self._progressed = True
-                        continue
-                raise
+                with cancel_scope(token), oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
+                    claims = task.skill.run_step(state, task.req, step_clock, folder)
+                return task, head, state, claims, None
+            except BaseException as exc:
+                return task, head, state, None, exc
             finally:
                 with self.lock:
                     self._finish_inflight(task.branch, token)
-            should_merge = False
-            with self.lock:
-                if self._gen != gen:
-                    return out
-                if task.status != "open":
-                    _log.info("discarding step for %s: task is now %s", task.branch, task.status)
+                    left = self._wt_inflight.get(task.n, 1) - 1
+                    if left <= 0:
+                        self._wt_inflight.pop(task.n, None)
+                        pending_wt = self._discard_pending.pop(task.n, None)
+                    else:
+                        self._wt_inflight[task.n] = left
+                        pending_wt = None
+                if pending_wt is not None:
+                    self.worktrees.discard(pending_wt)
+
+        if len(snapshots) == 1:
+            results = [_run_one(snapshots[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=len(snapshots), thread_name_prefix="goa-step") as pool:
+                results = list(pool.map(_run_one, snapshots))
+
+        out: List[Answer] = []
+        to_merge: List[Task] = []
+        first_err: Optional[BaseException] = None
+        with self.lock:
+            if self._gen != gen:
+                return out
+            for task, snap_head, state, claims, err in results:
+                if isinstance(err, Cancelled):
+                    if task.status != "open":
+                        _log.info("interrupted step for %s: task is now %s (%s)", task.branch, task.status, err)
+                        continue
+                    if self.repo.rev(task.branch) != snap_head:
+                        _log.info("interrupted stale step for %s: branch advanced during work (%s)", task.branch, err)
+                        self._progressed = True
+                        continue
+                    _log.info("interrupted step for %s (%s)", task.branch, err)
                     continue
-                if self.repo.rev(task.branch) != head:
-                    _log.info("discarding stale step for %s: branch advanced during work", task.branch)
+                if err is not None:
+                    if task.status != "open":
+                        _log.info("discarding failed step for %s (task is now %s): %s", task.branch, task.status, err)
+                        continue
+                    if self.repo.rev(task.branch) != snap_head:
+                        _log.info("discarding failed stale step for %s (branch advanced): %s", task.branch, err)
+                        self._progressed = True
+                        continue
+                    if first_err is None:
+                        first_err = err
+                    continue
+                if task.status != "open":
+                    _log.info("discarding step result for %s: task is now %s", task.branch, task.status)
+                    continue
+                cur_head = self.repo.rev(task.branch)
+                if cur_head != snap_head:
+                    _log.info("discarding stale step result for %s: branch moved %s -> %s",
+                              task.branch, self.repo.short(snap_head or ""), self.repo.short(cur_head or ""))
                     self._progressed = True
                     continue
                 if claims:
@@ -292,12 +335,14 @@ class Agent:
                 elif self.pending and self.pending["target"] is task:
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 else:
-                    should_merge = True
-            if should_merge:
-                out += self._merge(task, gen, recheck=recheck)
+                    to_merge.append(task)
+        for task in to_merge:
+            out += self._merge(task, gen, recheck=recheck)
         with self.lock:
             if self._gen == gen:
                 self.repo.pack_loose()
+        if first_err is not None:
+            raise first_err
         return out
 
     def run(self, max_ticks: int = 200) -> List[Answer]:
@@ -443,6 +488,20 @@ class Agent:
             return False
 
     # --- steps --------------------------------------------------------------------
+    def _should_use_worktree(self, skill: Skill) -> bool:
+        return self.worktrees.available and oauth.writes() and bool(getattr(skill, "uses_workspace", False))
+
+    def _discard_worktree(self, task: Task) -> None:
+        wt = task.worktree
+        task.worktree = None
+        if wt is None:
+            return
+        if self._wt_inflight.get(task.n, 0) > 0:
+            self._discard_pending[task.n] = wt
+            _log.debug("deferring worktree discard for %s while step is in flight", task.branch)
+        else:
+            self.worktrees.discard(wt)
+
     def _route(self, text: str) -> Skill:
         for s in self.skills:
             if s.owns(text):
@@ -474,11 +533,16 @@ class Agent:
                 state.put(c)
             if self.repo.rev(task.branch) != base:  # another goa opened this repo and took the branch for unopened
                 raise RuntimeError(f"{task.branch} was closed while it was being opened")
+            if self._should_use_worktree(skill):
+                task.worktree = self.worktrees.create(n)
             self.repo.commit_state(task.branch, state, f"{task.req}: open ({_short(text)})", {
                 "Request": task.req, "Relation": "k3 independent" if independent else "",
-                "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale)})
+                "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale),
+                "Worktree-Branch": task.worktree.branch if task.worktree else "",
+                "Worktree-Base": task.worktree.base if task.worktree else ""})
         except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
             _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
+            self._discard_worktree(task)
             self._fail(task, " ".join(str(e).split()) or type(e).__name__)
             raise
         self._step(task.branch, f"{task.req}: open")
@@ -544,9 +608,13 @@ class Agent:
             chosen.from_, chosen.at = req, self.clock
             state.put(chosen)
         invalid = state.invalidate(ids)
+        if self._should_use_worktree(skill):
+            task.worktree = self.worktrees.create(n)
         self.repo.commit_state(task.branch, state, "; ".join(f"{c.id}: choose ({_short(v)})" for c, v in picks), {
             "Request": req, "Branch": task.branch, "Base": self.repo.short(base), "Chooses": ", ".join(ids),
-            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name})
+            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name,
+            "Worktree-Branch": task.worktree.branch if task.worktree else "",
+            "Worktree-Base": task.worktree.base if task.worktree else ""})
         self._step(task.branch, f"{req}: choose")
         self.tasks.append(task)
         _log.info("req.%d settles %s, redoing %s with %s", n, ids, invalid, skill.name)
@@ -673,6 +741,7 @@ class Agent:
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
             self._cancel_inflight(target.branch, f"{req} cancel")
+            self._discard_worktree(target)
             return [self._say("interim", {"kind": "cancel", "stopped": self._name(target), "kept": _uniq(kept)},
                               target, req, rel, conf, source_ref=f"cancelled/{target.branch}")]
         if probed is not None:
@@ -772,7 +841,7 @@ class Agent:
             branch_state = self.repo.read_state(task.branch)
             threshold = self.policy["intent_change"]
             reqs = list(task.requests)
-            check_cwd = self._check_cwd
+            check_cwd = task.worktree.workdir if task.worktree is not None else self._check_cwd
             token = self._start_inflight(task.branch, f"{task.branch} merge")
         try:
             with cancel_scope(token):
@@ -853,11 +922,27 @@ class Agent:
                 pending_answers.append(("interim", facts, task.req, "", 1.0, task.branch, new_branch_head))
             else:
                 task.check_blocked = None
+                wt_conflict = ""
+                if task.worktree is not None:
+                    wt = task.worktree
+                    task.worktree = None
+                    res = self.worktrees.merge(wt, title=task.title)
+                    if res.status == "conflict":
+                        self.clock += 1
+                        files_str = ", ".join(res.files) if res.files else "workspace files"
+                        wt_conflict = f"{files_str} ({res.branch})"
+                        merged.put(Claim(
+                            f"worktree.conflict.{task.n}", DECISION,
+                            f"merge conflict on {files_str} (kept on branch {res.branch})",
+                            task.req, CONFLICT, [], f"file merge ({files_str})", self.clock,
+                            alternatives=["keep current workspace", f"apply branch {res.branch}"],
+                        ))
                 checks_trailer = f"{len(check_results)}/{len(check_results)} passed" if check_results else ""
                 sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
                     "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
                     "Checks": checks_trailer,
                     "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
+                    "Worktree-Conflict": wt_conflict,
                     "Decision-Model": self.decision.name if conflicts else ""})
                 task.status = "merged"
                 self._progressed = True
@@ -1014,6 +1099,11 @@ class Agent:
         if self.on_step:
             self.on_step(branch, subject)
 
+    def _progress(self, branch: str, text: str) -> None:
+        _log.debug("progress %s %s", branch or "-", text)
+        if self.on_progress:
+            self.on_progress(branch, text)
+
     def _read_policy(self) -> str:
         if self.repo.policy:
             return self.repo.policy
@@ -1142,13 +1232,17 @@ class Agent:
             requests.insert(0, req_id)
         open_trailers = _trailers(commits[-1][1])
         independent = open_trailers.get("Relation", "").startswith("k3")
+        wt_branch = open_trailers.get("Worktree-Branch", "")
+        wt_base = open_trailers.get("Worktree-Base", "")
         chooses = [i.strip() for i in open_trailers.get("Chooses", "").split(",") if i.strip()]
         if chooses:  # a reply that settled a conflict: what it picked is redone by the skill producing it
             picked = [state.get(i) for i in chooses if state.get(i) is not None]
             skill = self._redoer(text, state, chooses)
+            wt = self.worktrees.restore(n, branch=wt_branch, base=wt_base) \
+                if status == "open" and self._should_use_worktree(skill) else None
             return Task(n=n, text=text, skill=skill, base=base, status=status, requests=requests,
                         title=self._chosen_title(skill, text, picked[0]) if picked else text,
-                        picked=[(c.label or c.id, c.value) for c in picked])
+                        picked=[(c.label or c.id, c.value) for c in picked], worktree=wt)
         skill = self._route(text)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):
@@ -1158,8 +1252,10 @@ class Agent:
                 c = state.get(tr.get("Request", ""))
                 if c is not None and skill.owns(str(c.value)):
                     title = skill.title(str(c.value))
+        wt = self.worktrees.restore(n, branch=wt_branch, base=wt_base) \
+            if status == "open" and self._should_use_worktree(skill) else None
         return Task(n=n, text=text, skill=skill, base=base, independent=independent,
-                    status=status, requests=requests, title=title)
+                    status=status, requests=requests, title=title, worktree=wt)
 
     def _finalized_requests(self) -> set:
         done = set()

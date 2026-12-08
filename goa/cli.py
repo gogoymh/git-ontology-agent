@@ -68,18 +68,21 @@ class Live:
     def __init__(self):
         self.on = False
         self.tail = ""   # the engine, model and effort, shown after the step
+        self._lock = threading.Lock()
 
     def show(self, text: str) -> None:
-        if _tty():
-            line = f"{text}  ·  {self.tail}" if self.tail else text
-            sys.stdout.write("\r\033[K" + _c("2", "  ⋯ " + term.truncate(line, _cols() - 5)))
-            sys.stdout.flush()
-            self.on = True
+        with self._lock:
+            if _tty():
+                line = f"{text}  ·  {self.tail}" if self.tail else text
+                sys.stdout.write("\r\033[K" + _c("2", "  ⋯ " + term.truncate(line, _cols() - 5)))
+                sys.stdout.flush()
+                self.on = True
 
     def clear(self) -> None:
-        if self.on:
-            sys.stdout.write("\r\033[K")
-            self.on = False
+        with self._lock:
+            if self.on:
+                sys.stdout.write("\r\033[K")
+                self.on = False
 
 
 _live = Live()
@@ -171,7 +174,8 @@ def _streaming_agent(args, repo: str, lang: str, pause: float = 0.0) -> Agent:
             time.sleep(pause)
         _print_answers([a])
     return Agent(repo, llm=args.llm, decision=args.decision, lang=lang,
-                 on_answer=on_answer, on_step=lambda b, s: _live.show(f"{b} · {s}"))
+                 on_answer=on_answer, on_step=lambda b, s: _live.show(f"{b} · {s}"),
+                 on_progress=lambda b, p: _live.show(f"{b} · {p}" if b else p))
 
 
 def _delay(value: str) -> float:
@@ -439,7 +443,9 @@ def cmd_ask(args) -> int:
         agent = Agent(args.repo, llm=args.llm, decision=args.decision, lang=args.lang,
                       on_answer=ev.answer if ev else lambda a: _print_answers([a]),
                       on_step=(lambda b, s: ev.emit("step", branch=b, subject=s)) if ev
-                      else lambda b, s: _live.show(f"{b} · {s}"))
+                      else lambda b, s: _live.show(f"{b} · {s}"),
+                      on_progress=(lambda b, p: ev.emit("progress", branch=b, text=p)) if ev
+                      else lambda b, p: _live.show(f"{b} · {p}" if b else p))
         _tuned(agent, args)
         recent.remember(args.repo)
         if ev:

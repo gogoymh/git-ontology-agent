@@ -49,6 +49,34 @@ test('draws the header, user turns, interim and final answers, and the open bran
 	assert.equal(engine.stopped, true);
 });
 
+test('shows live progress events on the open task row and while reading', async () => {
+	const engine = new FakeEngine();
+	const ui = render(
+		<App
+			boot={{llm: 'claude-code'}}
+			deps={{listConnections: async () => auth(), saveDefault: async () => {}, start: () => engine}}
+		/>,
+	);
+	engine.emit(READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+
+	await type(ui.stdin, 'Check oauth streaming', KEY.enter);
+	await frameWith(ui.lastFrame, 'Reading your message');
+	engine.emit({type: 'progress', branch: '', text: 'thinking…'});
+	await frameWith(ui.lastFrame, 'thinking…');
+
+	engine.emit({type: 'submitted'});
+	engine.emit({type: 'tasks', open: [{n: 1, title: 'Check oauth streaming', branch: 'req/1'}]});
+	engine.emit({type: 'progress', branch: 'req/1', text: 'Read goa/oauth.py'});
+	let f = await frameWith(ui.lastFrame, 'Read goa/oauth.py');
+	assert.match(f, /req\/1 Check oauth streaming · Read goa\/oauth\.py/);
+
+	engine.emit({type: 'progress', branch: 'req/1', text: 'Bash: Run oauth tests'});
+	f = await frameWith(ui.lastFrame, 'Bash: Run oauth tests');
+	assert.match(f, /req\/1 Check oauth streaming · Bash: Run oauth tests/);
+	ui.unmount();
+});
+
 test('edits with the cursor, recalls history, and runs slash commands', async () => {
 	const engine = new FakeEngine();
 	const ui = render(<App boot={{llm: 'offline'}} deps={{listConnections: async () => auth(), saveDefault: async () => {}, start: () => engine}} />);
