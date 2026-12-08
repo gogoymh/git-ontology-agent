@@ -110,6 +110,8 @@ class Agent:
             self.pending = self._restore_pending(answered)
         self._incoming: Optional[Tuple[str, str]] = None
         self._progressed = False
+        self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
+        self._answering = 0    # merge answers currently being written outside self.lock
         self.answers: List[Answer] = []
         self.lock = threading.RLock()
         self._close_unopened(answered)
@@ -162,6 +164,7 @@ class Agent:
             self._turns.clear()
             self._incoming = None
             self._progressed = False
+            self._gen += 1
             self.answers.clear()
             self.n = 0
             self.clock = 0
@@ -201,17 +204,42 @@ class Agent:
             return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self) -> List[Answer]:
-        """Run one unit of work on every open request; merge the ones that are done."""
+        """Run one unit of work on every open request; merge the ones that are done.
+
+        Model calls (`next_step`, merge conflict checks, answer prose) run outside `self.lock` so a user
+        message sent mid-work (`submit`) is handled at once instead of waiting for the step to finish.
+        Commits re-acquire `self.lock` and discard any result whose branch or conversation moved meanwhile."""
         with self.lock:
             self._progressed = False
-            out: List[Answer] = []
-            for task in self.open_tasks():
+            gen = self._gen
+            tasks = self.open_tasks()
+        out: List[Answer] = []
+        for task in tasks:
+            with self.lock:
+                if self._gen != gen:
+                    return out
+                if task.status != "open":
+                    continue
+                head = self.repo.rev(task.branch)
                 state = self.repo.read_state(task.branch)
-                self.clock += 1
-                claims = task.skill.next_step(state, task.req, self.clock)
+                step_clock = self.clock + 1
+            claims = task.skill.next_step(state, task.req, step_clock)
+            should_merge = False
+            with self.lock:
+                if self._gen != gen:
+                    return out
+                if task.status != "open":
+                    _log.info("discarding step for %s: task is now %s", task.branch, task.status)
+                    continue
+                if self.repo.rev(task.branch) != head:
+                    _log.info("discarding stale step for %s: branch advanced during work", task.branch)
+                    self._progressed = True
+                    continue
                 if claims:
+                    self.clock += 1
                     redo = [c.id for c in claims if state.get(c.id) is not None and state.get(c.id).status == INVALID]
                     for c in claims:
+                        c.at = self.clock
                         state.put(c)
                     main = next((c for c in claims if c.type != PROGRESS), claims[0])
                     verb = "redo" if main.id in redo else {FINDING: "find", DECISION: "decide"}.get(main.type, "update")
@@ -221,13 +249,15 @@ class Agent:
                     self._step(task.branch, subject)
                     self._progressed = True
                 elif self.pending and self.pending["target"] is task:
-                    self.clock -= 1
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 else:
-                    out += self._merge(task)
-                    self._progressed = True
-            self.repo.pack_loose()
-            return out
+                    should_merge = True
+            if should_merge:
+                out += self._merge(task, gen)
+        with self.lock:
+            if self._gen == gen:
+                self.repo.pack_loose()
+        return out
 
     def run(self, max_ticks: int = 200) -> List[Answer]:
         out: List[Answer] = []
@@ -243,7 +273,7 @@ class Agent:
         return [t for t in self.tasks if t.status == "open"]
 
     def busy(self) -> bool:
-        return bool(self.open_tasks())
+        return bool(self.open_tasks()) or self._answering > 0
 
     def history(self, limit: int = 50, before: str = "") -> List[Dict[str, Any]]:
         """Conversation turns (user messages and answers) read from git in chronological order.
@@ -642,35 +672,77 @@ class Agent:
         _log.debug("supplement on %s: redoing %s, working on %s", target.branch, facts["redoing"], facts["working_on"])
         return facts
 
-    def _merge(self, task: Task) -> List[Answer]:
-        base = self.repo.merge_base("main", task.branch)
-        merged, conflicts = merge3(self.repo.read_state(base), self.repo.read_state("main"),
-                                   self.repo.read_state(task.branch), self._intent_changed,
-                                   self.policy["intent_change"])
-        sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
-            "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
-            "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
-            "Decision-Model": self.decision.name if conflicts else ""})
-        task.status = "merged"
+    def _merge(self, task: Task, gen: Optional[int] = None) -> List[Answer]:
+        with self.lock:
+            if gen is None:
+                gen = self._gen
+            if self._gen != gen or task.status != "open":
+                return []
+            if self.pending and self.pending["target"] is task:
+                _log.debug("holding merge of %s while clarification is pending", task.branch)
+                return []
+            main_head = self.repo.rev("main")
+            branch_head = self.repo.rev(task.branch)
+            base = self.repo.merge_base("main", task.branch)
+            base_state = self.repo.read_state(base)
+            main_state = self.repo.read_state("main")
+            branch_state = self.repo.read_state(task.branch)
+            threshold = self.policy["intent_change"]
+        merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
+        pending_answers: List[Tuple[str, Dict[str, Any], str, str, float, str, str]] = []
+        with self.lock:
+            if self._gen != gen:
+                return []
+            if task.status != "open":
+                _log.info("discarding merge for %s: task is now %s", task.branch, task.status)
+                return []
+            if self.pending and self.pending["target"] is task:
+                _log.debug("holding merge of %s while clarification is pending", task.branch)
+                return []
+            if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
+                _log.info("discarding stale merge for %s: refs advanced during merge", task.branch)
+                self._progressed = True
+                return []
+            sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
+                "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
+                "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
+                "Decision-Model": self.decision.name if conflicts else ""})
+            task.status = "merged"
+            self._progressed = True
+            if task.independent:
+                own = self._own([task], merged)
+                ans = [(c.label or c.id, c.value) for c in merged
+                       if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
+                # an independent request gets no final answer of its own: this reply says what was only noted
+                facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
+                         "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
+                earlier = self.conversation(task.n)
+                if earlier:
+                    facts["conversation"] = earlier
+                pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
+            if not self.open_tasks():
+                roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
+                if roots:
+                    facts, req_field = self._final_facts(roots, merged)
+                    pending_answers.append(("final", facts, req_field, "", 1.0, "main", sha))
+            if pending_answers:
+                self._answering += 1
         out: List[Answer] = []
-        if task.independent:
-            own = self._own([task], merged)
-            ans = [(c.label or c.id, c.value) for c in merged
-                   if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
-            # an independent request gets no final answer of its own: this reply says what was only noted
-            facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
-                     "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
-            earlier = self.conversation(task.n)
-            if earlier:
-                facts["conversation"] = earlier
-            out.append(self._say("interim", facts, task, task.req, "k3", 1.0, source_ref="main"))
-        if not self.open_tasks():
-            roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
-            if roots:
-                out.append(self._final(roots, merged, sha))
-        return out
+        if not pending_answers:
+            return out
+        try:
+            for kind, facts, req, rel, conf, source_ref, ans_sha in pending_answers:
+                text = self.responder.write({**facts, "answer_type": kind})
+                with self.lock:
+                    if self._gen != gen:
+                        return out
+                    out.append(self._record_answer(kind, text, req, rel, conf, source_ref, ans_sha))
+            return out
+        finally:
+            with self.lock:
+                self._answering -= 1
 
-    def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:
+    def _final_facts(self, roots: List[Task], merged: State) -> Tuple[Dict[str, Any], str]:
         reqs = {r for t in roots for r in t.requests}
         first = {t.req for t in roots}
         base = self.repo.read_state(roots[0].base)
@@ -700,7 +772,11 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-        return self._say("final", facts, roots[0], ", ".join(sorted(reqs, key=_req_num)), "", 1.0, source_ref="main", sha=sha)
+        return facts, ", ".join(sorted(reqs, key=_req_num))
+
+    def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:
+        facts, req_field = self._final_facts(roots, merged)
+        return self._say("final", facts, roots[0], req_field, "", 1.0, source_ref="main", sha=sha)
 
     # --- helpers ------------------------------------------------------------------
     def _own(self, tasks: List[Task], merged: State) -> set:
@@ -756,6 +832,11 @@ class Agent:
             self._incoming = None
         facts = {**facts, "answer_type": kind}
         text = self.responder.write(facts)
+        return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra)
+
+    def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
+                       ref: str, sha: str, user_text: str = "",
+                       extra: Optional[Dict[str, str]] = None) -> Answer:
         source = f"{ref}@{self.repo.short(sha)}"
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
