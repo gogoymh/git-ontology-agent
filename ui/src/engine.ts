@@ -225,6 +225,22 @@ export async function saveDefault(spec: string): Promise<void> {
 	log(`saved default ${spec}`);
 }
 
+/** Result of `goa logout <tool> --json`. */
+export type LogoutResult = {
+	ok: boolean;
+	tool: 'claude' | 'codex';
+	provider: 'claude-code' | 'codex';
+	detail: string;
+	cleared_default: boolean;
+};
+
+/** `goa logout <tool> --json`: sign out of Claude Code or Codex and clear its saved default if set. */
+export async function logoutTool(tool: 'claude' | 'codex'): Promise<LogoutResult> {
+	const res = JSON.parse(await goa(['logout', tool, '--json'])) as LogoutResult;
+	log(`logged out of ${res.tool} (cleared_default=${res.cleared_default})`);
+	return res;
+}
+
 /** One earlier conversation that `/resume` can open again (`goa resume --json`). */
 export type Conversation = {repo: string; title: string; updated: number; requests: number};
 

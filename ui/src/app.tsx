@@ -1,13 +1,14 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
 import {AnswerLine, Asked, Header, Note, Picker, Prompt, ResumePicker, Spinner, TunePicker, UserLine, theme} from './components.js';
-import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, OpenTask, Pending, Ready, TuneEvent} from './engine.js';
+import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, LogoutResult, OpenTask, Pending, Ready, TuneEvent} from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
 
 export type Deps = {
 	listConnections(): Promise<AuthInfo>;
 	saveDefault(spec: string): Promise<void>;
+	logoutTool?(tool: 'claude' | 'codex'): Promise<LogoutResult>;
 	/** `repo`: a resumed conversation to open instead of the one the UI started on. */
 	start(llm: string, decision: string, repo?: string): Engine;
 	listConversations?(exclude: string): Promise<Conversation[]>;
@@ -20,7 +21,7 @@ type Item =
 	| {id: number; kind: 'answer'; a: AnswerEvent}
 	| {id: number; kind: 'note'; text: string; color?: string};
 type NewItem = Item extends infer I ? (I extends {id: number} ? Omit<I, 'id'> : never) : never;
-type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'starting' | 'ready' | 'stopped';
+type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'logging-out' | 'starting' | 'ready' | 'stopped';
 type TunePick = {what: 'model' | 'effort'; llm: string; choices: string[]; current: string};
 
 export function App({boot, deps}: {boot: Boot; deps: Deps}) {
@@ -31,6 +32,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const [auth, setAuth] = useState<AuthInfo | null>(null);
 	const [ready, setReady] = useState<Ready | null>(null);
 	const readyRef = useRef<Ready | null>(null);
+	const [sessionLang, setSessionLang] = useState<string | null>(null);
 	const [tasks, setTasks] = useState<OpenTask[]>([]);
 	const [pending, setPending] = useState<Pending | null>(null); // the question the next message answers
 	const [steps, setSteps] = useState<Record<string, string>>({});
@@ -45,10 +47,11 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const shown = useRef(new Set<string>()); // answers commits on screen: history never draws one twice
 	const [earlier, setEarlier] = useState<Conversation[]>([]); // the /resume list on screen
 	const [tunePick, setTunePick] = useState<TunePick | null>(null); // the /model or /effort picker on screen
+	const [logoutTarget, setLogoutTarget] = useState<'claude' | 'codex'>('claude');
 	const repo = useRef<string | undefined>(undefined); // the conversation /resume opened; /connect keeps it
 	const model = useRef({llm: boot.llm ?? 'auto', decision: boot.decision ?? 'auto'}); // what the engine runs on
 	const [recall, setRecall] = useState<string[]>([]); // prompt ↑↓, newest first
-	const t = strings(ready?.lang ?? detectLang(boot.lang));
+	const t = strings(ready?.lang ?? sessionLang ?? detectLang(boot.lang));
 	// The engine's events reach `handle` through the listener set at launch, a closure of that render: it reads the
 	// strings of the language the engine said in `ready` through this ref, not the `t` of before `ready`.
 	const strs = useRef(t);
@@ -62,6 +65,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'ready':
 				readyRef.current = e;
 				setReady(e);
+				setSessionLang(e.lang);
 				setPending(e.pending ?? null); // asked before a restart: git still waits for the reply
 				setTuned({model: e.model ?? '', effort: e.effort ?? ''});
 				add({kind: 'header', ready: e, first: headers.current++ === 0});
@@ -287,6 +291,68 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		connect(model.current.llm, model.current.decision);
 	};
 
+	/** `/logout [claude|codex]`: sign out via the official CLI and open `/connect` if the active engine used it. */
+	const logout = async (rawArg: string) => {
+		const activeProvider = (readyRef.current?.llm ?? model.current.llm).split(':')[0]!;
+		let tool: 'claude' | 'codex';
+		if (rawArg) {
+			const low = rawArg.trim().toLowerCase();
+			if (low === 'claude' || low === 'claude-code') tool = 'claude';
+			else if (low === 'codex') tool = 'codex';
+			else {
+				add({kind: 'note', text: t.logoutUsage, color: theme.error});
+				return;
+			}
+		} else if (activeProvider === 'claude-code') {
+			tool = 'claude';
+		} else if (activeProvider === 'codex') {
+			tool = 'codex';
+		} else {
+			add({kind: 'note', text: t.logoutNotSignIn(activeProvider), color: theme.error});
+			return;
+		}
+		if (!deps.logoutTool) return;
+		const back = phase;
+		setLogoutTarget(tool);
+		setPhase('logging-out');
+		try {
+			const res = await deps.logoutTool(tool);
+			log(`logout ${tool} ok (cleared_default=${res.cleared_default})`);
+		} catch (err) {
+			log(`logout ${tool} failed: ${(err as Error).message}`);
+			add({kind: 'note', text: `✕ ${(err as Error).message}`, color: theme.error});
+			setPhase(back);
+			return;
+		}
+		const provider = tool === 'claude' ? 'claude-code' : 'codex';
+		const switching = activeProvider === provider;
+		if (switching) {
+			++connSeq.current;
+			const old = engine.current;
+			engine.current = null;
+			const quit = old?.stop();
+			if (quit && typeof quit.then === 'function') {
+				const all: Promise<void> = Promise.all([stopping.current, quit]).then(() => {
+					if (stopping.current === all) stopping.current = null;
+				});
+				stopping.current = all;
+			}
+			readyRef.current = null;
+			setReady(null);
+			setTunePick(null);
+			setTasks([]);
+			setPending(null);
+			setSteps({});
+			setReading(0);
+			setReadingNote('');
+			add({kind: 'note', text: `✓ ${strs.current.loggedOut(tool, true)}`, color: theme.accent});
+			void choose(true);
+		} else {
+			add({kind: 'note', text: `✓ ${strs.current.loggedOut(tool, false)}`, color: theme.accent});
+			setPhase(back);
+		}
+	};
+
 	const submit = (raw: string) => {
 		const text = raw.trim();
 		setRecall(r => uniq([raw, ...r]));
@@ -302,6 +368,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				else add({kind: 'note', text: t.historyUsage, color: theme.error});
 			}
 			else if (cmd === '/connect') void choose(true);
+			else if (cmd === '/logout') void logout(text.slice(head!.length).trim());
 			else if (cmd === '/clear') {
 				const rest = text.slice(head!.length).trim();
 				if (rest) add({kind: 'note', text: t.clearUsage, color: theme.error});
@@ -339,6 +406,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			<Box flexDirection="column" marginTop={1}>
 				{phase === 'checking' && <Busy text={t.checking} />}
 				{phase === 'finding' && <Busy text={t.resumeLoading} />}
+				{phase === 'logging-out' && <Busy text={t.loggingOut(logoutTarget)} />}
 				{phase === 'resume' && (
 					<ResumePicker conversations={earlier} t={t} onPick={reopen} onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')} />
 				)}

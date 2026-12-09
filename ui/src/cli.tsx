@@ -2,7 +2,7 @@
 // goa-ui: the React (Ink) terminal UI for Git Ontology Agent. `goa` (Python) opens it; it runs `goa serve`.
 import {render} from 'ink';
 import {App, type Boot} from './app.js';
-import {listConnections, listConversations, saveDefault, spawnEngine} from './engine.js';
+import {listConnections, listConversations, logoutTool, saveDefault, spawnEngine} from './engine.js';
 import {log, logPath} from './log.js';
 
 const USAGE = `goa-ui [--llm provider[:model]] [--decision provider[:model]] [--lang xx] [--repo DIR] [--mock]
@@ -56,6 +56,7 @@ const app = render(
 		deps={{
 			listConnections,
 			saveDefault,
+			logoutTool,
 			listConversations,
 			// a resumed conversation replaces the --repo this UI was opened with
 			start: (llm, decision, repo) => spawnEngine(['--llm', llm, '--decision', decision, ...withRepo(engineArgs, repo)]),

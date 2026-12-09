@@ -250,6 +250,7 @@ HELP = (("/clear", "start a fresh conversation (archives the old one for /resume
         ("/resume", "earlier conversations · /resume <number> carries on in one"),
         ("/model", "list models · /model <name> switches the next request"),
         ("/effort", "list effort levels · /effort <level> switches the next request"),
+        ("/logout", "sign out of Claude Code or Codex (/logout [claude|codex])"),
         ("/help", "these commands"))
 
 
@@ -268,11 +269,11 @@ def _choices(title: str, items: List[str], current: str) -> None:
 
 
 def _slash(agent: Agent, line: str) -> bool:
-    """`/model`, `/effort` and `/help` typed into the chat; anything else is a message for the agent.
+    """`/model`, `/effort`, `/logout` and `/help` typed into the chat; anything else is a message for the agent.
     A change lands on the LLM every skill shares, so the next call's argv carries it, and is saved for the next run."""
     word, _, arg = line.strip().partition(" ")
     cmd, arg = word.lower(), arg.strip()
-    if cmd not in ("/model", "/effort", "/help", "/?"):
+    if cmd not in ("/model", "/effort", "/logout", "/help", "/?"):
         return False
     _live.clear()
     llm = agent.llm
@@ -281,6 +282,25 @@ def _slash(agent: Agent, line: str) -> bool:
         for name, what in HELP:
             print(f"  {_c('1', name.ljust(8))}  {_c('2', what)}")
         print(_c("2", "  Ctrl-D quits."), flush=True)
+        return True
+    if cmd == "/logout":
+        if arg:
+            try:
+                tool = oauth.normalize_tool(arg)
+            except ValueError:
+                _say("usage: /logout [claude|codex]", ok=False)
+                return True
+        else:
+            tool = oauth.TOOL_FOR_PROVIDER.get(llm.name, "")
+            if not tool:
+                _say(f"{llm.name} is not a sign-in provider; use /logout claude or /logout codex", ok=False)
+                return True
+        code, detail = oauth.logout(tool)
+        if code == 0:
+            connect.clear_default(oauth.PROVIDER_FOR_TOOL[tool])
+            _say(f"signed out of {tool}. Run `goa login {tool}` to sign in again.")
+        else:
+            _say(f"logout {tool} failed: {detail}", ok=False)
         return True
     if cmd == "/model":
         if not arg:
@@ -541,6 +561,25 @@ def cmd_login(args) -> int:
         spec = {"claude": "claude-code", "codex": "codex"}[args.tool]
         print(_c("1;32", "✓") + f" signed in. goa uses it when nothing else is set, or: goa --llm {spec}")
     return code
+
+
+def cmd_logout(args) -> int:
+    tool = oauth.normalize_tool(args.tool)
+    provider = oauth.PROVIDER_FOR_TOOL[tool]
+    code, detail = oauth.logout(tool)
+    cleared = connect.clear_default(provider) if code == 0 else False
+    if args.json:
+        print(json.dumps({"ok": code == 0, "tool": tool, "provider": provider, "detail": detail,
+                          "cleared_default": cleared}, ensure_ascii=False))
+        if code != 0:
+            print(detail, file=sys.stderr)
+        return 0 if code == 0 else 1
+    if code == 0:
+        extra = " (cleared saved default)" if cleared else ""
+        print(_c("1;32", "✓") + f" signed out of {tool}{extra}. Sign in again with: goa login {tool}")
+        return 0
+    print(_c("31", f"goa logout {tool}: {detail}"), file=sys.stderr)
+    return 1
 
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -817,6 +856,10 @@ def main(argv=None) -> int:
     li = sub.add_parser("login", help="sign in with Claude Code or Codex (opens the browser)")
     li.add_argument("tool", choices=("claude", "codex"))
     li.set_defaults(fn=cmd_login)
+    lo = sub.add_parser("logout", help="sign out of Claude Code or Codex")
+    lo.add_argument("tool", choices=("claude", "codex", "claude-code"))
+    lo.add_argument("--json", action="store_true", help="machine-readable")
+    lo.set_defaults(fn=cmd_logout)
     d = sub.add_parser("demo", help="replay a spec scenario (offline by default)")
     d.add_argument("--scenario", choices=sorted(SCENARIOS), default="budget")
     d.add_argument("--delay", type=_delay, default=os.environ.get("GOA_DEMO_DELAY") or None, metavar="SECONDS",

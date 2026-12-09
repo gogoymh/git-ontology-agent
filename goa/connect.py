@@ -107,3 +107,21 @@ def save_default(llm: str) -> str:
         f.write("\n".join(lines) + "\n")
     _log.info("saved default llm %s to %s", llm, path)
     return path
+
+
+def clear_default(provider: str = "") -> bool:
+    """Remove saved GOA_LLM from the config file (all, or only when it matches `provider`)."""
+    path = config_path()
+    if not os.path.isfile(path):
+        return False
+    saved = _real(env.parse(path).get("GOA_LLM", ""))
+    if not saved:
+        return False
+    if provider and saved.split(":", 1)[0] != provider:
+        return False
+    with open(path, encoding="utf-8") as f:
+        lines = [l.rstrip("\n") for l in f if not re.match(r"\s*(export\s+)?GOA_LLM\s*=", l)]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(("\n".join(lines) + "\n") if lines else "")
+    _log.info("cleared default llm %s from %s", saved, path)
+    return True

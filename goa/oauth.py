@@ -690,6 +690,20 @@ def status() -> Dict[str, Dict[str, Any]]:
     return out
 
 
+PROVIDER_FOR_TOOL = {"claude": "claude-code", "codex": "codex"}
+TOOL_FOR_PROVIDER = {"claude-code": "claude", "codex": "codex"}
+
+
+def normalize_tool(tool: str) -> str:
+    """Accept 'claude', 'claude-code', or 'codex'; return 'claude' or 'codex'."""
+    t = (tool or "").strip().lower()
+    if t in ("claude", "claude-code"):
+        return "claude"
+    if t == "codex":
+        return "codex"
+    raise ValueError(f"unknown sign-in tool {tool!r} (expected 'claude' or 'codex')")
+
+
 def login(tool: str) -> int:
     """Hand the terminal to the official sign-in flow (browser OAuth)."""
     _validate_tool(tool)
@@ -700,3 +714,22 @@ def login(tool: str) -> int:
         return 1
     _log.info("starting %s sign-in", tool)
     return subprocess.call([exe, *argv[1:]])
+
+
+def logout(tool: str) -> Tuple[int, str]:
+    """Sign out of Claude Code or Codex through the official CLI. Returns (exit_code, detail)."""
+    tool = normalize_tool(tool)
+    argv = {"claude": [binary("claude"), "auth", "logout"], "codex": [binary("codex"), "logout"]}[tool]
+    exe = shutil.which(argv[0])
+    if not exe:
+        msg = f"{argv[0]} is not installed."
+        _log.info("logout %s skipped: %s", tool, msg)
+        return 1, msg
+    _log.info("signing out of %s", tool)
+    code, text = _probe([exe, *argv[1:]])
+    detail = _tail(text) or ("signed out" if code == 0 else f"exit {code}")
+    if code == 0:
+        _log.info("signed out of %s", tool)
+    else:
+        _log.warning("logout %s failed (exit %s): %s", tool, code, detail)
+    return code, detail

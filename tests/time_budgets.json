@@ -42,6 +42,7 @@
     "tests.test_independent_noted": 2.0,
     "tests.test_install": 6.0,
     "tests.test_instant_ack": 3.0,
+    "tests.test_logout": 2.0,
     "tests.test_loopback_and_graph": 2.0,
     "tests.test_main_to_work": 5.0,
     "tests.test_mcp": 3.0,

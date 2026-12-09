@@ -20,6 +20,7 @@ const en = {
 	help: [
 		'/clear     start a fresh conversation (previous one stays in /resume)',
 		'/connect   pick a sign-in or API key (saved for next time)',
+		'/logout    sign out of Claude Code or Codex (/logout [claude|codex])',
 		'/model     pick a model with ↑↓ + enter (or /model <name>, saved)',
 		'/effort    pick an effort level with ↑↓ + enter (or /effort <level>, saved)',
 		'/log       the conversation as a git graph',
@@ -55,6 +56,13 @@ const en = {
 	noEffort: (llm: string) => `${llm} has no effort setting; /effort works with claude-code and codex.`,
 	cleared: (archived: boolean): string => (archived ? 'Conversation cleared. Previous conversation is available in /resume.' : 'Conversation cleared.'),
 	clearUsage: 'Usage: /clear (takes no arguments).',
+	loggingOut: (tool: string) => `Signing out of ${tool}…`,
+	loggedOut: (tool: string, switched: boolean) =>
+		switched
+			? `Signed out of ${tool}. Run goa login ${tool} to sign in again, or pick another model below.`
+			: `Signed out of ${tool}. Run goa login ${tool} to sign in again.`,
+	logoutUsage: 'Usage: /logout [claude|codex].',
+	logoutNotSignIn: (llm: string) => `${llm} is not a sign-in provider. Run /logout claude or /logout codex, or /connect to switch.`,
 	final: 'final',
 	interim: 'interim',
 };
@@ -80,6 +88,7 @@ const ko: typeof en = {
 	help: [
 		'/clear     대화를 비우고 새로 시작 (이전 대화는 /resume에 남음)',
 		'/connect   로그인이나 API 키 고르기 (다음에도 기억)',
+		'/logout    Claude Code나 Codex 로그아웃 (/logout [claude|codex])',
 		'/model     ↑↓ + enter로 모델 고르기 (/model <이름>도 가능, 기억)',
 		'/effort    ↑↓ + enter로 노력 수준 고르기 (/effort <수준>도 가능, 기억)',
 		'/log       대화를 git 그래프로 보기',
@@ -115,6 +124,13 @@ const ko: typeof en = {
 	noEffort: (llm: string) => `${llm}에는 노력 수준 설정이 없습니다. /effort는 claude-code와 codex에서 됩니다.`,
 	cleared: (archived: boolean) => (archived ? '대화를 비웠습니다. 이전 대화는 /resume에서 다시 열 수 있습니다.' : '대화를 비웠습니다.'),
 	clearUsage: '사용법: /clear (인자 없이 입력).',
+	loggingOut: (tool: string) => `${tool}에서 로그아웃하는 중…`,
+	loggedOut: (tool: string, switched: boolean) =>
+		switched
+			? `${tool}에서 로그아웃했습니다. 다시 로그인하려면 goa login ${tool} 명령을 실행하거나 아래에서 다른 모델을 고르세요.`
+			: `${tool}에서 로그아웃했습니다. 다시 로그인하려면 goa login ${tool} 명령을 실행하세요.`,
+	logoutUsage: '사용법: /logout [claude|codex].',
+	logoutNotSignIn: (llm: string) => `${llm}은(는) 로그인 방식이 아닙니다. /logout claude 또는 /logout codex를 실행하거나 /connect로 전환하세요.`,
 	final: '최종',
 	interim: '중간',
 };
