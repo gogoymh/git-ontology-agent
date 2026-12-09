@@ -69,6 +69,17 @@ class Places(Table):
     )
 
 
+class BilingualPicks(Table):
+    ROWS = (
+        ("대구로 해줘", CITY_EN, 2), ("부산 쪽이요", CITY_EN, 1), ("부산 말고", CITY_EN, 2),
+        ("대구 말고", CITY_EN, 1), ("Busan보다 대구가 낫겠어요", CITY_EN, 2),
+        ("Daegu please", CITY_KO, 2), ("Busan 말고", CITY_KO, 2), ("not Busan", CITY_KO, 2),
+        ("Busan over Daegu", CITY_KO, 1), ("Daegu works", CITY_KO, 2),
+        # Shared alias group ("출장"/"trip") does not cross-match; unique city alias resolves it
+        ("Busan trip", ("부산 출장", "대구 출장"), 1), ("Daegu trip", ("부산 출장", "대구 출장"), 2),
+    )
+
+
 class NotAPick(Table):
     ROWS = (
         ("book a room near the station", PLANS, 0), ("I need a taxi at 9 a.m.", PLANS, 0),
@@ -79,6 +90,8 @@ class NotAPick(Table):
         ("호텔 앞 거리 맛집 찾아줘", CITY_KO, 0), ("B랑 C 둘 다 별로예요", HOTEL_KO, 0), ("부산이랑 대구 둘 다", CITY_KO, 0),
         ("1.5배 넓은 방으로", NUMBERED, 0), ("B는 얼마예요?", HOTEL_KO, 0), ("2번 갈아타는 걸로 바꿔줘", CITY_KO, 0),
         ("종로 2가 근처로", NUMBERED, 0), ("2가지 다 보여줘", NUMBERED, 0),
+        ("Busan이랑 대구 둘 다", CITY_EN, 0), ("Busan이랑 대구 둘 다", CITY_KO, 0),
+        ("Busan 말고 대구도 말고", CITY_KO, 0), ("trip", ("부산 출장", "대구 출장"), 0),
     )
 
 
@@ -106,7 +119,7 @@ class Settles(unittest.TestCase):
         return main
 
     def test_korean_city_replies(self):
-        for reply in ("대구 쪽이요", "2번으로 할게요", "뒤쪽이요"):
+        for reply in ("대구 쪽이요", "2번으로 할게요", "뒤쪽이요", "Daegu please", "Busan 말고"):
             with self.subTest(reply=reply):
                 a = self._cities()
                 [ack] = a.submit(reply)

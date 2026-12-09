@@ -106,7 +106,9 @@ class OpenAIDecisions(DecisionModel):
 
     def request(self, state, questions):
         qs = []
-        for name, q in questions.items():
+        ordered = ([("relation", questions["relation"])]
+                   + [(k, v) for k, v in questions.items() if k != "relation"]) if "relation" in questions else list(questions.items())
+        for name, q in ordered:
             if q["type"] == "choice":
                 qs.append({"name": name, "type": "choice", "instructions": q["instructions"],
                            "choices": [{"value": k, "description": d} for k, d in q["criteria"].items()]})
@@ -379,9 +381,36 @@ def _about_work(text: str, names: Iterable[str]) -> bool:
     itself is doing."""
     if re.search(_ASKS, text):
         return True
-    own = set(re.findall(r"[^\W_]+", " ".join(names).lower()))
+    own = _expand_aliases(set(re.findall(r"[^\W_]+", " ".join(names).lower())))
     return all(w in _ABOUT_WORK or w in own or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) in own
                or re.fullmatch(_ABOUT_WORK_KO, w) for w in re.findall(r"[^\W_]+", text))
+
+
+def _content_tokens(text: str) -> Set[str]:
+    """Normalized content tokens for matching a message against open request names."""
+    words: Set[str] = set()
+    for raw in re.findall(r"[^\W_]+", text.lower()):
+        w = re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", raw)
+        if (len(w) < 2 or w in _ABOUT_WORK or w in _JOINS
+                or re.fullmatch(_ABOUT_WORK_KO, raw) or re.fullmatch(_ABOUT_WORK_KO, w)):
+            continue
+        words.add(w)
+    return _expand_aliases(words)
+
+
+def _named_target(text: str, names: Iterable[str]) -> Optional[int]:
+    """Index of the single open request uniquely best matched by `text`, or None."""
+    msg = _content_tokens(text)
+    if not msg:
+        return None
+    best_score, best_idx, tied = 0, None, False
+    for i, name in enumerate(names):
+        score = len(msg & _content_tokens(str(name)))
+        if score > best_score:
+            best_score, best_idx, tied = score, i, False
+        elif score > 0 and score == best_score:
+            tied = True
+    return None if tied or best_score == 0 else best_idx
 # With nothing in progress a loose word ("write a status report") is a new request: it must be the whole question.
 _IDLE_PROGRESS = _ASKS + (
     r"|진행 ?상황(?:은|이)?(?: 좀)?(?: ?(?:어때|어떤가요|알려 ?(?:줘|주세요)))?[?.! ]*$|^얼마나 됐"
@@ -397,7 +426,7 @@ _YES = (r"반영|응|네|예|맞아|그래|여기|같이|합쳐|포함|진행 �
 # "The ... one" in Korean with what it takes ("쪽이요", "걸로", "거는"), not the start of a longer word ("거리").
 _ONE = r" ?(?:쪽|걸|것|거)(?:으로|로)?(?:이?요|이에요|예요|입니다|[이가은는을를도])?(?![가-힣])"
 _NOT_BEFORE = r"(?:\bnot|\binstead of|\bthan|\bover|\bno)\s+(?:the\s+)?$"
-_NOT_AFTER = (r"(?: ?(?:번|안))?(?: ?(?:쪽|걸|것|거))?\s*(?:은|는|이|가|을|를)?"
+_NOT_AFTER = (r"(?: ?(?:번|안))?(?: ?(?:쪽|걸|것|거))?\s*(?:은|는|이|가|을|를|도)?"
               r"\s*(?:말고|아니고|아니라|빼고|대신|보다)")
 # A mark is one letter or digit of a value ("Hotel B", "숙소 2"). On its own it is also an article or a count
 # ("book a room", "2박", "2번 출구"), so it names the value only where the reply chooses with it: before a word
@@ -418,10 +447,19 @@ _SECOND = (r"\b(?:the )?(?:second|latter|2nd)(?: one| option| value)?\b|\bthe (?
 
 def _names(value: Any, other: Any) -> List[str]:
     """Patterns for how a reply may name `value`: its head (before a parenthesis), its words the other value
-    lacks, and its marks the other value lacks where the reply chooses with them."""
+    lacks, its bilingual aliases when `other` does not share that group, and its marks the other value lacks
+    where the reply chooses with them."""
     v, o = str(value).lower(), str(other).lower()
-    theirs = set(re.findall(r"[^\W_]+", o)) | set(re.findall(_MARK, o))
-    words = [v.split("(")[0].strip()] + [w for w in re.findall(r"[^\W_]+", v) if w not in theirs and len(w) >= 2]
+    ours_words = re.findall(r"[^\W_]+", v)
+    theirs_words = set(re.findall(r"[^\W_]+", o))
+    theirs = theirs_words | set(re.findall(_MARK, o))
+    ours_stems = {re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) for w in ours_words}
+    theirs_stems = {re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) for w in theirs_words}
+    aliases: List[str] = []
+    for group in _BILINGUAL_ALIASES:
+        if (ours_stems & group) and not (theirs_stems & group):
+            aliases.extend(sorted(group))
+    words = [v.split("(")[0].strip()] + [w for w in ours_words if w not in theirs and len(w) >= 2] + aliases
     return _uniq_list(
         [rf"(?<![^\W_]){re.escape(w)}(?![a-z0-9])" for w in words if w and not re.fullmatch(_MARK, w)]
         + [rf"(?<![a-z0-9]){m}(?![a-z0-9]){_POINTED}" for m in re.findall(_MARK, v) if m not in theirs])
@@ -473,7 +511,9 @@ class LocalDecision(DecisionModel):
         # a question, or a request to be told something ("tell me the weather in Daegu", "대구 날씨 알려줘")
         asks = "?" in text or bool(re.search(_QUESTION, text) or re.search(_TELL, text))
         out: Answers = {}
-        for name, q in questions.items():
+        ordered = ([("relation", questions["relation"])]
+                   + [(k, v) for k, v in questions.items() if k != "relation"]) if "relation" in questions else list(questions.items())
+        for name, q in ordered:
             keys = list(q.get("criteria", {}))
             if name == "relation":
                 idle = st.get("in_progress") == ""
@@ -508,9 +548,18 @@ class LocalDecision(DecisionModel):
                 else:
                     out[name] = {"choice": keys[-1], "confidence": 0.5}
             elif q["type"] == "choice":
-                # a stop that names one of the open requests is about that one
-                named = keys[stopped] if stopped is not None and 0 <= stopped < len(keys) else ""
-                out[name] = {"choice": named or st.get("target_hint") or keys[0], "confidence": 0.85}
+                # a stop that names one of the open requests is about that one;
+                # a progress check (k5) that uniquely names an open request targets that one too
+                idx: Optional[int] = stopped if stopped is not None and 0 <= stopped < len(keys) else None
+                if idx is None and (out.get("relation") or {}).get("choice") == "k5":
+                    nt = _named_target(text, names)
+                    if nt is not None and 0 <= nt < len(keys):
+                        idx = nt
+                named = keys[idx] if idx is not None else ""
+                choice_key = named or st.get("target_hint") or keys[0]
+                _log.debug("local %s %s: stopped=%s named=%s hint=%s",
+                           name, choice_key, stopped, named or None, st.get("target_hint"))
+                out[name] = {"choice": choice_key, "confidence": 0.85}
             else:
                 out[name] = {"noul": 0.5}
         return out

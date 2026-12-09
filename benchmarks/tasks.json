@@ -258,6 +258,38 @@
       "followup": "Busan 출장 취소해줘",
       "expected_relation": "k4",
       "tags": ["en", "ko", "mixed", "k4", "cancel"]
+    },
+    {
+      "id": "rel_k5_progress_mixed_ko_en",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "Busan trip progress 어때?",
+      "expected_relation": "k5",
+      "tags": ["ko", "en", "mixed", "k5", "progress"]
+    },
+    {
+      "id": "rel_k5_progress_mixed_en_ko",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan my Busan business trip next week", "ticks": 2}
+      ],
+      "followup": "부산 출장 진행 상황 어때?",
+      "expected_relation": "k5",
+      "tags": ["en", "ko", "mixed", "k5", "progress"]
+    },
+    {
+      "id": "rel_k5_multi_target_trip_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan my Busan business trip next week", "ticks": 1},
+        {"message": "What time is tomorrow's meeting?", "ticks": 0}
+      ],
+      "followup": "What's the status of the Busan trip?",
+      "expected_relation": "k5",
+      "expected_target_branch": "req/1",
+      "tags": ["en", "k5", "progress", "multi_open"]
     }
   ],
   "invalidation_cases": [

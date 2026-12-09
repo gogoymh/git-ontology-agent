@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from goa.agent import RELATIONS, Agent
-from goa.decision import LocalDecision
+from goa.decision import LocalDecision, _named_target
 
 PROGRESS = ["how is it going?", "How's it going?", "How’s it going", "hows it going?", "How is that going?",
             "How are things going?", "How's everything coming along?", "How is it looking?",
@@ -18,10 +18,25 @@ REQUESTS = ["How is it going to affect the budget?", "How is the weather in Busa
             "What's the latest train to Busan?", "Where are we staying?", "예산 얼마나 남았어?", "내일 회의 몇 시야?"]
 
 
-def relation(text, touches=()):
+def relation(text, touches=(), names=()):
     asked = {"relation": {"type": "choice", "instructions": "How does the new request relate to the request in progress?",
                           "criteria": dict(RELATIONS)}}
-    return LocalDecision().decide({"new": text, "touches": list(touches)}, asked)["relation"]["choice"]
+    state = {"new": text, "touches": list(touches)}
+    if names:
+        state["names"] = list(names)
+    return LocalDecision().decide(state, asked)["relation"]["choice"]
+
+
+def decide_with_target(text, names, target_hint="k2"):
+    asked = {
+        "relation": {"type": "choice", "instructions": "How does the new request relate to the request in progress?",
+                     "criteria": dict(RELATIONS)},
+        "target": {"type": "choice", "instructions": "Which request in progress is the new request about?",
+                   "criteria": {f"k{i + 1}": n for i, n in enumerate(names)}},
+    }
+    state = {"new": text, "touches": [], "names": list(names), "target_hint": target_hint}
+    ans = LocalDecision().decide(state, asked)
+    return ans["relation"]["choice"], ans["target"]["choice"]
 
 
 class Phrases(unittest.TestCase):
@@ -102,6 +117,78 @@ class EndToEnd(unittest.TestCase):
         agent = self.agent("ko", "다음 주 부산 출장 일정 짜줘")
         said = agent.submit("어디까지 됐어?")[0].text
         self.asked(agent, "어떻게 돼가?", said)
+
+
+class BilingualAndMultiTarget(unittest.TestCase):
+    KO_TRIP = ("다음 주 부산 출장 일정 짜줘 부산 출장 일정",)
+    EN_TRIP = ("Plan my Busan business trip next week Busan trip plan",)
+    TWO_OPEN = (
+        "Plan my Busan business trip next week Busan trip plan",
+        "By the way, what time is tomorrow's meeting? tomorrow's meeting",
+    )
+
+    def test_mixed_language_progress_checks_are_k5(self):
+        for text in ("Busan trip progress 어때?", "Busan trip status 알려줘"):
+            with self.subTest(open="ko", text=text):
+                self.assertEqual(relation(text, names=self.KO_TRIP), "k5")
+        for text in ("부산 출장 진행 상황 어때?", "부산 출장 status 어떻게 돼?"):
+            with self.subTest(open="en", text=text):
+                self.assertEqual(relation(text, names=self.EN_TRIP), "k5")
+
+    def test_non_progress_and_unopened_city_queries_stay_non_k5(self):
+        for text in (
+            "What is the flight status to Busan?",
+            "How long is the flight to Busan?",
+            "내일 회의 몇 시야?",
+            "Daegu trip status?",
+            "대구 출장 진행 상황 어때?",
+        ):
+            with self.subTest(text=text):
+                self.assertNotEqual(relation(text, names=self.EN_TRIP), "k5")
+                self.assertNotEqual(relation(text, names=self.KO_TRIP), "k5")
+
+    def test_named_target_prefers_unique_match_and_breaks_ties_to_none(self):
+        self.assertEqual(_named_target("What's the status of the Busan trip?", self.TWO_OPEN), 0)
+        self.assertEqual(_named_target("부산 출장 진행 상황 어때?", self.TWO_OPEN), 0)
+        self.assertEqual(_named_target("Busan trip progress 어때?", self.TWO_OPEN), 0)
+        self.assertEqual(_named_target("tomorrow meeting status?", self.TWO_OPEN), 1)
+        self.assertIsNone(_named_target("how is it going?", self.TWO_OPEN))
+        self.assertIsNone(_named_target("any update?", self.TWO_OPEN))
+        # Tied match across two Busan requests returns None
+        tied = ("Plan my Busan business trip", "Book a Busan hotel")
+        self.assertIsNone(_named_target("Busan status?", tied))
+
+    def test_local_decision_targets_named_k5_and_keeps_hint_for_generic_checks(self):
+        for text in ("What's the status of the Busan trip?", "부산 출장 진행 상황 어때?", "Busan trip progress 어때?"):
+            with self.subTest(text=text):
+                self.assertEqual(decide_with_target(text, self.TWO_OPEN, target_hint="k2"), ("k5", "k1"))
+        for text in ("how is it going?", "any update?"):
+            with self.subTest(text=text):
+                self.assertEqual(decide_with_target(text, self.TWO_OPEN, target_hint="k2"), ("k5", "k2"))
+        # Cancel target (stopped) still takes priority
+        self.assertEqual(decide_with_target("cancel the Busan trip", self.TWO_OPEN, target_hint="k2"), ("k4", "k1"))
+
+    def test_e2e_multi_open_progress_routes_to_named_branch(self):
+        tmp = tempfile.mkdtemp(prefix="goa-test-multi-k5-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        agent = Agent(tmp, lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.tick()
+        agent.submit("By the way, what time is tomorrow's meeting?")
+        self.assertEqual(agent.repo.branches("req/"), ["req/1", "req/2"])
+
+        for text in ("What's the status of the Busan trip?", "부산 출장 진행 상황 어때?", "Busan trip progress 어때?"):
+            with self.subTest(text=text):
+                [got] = agent.submit(text)
+                self.assertEqual((got.relation, got.kind), ("k5", "interim"))
+                self.assertTrue(got.source.startswith("req/1@"), got.source)
+                self.assertNotIn("tomorrow's meeting", got.text.lower())
+
+        # Generic progress check still targets the latest open branch (req/2)
+        [generic] = agent.submit("how is it going?")
+        self.assertEqual((generic.relation, generic.kind), ("k5", "interim"))
+        self.assertTrue(generic.source.startswith("req/2@"), generic.source)
+        self.assertEqual(agent.repo.branches("req/"), ["req/1", "req/2"])
 
 
 if __name__ == "__main__":

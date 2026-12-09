@@ -69,6 +69,14 @@ class TaskSuiteTest(unittest.TestCase):
         langs = {c["lang"] for c in self.tasks["relation_cases"]}
         self.assertEqual(langs, {"en", "ko"})
         self.assertTrue(any("expected_target_branch" in c for c in self.tasks["relation_cases"]))
+        rel_ids = {c["id"] for c in self.tasks["relation_cases"]}
+        self.assertTrue({
+            "rel_k5_progress_mixed_ko_en",
+            "rel_k5_progress_mixed_en_ko",
+            "rel_k5_multi_target_trip_en",
+        }.issubset(rel_ids))
+        total_cases = sum(len(self.tasks[s]) for s in ("relation_cases", "invalidation_cases", "merge_cases", "scenario_cases"))
+        self.assertEqual(total_cases, 65)
 
     def test_invalidation_merge_and_scenario_coverage(self) -> None:
         inv_modes = {c["mode"] for c in self.tasks["invalidation_cases"]}
@@ -203,6 +211,20 @@ class HeadlessRunnerTest(unittest.TestCase):
         self.assertEqual(list(data["suites"].keys()), ["relation"])
         self.assertEqual(data["suites"]["relation"]["total"], 1)
         self.assertEqual(data["suites"]["relation"]["cases"][0]["id"], "rel_k1_budget_en")
+
+    def test_mixed_progress_and_multi_target_relation_cases_pass(self) -> None:
+        for case_id in (
+            "rel_k5_progress_mixed_ko_en",
+            "rel_k5_progress_mixed_en_ko",
+            "rel_k5_multi_target_trip_en",
+        ):
+            with self.subTest(case_id=case_id):
+                data = bench.run_benchmark(suites=("relation",), iterations=1, case_filter=case_id)
+                self.assertEqual(data["summary"]["relation_accuracy"], 1.0, data["suites"]["relation"]["cases"])
+                case_rep = data["suites"]["relation"]["cases"][0]
+                self.assertTrue(case_rep["passed"], case_rep)
+                if case_id == "rel_k5_multi_target_trip_en":
+                    self.assertEqual(case_rep["actual_target_branch"], "req/1")
 
     def test_network_is_blocked_inside_isolated_env(self) -> None:
         with bench._isolated_env():
