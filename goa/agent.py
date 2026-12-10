@@ -593,9 +593,36 @@ class Agent:
         """Confirm the picked values on a new req/<n> branch and invalidate only what depends on them.
         tick() redoes those claims and merges the branch, then the final answer gives the result."""
         state = self.repo.read_state("main")
+        req = f"req.{n}"
+        settled: List[Tuple[Claim, Any]] = []
+        failed_wt: List[Tuple[str, str]] = []
+        for c, v in picks:
+            if c.id.startswith("worktree.conflict."):
+                branch = _conflict_branch(c)
+                apply = bool(c.alternatives) and v == c.alternatives[-1]
+                if not branch:
+                    detail = "missing conflict branch"
+                    _log.warning("%s: cannot resolve %s: %s", req, c.id, detail)
+                    failed_wt.append((c.label or c.id, detail))
+                    continue
+                try:
+                    res = self.worktrees.resolve_conflict(branch, apply=apply)
+                except ValueError as exc:
+                    _log.warning("%s: invalid worktree conflict branch for %s: %s", req, c.id, exc)
+                    failed_wt.append((c.label or c.id, str(exc)))
+                    continue
+                if res.status == "error":
+                    _log.warning("%s: failed to resolve worktree conflict %s (%s): %s",
+                                 req, c.id, branch, res.detail)
+                    failed_wt.append((c.label or c.id, res.detail))
+                    continue
+            settled.append((c, v))
+        if not settled:
+            return [self._say("interim", {"kind": "resolve_failed", "errors": failed_wt}, None, req, "", 1.0,
+                              source_ref="main", user_text=text)]
+        picks = settled
         ids = [c.id for c, _ in picks]
         base = self.repo.rev("main")
-        req = f"req.{n}"
         skill = self._redoer(text, state, ids)
         task = Task(n, text, skill, base, requests=[req], title=self._chosen_title(skill, text, picks[0][0]),
                     picked=[(c.label or c.id, v) for c, v in picks])
@@ -620,12 +647,19 @@ class Agent:
         _log.info("req.%d settles %s, redoing %s with %s", n, ids, invalid, skill.name)
         facts = {"kind": "chosen", "chosen": task.picked,
                  "redoing": _uniq(state.get(i).label or i for i in invalid)}
-        return [self._say("interim", facts, task, req, "", 1.0)]
+        out = [self._say("interim", facts, task, req, "", 1.0)]
+        if failed_wt:
+            out.append(self._say("interim", {"kind": "resolve_failed", "errors": failed_wt}, None, req, "", 1.0,
+                                 source_ref="main"))
+        return out
 
     def _redoer(self, text: str, state: State, ids: List[str]) -> Skill:
         """The skill that redoes what a choice invalidates: the one producing those claims, else the one
         the reply routes to. A request no skill owns does no work, so nothing is said to be unhandled."""
-        hit = set(ids) | set(state.dependents(ids))
+        deps = state.dependents(ids)
+        if ids and all(i.startswith("worktree.conflict.") for i in ids) and not deps:
+            return Skill(self.lang)
+        hit = set(ids) | set(deps)
         for s in self.skills:
             if hit & set(s.produces):
                 return s
@@ -950,9 +984,12 @@ class Agent:
                     own = self._own([task], merged)
                     ans = [(c.label or c.id, c.value) for c in merged
                            if c.id in own and c.type in (FINDING, DECISION) and c.status == CONFIRMED]
+                    ind_conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
+                                     for c in merged.held() if c.from_ in task.requests]
                     # an independent request gets no final answer of its own: this reply says what was only noted
                     facts = {"kind": "independent", "answer": ans, "noted": self._noted(merged, set(task.requests)),
-                             "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task])}
+                             "still_working": [self._name(t) for t in self.open_tasks()], "unhandled": _unhandled([task]),
+                             "conflicts": ind_conflicts}
                     earlier = self.conversation(task.n)
                     if earlier:
                         facts["conversation"] = earlier
@@ -1008,7 +1045,8 @@ class Agent:
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
                 prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
-        conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1]) for c in merged.held() if c.id in involved]
+        conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
+                     for c in merged.held() if c.id in involved or c.id.startswith("worktree.conflict.")]
         noted = self._noted(merged, reqs)
         facts = {"kind": "final", "chosen": [p for t in roots for p in t.picked], "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
@@ -1403,6 +1441,15 @@ def _checks_for_merge(base: State, branch: State, merged: State, reqs: Sequence[
         if bc.from_ in req_set or not bc.same(base.get(c.id)):
             out.append(c)
     return out
+
+
+def _conflict_branch(claim: Claim) -> str:
+    """Extract the preserved git branch name from a `worktree.conflict.*` claim's second alternative."""
+    if not claim.alternatives:
+        return ""
+    alt = str(claim.alternatives[-1])
+    prefix = "apply branch "
+    return alt[len(prefix):].strip() if alt.startswith(prefix) else ""
 
 
 def _summary(state: State) -> str:

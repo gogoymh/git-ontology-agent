@@ -20,6 +20,7 @@ HOTEL_EN = ("Hotel B (2 nights, ₩160,000)", "Hotel C (2 nights, ₩420,000)")
 CITY_KO, CITY_EN = ("부산", "대구"), ("Busan", "Daegu")
 NUMBERED = ("숙소 1", "숙소 2")
 PLANS = ("Plan A", "Plan B")
+WORKTREE_CONFLICT = ("keep current workspace", "apply branch goa/req/2")
 
 
 def _judged(text, values):
@@ -77,6 +78,13 @@ class BilingualPicks(Table):
         ("Busan over Daegu", CITY_KO, 1), ("Daegu works", CITY_KO, 2),
         # Shared alias group ("출장"/"trip") does not cross-match; unique city alias resolves it
         ("Busan trip", ("부산 출장", "대구 출장"), 1), ("Daegu trip", ("부산 출장", "대구 출장"), 2),
+        # Worktree conflict choices in Korean and English
+        ("현재 작업 폴더 유지", WORKTREE_CONFLICT, 1), ("현재 유지", WORKTREE_CONFLICT, 1),
+        ("기존 작업폴더 그대로", WORKTREE_CONFLICT, 1), ("keep current workspace", WORKTREE_CONFLICT, 1),
+        ("keep it", WORKTREE_CONFLICT, 1),
+        ("goa/req/2 브랜치 적용", WORKTREE_CONFLICT, 2), ("apply branch goa/req/2", WORKTREE_CONFLICT, 2),
+        ("브랜치 반영해줘", WORKTREE_CONFLICT, 2), ("2번으로", WORKTREE_CONFLICT, 2),
+        ("1번", WORKTREE_CONFLICT, 1),
     )
 
 

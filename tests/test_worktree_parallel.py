@@ -11,8 +11,8 @@ import unittest
 from unittest import mock as um
 
 from goa import Agent, oauth
-from goa.decision import DecisionModel
-from goa.ontology import CONFLICT
+from goa.decision import DecisionModel, LocalDecision
+from goa.ontology import CONFIRMED, CONFLICT
 
 
 def _git(cwd, *args):
@@ -39,13 +39,14 @@ def _branches(path):
     return [b.strip() for b in out.splitlines() if b.strip()]
 
 
-class RoutingDecision(DecisionModel):
-    """Deterministic decision model for testing independent (k3), cancel (k4), and progress (k5) messages."""
+class RoutingDecision(LocalDecision):
+    """Deterministic decision model for testing independent (k3), cancel (k4), progress (k5), and conflict picks."""
     name = "test-routing"
 
-    def decide(self, state, questions):
-        text = str(state.get("new", "")).lower()
-        out = {}
+    def _decide(self, state, questions):
+        st = state if isinstance(state, dict) else {"new": str(state)}
+        text = str(st.get("new", "")).lower()
+        out = super()._decide(state, questions)
         if "relation" in questions:
             if "cancel" in text or "stop" in text:
                 out["relation"] = {"choice": "k4", "confidence": 0.99}
@@ -423,7 +424,129 @@ class CancelAndConflict(BaseWorktreeTest):
         bad_wt = Worktree(n=1, branch="--delete", root=outside, workdir=outside, base="deadbeef")
         with self.assertRaises(ValueError):
             mgr.merge(bad_wt)
+        with self.assertRaises(ValueError):
+            mgr.resolve_conflict("--delete", apply=False)
         self.assertTrue(os.path.isdir(outside))
+
+    def _make_conflict_session(self, lang="en"):
+        step_counts = {"r1": 0, "r2": 0}
+        worker_calls = [0]
+
+        def on_work(req_text, cwd, tools):
+            worker_calls[0] += 1
+            if "version-one" in req_text:
+                step_counts["r1"] += 1
+                with open(os.path.join(cwd, "shared.txt"), "w", encoding="utf-8") as f:
+                    f.write("version one\n")
+                return {"done": True, "remaining": [], "claims": [
+                    {"id": "files.v1", "type": "Finding", "value": "shared.txt (v1)", "label": "v1", "depends_on": []}]}
+            step_counts["r2"] += 1
+            if step_counts["r2"] == 1:
+                with open(os.path.join(cwd, "shared.txt"), "w", encoding="utf-8") as f:
+                    f.write("version two\n")
+                return {"done": False, "remaining": ["verify"], "claims": [
+                    {"id": "files.v2", "type": "Finding", "value": "shared.txt (v2)", "label": "v2", "depends_on": []}]}
+            return {"done": True, "remaining": [], "claims": []}
+
+        return on_work, worker_calls
+
+    def test_conflict_announced_and_apply_branch_resolves_without_extra_llm(self):
+        on_work, worker_calls = self._make_conflict_session("en")
+        with um.patch.object(oauth, "runner", _make_worker_runner(on_work)):
+            agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang="en")
+            agent.submit("update shared.txt to version-one")
+            agent.submit("update shared.txt to version-two")
+            answers = agent.run()
+
+            # Both independent interim and final answers surface the conflict choices
+            ind_answers = [a for a in answers if a.relation == "k3" and a.kind == "interim"]
+            final_answers = [a for a in answers if a.kind == "final"]
+            self.assertTrue(ind_answers)
+            self.assertTrue(final_answers)
+            for ans in (ind_answers[-1], final_answers[-1]):
+                self.assertIn("shared.txt", ans.text)
+                self.assertIn("keep current workspace", ans.text)
+                self.assertIn("apply branch goa/req/2", ans.text)
+
+            calls_before_settle = worker_calls[0]
+            settle_ack = agent.submit("apply branch goa/req/2")
+            self.assertEqual(len(settle_ack), 1)
+            self.assertEqual(len(agent.open_tasks()), 1)
+            self.assertIsNone(agent.open_tasks()[0].worktree)
+            settle_done = agent.run()
+            self.assertTrue(settle_done)
+            self.assertEqual(worker_calls[0], calls_before_settle)
+
+            main_state = agent.repo.read_state("main")
+
+        with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "version two\n")
+        self.assertNotIn("goa/req/2", _branches(self.ws))
+        c = main_state.get("worktree.conflict.2")
+        self.assertIsNotNone(c)
+        self.assertEqual((c.status, c.value), (CONFIRMED, "apply branch goa/req/2"))
+
+    def test_conflict_korean_keep_current_workspace_cleans_branch(self):
+        on_work, worker_calls = self._make_conflict_session("ko")
+        with um.patch.object(oauth, "runner", _make_worker_runner(on_work)):
+            agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang="ko")
+            agent.submit("shared.txt를 version-one으로 수정해줘")
+            agent.submit("shared.txt를 version-two로 수정해줘")
+            answers = agent.run()
+
+            final_answers = [a for a in answers if a.kind == "final"]
+            self.assertTrue(final_answers)
+            self.assertIn("shared.txt", final_answers[-1].text)
+            self.assertIn("어느 쪽으로 할까요?", final_answers[-1].text)
+
+            calls_before_settle = worker_calls[0]
+            agent.submit("현재 작업 폴더 유지")
+            agent.run()
+            self.assertEqual(worker_calls[0], calls_before_settle)
+            main_state = agent.repo.read_state("main")
+
+        with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "version one\n")
+        self.assertNotIn("goa/req/2", _branches(self.ws))
+        c = main_state.get("worktree.conflict.2")
+        self.assertIsNotNone(c)
+        self.assertEqual((c.status, c.value), (CONFIRMED, "keep current workspace"))
+
+    def test_dirty_workspace_blocks_apply_and_keeps_conflict_open(self):
+        on_work, worker_calls = self._make_conflict_session("en")
+        with um.patch.object(oauth, "runner", _make_worker_runner(on_work)):
+            agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang="en")
+            agent.submit("update shared.txt to version-one")
+            agent.submit("update shared.txt to version-two")
+            agent.run()
+
+            # Make the main workspace dirty before applying
+            with open(os.path.join(self.ws, "base.txt"), "w", encoding="utf-8") as f:
+                f.write("uncommitted user edit\n")
+
+            replies = agent.submit("apply branch goa/req/2")
+            self.assertEqual(len(replies), 1)
+            self.assertIn("uncommitted changes", replies[0].text)
+            self.assertEqual(agent.open_tasks(), [])
+            main_state = agent.repo.read_state("main")
+
+        # Conflict remains open, branch is preserved, and user's dirty edit is intact
+        self.assertIn("goa/req/2", _branches(self.ws))
+        c = main_state.get("worktree.conflict.2")
+        self.assertIsNotNone(c)
+        self.assertEqual(c.status, CONFLICT)
+        with open(os.path.join(self.ws, "base.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "uncommitted user edit\n")
+        with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "version one\n")
+
+    def test_resolve_conflict_noop_when_branch_already_absent(self):
+        from goa.worktree import WorktreeManager
+        mgr = WorktreeManager(self.repo, self.ws)
+        res = mgr.resolve_conflict("goa/req/99", apply=False)
+        self.assertEqual(res.status, "noop")
+        res_apply = mgr.resolve_conflict("goa/req/99", apply=True)
+        self.assertEqual(res_apply.status, "error")
 
 
 if __name__ == "__main__":

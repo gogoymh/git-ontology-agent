@@ -31,6 +31,8 @@ RULES = (
     "value to keep. "
     "For kind check_failed, say which claim's check failed (with its command and exit status) and that the "
     "branch was not merged into main. "
+    "For kind resolve_failed, say the workspace conflict could not be resolved (with the reason), that the "
+    "conflict remains open, and nothing was changed. "
     "A conversation field holds earlier turns only as context: use it to understand what the latest request refers "
     "to and to answer it as a follow-up, but never repeat an earlier answer as this request's result. "
     "Files listed as changed or commands listed as run were done in the user's folder: name them. "
@@ -186,7 +188,8 @@ class Responder:
     def _independent(self, f, ko):
         ans = " ".join(f"{i18n.josa(l, '은/는')} {v}입니다." if ko else f"{l} is {v}." for l, v in f["answer"])
         # nothing found leaves only what was not done or not applied
-        ans = (" ".join(p for p in (ans, self._cannot(f, ko)) if p) + self._unapplied(f, ko)).strip()
+        ans = (" ".join(p for p in (ans, self._cannot(f, ko)) if p) + self._unapplied(f, ko)
+               + self._disagree(f, ko)).strip()
         still = i18n.join(f.get("still_working") or [], self.t)
         if still:
             ans += f" {i18n.josa(still, '은/는')} 계속 짜고 있습니다." if ko else f" Still working on {_the(*f['still_working'])}."
@@ -278,6 +281,17 @@ class Responder:
         return (f"Checks failed for “{f['title']}”, so it was not merged into main."
                 + (f" Failed: {detail}." if detail else ""))
 
+    def _resolve_failed(self, f, ko):
+        items = f.get("errors") or []
+        detail = "; ".join(f"{label} ({reason})" if reason else label for label, reason in items)
+        if ko:
+            return ("워크스페이스 충돌을 처리하지 못해 변경을 보류했습니다."
+                    + (f" 원인: {detail}." if detail else "")
+                    + " 작업 폴더를 정리한 뒤 다시 선택해 주세요.")
+        return ("Could not resolve the workspace conflict, so nothing was changed."
+                + (f" Reason: {detail}." if detail else "")
+                + " Clean up your workspace and choose again.")
+
     def _final(self, f, ko):
         picked = self._picked(f, ko)
         out = self._final_body(f, ko)
@@ -286,7 +300,7 @@ class Responder:
     def _final_body(self, f, ko):
         unapplied, cannot = self._unapplied(f, ko), self._cannot(f, ko)
         if cannot and not f["plan"]:
-            return cannot + unapplied
+            return cannot + unapplied + self._disagree(f, ko)
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."

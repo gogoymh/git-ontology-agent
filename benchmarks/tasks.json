@@ -858,6 +858,145 @@
         "2:00 PM"
       ],
       "expected_merges": 1
+    },
+    {
+      "id": "e2e_workspace_worktree_conflict_apply_en",
+      "mode": "workspace",
+      "lang": "en",
+      "llm": "claude-code",
+      "decision": "local",
+      "initial_files": {
+        "base.txt": "original\n",
+        "shared.txt": "line1\n"
+      },
+      "workers": [
+        {
+          "match": "version-one",
+          "steps": [
+            {
+              "writes": {"shared.txt": "version one\n"},
+              "done": true,
+              "claims": [
+                {"id": "files.v1", "type": "Finding", "value": "shared.txt (v1)", "label": "v1", "depends_on": []}
+              ]
+            }
+          ]
+        },
+        {
+          "match": "version-two",
+          "steps": [
+            {
+              "writes": {"shared.txt": "version two\n"},
+              "done": false,
+              "remaining": ["verify"],
+              "claims": [
+                {"id": "files.v2", "type": "Finding", "value": "shared.txt (v2)", "label": "v2", "depends_on": []}
+              ]
+            },
+            {
+              "done": true,
+              "claims": []
+            }
+          ]
+        }
+      ],
+      "setup_messages": [
+        "update shared.txt to version-one",
+        "update shared.txt to version-two"
+      ],
+      "expected_conflict_substrings": [
+        "shared.txt",
+        "keep current workspace",
+        "apply branch goa/req/2"
+      ],
+      "expected_conflict_final_substrings": [
+        "shared.txt",
+        "keep current workspace",
+        "apply branch goa/req/2"
+      ],
+      "expected_conflict_claim": "worktree.conflict.2",
+      "expected_conflict_branches": ["goa/req/2"],
+      "resolve_message": "apply branch goa/req/2",
+      "expected_no_extra_worker_calls": true,
+      "expected_files": {
+        "shared.txt": "version two\n"
+      },
+      "expected_absent_branches": ["goa/req/2"],
+      "expected_main_claims": {
+        "worktree.conflict.2": {
+          "status": "confirmed",
+          "value": "apply branch goa/req/2"
+        }
+      }
+    },
+    {
+      "id": "e2e_workspace_worktree_conflict_keep_ko",
+      "mode": "workspace",
+      "lang": "ko",
+      "llm": "claude-code",
+      "decision": "local",
+      "initial_files": {
+        "base.txt": "original\n",
+        "shared.txt": "line1\n"
+      },
+      "workers": [
+        {
+          "match": "version-one",
+          "steps": [
+            {
+              "writes": {"shared.txt": "version one\n"},
+              "done": true,
+              "claims": [
+                {"id": "files.v1", "type": "Finding", "value": "shared.txt (v1)", "label": "v1", "depends_on": []}
+              ]
+            }
+          ]
+        },
+        {
+          "match": "version-two",
+          "steps": [
+            {
+              "writes": {"shared.txt": "version two\n"},
+              "done": false,
+              "remaining": ["verify"],
+              "claims": [
+                {"id": "files.v2", "type": "Finding", "value": "shared.txt (v2)", "label": "v2", "depends_on": []}
+              ]
+            },
+            {
+              "done": true,
+              "claims": []
+            }
+          ]
+        }
+      ],
+      "setup_messages": [
+        "shared.txt를 version-one으로 수정해줘",
+        "shared.txt를 version-two로 수정해줘"
+      ],
+      "expected_conflict_substrings": [
+        "shared.txt",
+        "어느 쪽으로 할까요?"
+      ],
+      "expected_conflict_final_substrings": [
+        "shared.txt",
+        "어느 쪽으로 할까요?"
+      ],
+      "expected_conflict_claim": "worktree.conflict.2",
+      "expected_conflict_branches": ["goa/req/2"],
+      "resolve_message": "현재 작업 폴더 유지",
+      "expected_no_extra_worker_calls": true,
+      "verify_readonly": true,
+      "expected_files": {
+        "shared.txt": "version one\n"
+      },
+      "expected_absent_branches": ["goa/req/2"],
+      "expected_main_claims": {
+        "worktree.conflict.2": {
+          "status": "confirmed",
+          "value": "keep current workspace"
+        }
+      }
     }
   ]
 }

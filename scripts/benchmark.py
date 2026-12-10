@@ -37,6 +37,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -51,8 +52,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from goa import Agent, mock, tuning  # noqa: E402
-from goa.ontology import INVALID, SUPERSEDED, Claim, State, merge3  # noqa: E402
+from goa import Agent, mock, oauth, tuning  # noqa: E402
+from goa.decision import LocalDecision  # noqa: E402
+from goa.ontology import CONFLICT, INVALID, SUPERSEDED, Claim, State, merge3  # noqa: E402
 from goa.serve import Server  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -66,7 +68,7 @@ SUSPECT_MODULES = {
     "invalidation_exact_match": ["goa/ontology.py", "goa/agent.py", "goa/skills.py"],
     "invalidation_f1": ["goa/ontology.py", "goa/agent.py"],
     "merge_accuracy": ["goa/ontology.py", "goa/agent.py", "goa/gitstore.py"],
-    "scenario_pass_rate": ["goa/agent.py", "goa/skills.py", "goa/respond.py", "goa/mock.py", "goa/serve.py"],
+    "scenario_pass_rate": ["goa/agent.py", "goa/skills.py", "goa/respond.py", "goa/mock.py", "goa/serve.py", "goa/worktree.py"],
     "overall_accuracy": ["goa/agent.py", "goa/ontology.py", "goa/decision.py"],
     "submit_ack_p50_ms": ["goa/agent.py", "goa/decision.py", "goa/gitstore.py", "goa/respond.py"],
     "tick_p50_ms": ["goa/agent.py", "goa/gitstore.py", "goa/skills.py"],
@@ -660,6 +662,187 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+class _WorkspaceBenchmarkDecision(LocalDecision):
+    """Routes parallel workspace requests as independent (k3) while keeping real LocalDecision for conflict picks."""
+    name = "bench-workspace"
+
+    def _decide(self, state, questions):
+        st = state if isinstance(state, dict) else {"new": str(state)}
+        out = super()._decide(state, questions)
+        if "relation" in questions and st.get("in_progress"):
+            out["relation"] = {"choice": "k3", "confidence": 0.99}
+        if "target" in questions:
+            out["target"] = {"choice": "k1", "confidence": 0.99}
+        return out
+
+
+def _ws_git(cwd: str, *args: str) -> str:
+    res = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {(res.stderr or res.stdout).strip()}")
+    return res.stdout.strip()
+
+
+def _run_workspace_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dict[str, Any]]:
+    tmp = tempfile.mkdtemp(prefix="goa-bench-ws-")
+    ws = os.path.join(tmp, "project")
+    os.makedirs(ws, exist_ok=True)
+    repo_dir = os.path.join(ws, ".goa")
+    errors: List[str] = []
+    orig_env = dict(os.environ)
+    orig_runner = oauth.runner
+    try:
+        _ws_git(ws, "init", "-b", "main")
+        _ws_git(ws, "config", "user.name", "Bench User")
+        _ws_git(ws, "config", "user.email", "bench@example.com")
+        for rel_path, content in (case.get("initial_files") or {}).items():
+            full = os.path.join(ws, rel_path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as fh:
+                fh.write(content)
+        _ws_git(ws, "add", "-A")
+        _ws_git(ws, "commit", "-m", "initial")
+
+        workers = case.get("workers") or []
+        step_lock = threading.Lock()
+        step_counts: Dict[str, int] = {w["match"]: 0 for w in workers}
+        worker_calls = [0]
+
+        def _claude_reply(body: Dict[str, Any]) -> Tuple[int, str, str]:
+            return 0, json.dumps({"is_error": False, "result": json.dumps(body), "structured_output": body}), ""
+
+        def fake_runner(argv: Sequence[str], stdin: str, timeout: Any, cwd: str, env: Any) -> Tuple[int, str, str]:
+            system = argv[argv.index("--system-prompt") + 1]
+            if system.startswith("You are the worker") and "\nNew message: " in stdin:
+                return _claude_reply({"claims": []})
+            if system.startswith("You are the worker"):
+                req_section = stdin.split("Requests:", 1)[-1].split("Current claims:", 1)[0]
+                with step_lock:
+                    worker_calls[0] += 1
+                    chosen_step: Dict[str, Any] = {"done": True, "remaining": [], "claims": []}
+                    for rule in workers:
+                        if rule["match"] in req_section:
+                            idx = step_counts[rule["match"]]
+                            step_counts[rule["match"]] = idx + 1
+                            steps = rule.get("steps") or []
+                            if steps:
+                                chosen_step = steps[min(idx, len(steps) - 1)]
+                            break
+                for rel_path, content in (chosen_step.get("writes") or {}).items():
+                    full = os.path.join(cwd, rel_path)
+                    os.makedirs(os.path.dirname(full), exist_ok=True)
+                    with open(full, "w", encoding="utf-8") as fh:
+                        fh.write(content)
+                return _claude_reply({
+                    "done": bool(chosen_step.get("done", True)),
+                    "remaining": list(chosen_step.get("remaining") or []),
+                    "claims": list(chosen_step.get("claims") or []),
+                })
+            return 0, json.dumps({"is_error": False, "result": ""}), ""
+
+        os.environ["GOA_WORKSPACE"] = ws
+        os.environ["GOA_CONFIG"] = os.path.join(tmp, "cfg")
+        os.environ["GOA_CLAUDE_BIN"] = "goa-bench-claude"
+        os.environ["GOA_CODEX_BIN"] = "goa-bench-codex"
+        os.environ["GOA_ENV_FILE"] = os.devnull
+        oauth.runner = fake_runner
+
+        total = _Stopwatch()
+        agent = Agent(repo_dir, llm=case.get("llm", "claude-code"),
+                      decision=_WorkspaceBenchmarkDecision(), lang=case["lang"])
+        phase1_answers = []
+        for msg in case.get("setup_messages") or []:
+            phase1_answers += agent.submit(msg)
+        phase1_answers += agent.run()
+
+        phase1_text = "\n".join(a.text for a in phase1_answers)
+        for sub in case.get("expected_conflict_substrings") or []:
+            if sub not in phase1_text:
+                errors.append(f"missing conflict substring in phase 1 answers: {sub!r}")
+        final_p1 = [a for a in phase1_answers if a.kind == "final"]
+        if case.get("expected_conflict_final_substrings"):
+            if not final_p1:
+                errors.append("missing final answer after phase 1")
+            else:
+                for sub in case["expected_conflict_final_substrings"]:
+                    if sub not in final_p1[-1].text:
+                        errors.append(f"missing conflict substring in phase 1 final answer: {sub!r}")
+
+        main_p1 = agent.repo.read_state("main")
+        conf_cid = case.get("expected_conflict_claim")
+        if conf_cid:
+            cc = main_p1.get(conf_cid)
+            if cc is None or cc.status != CONFLICT:
+                errors.append(f"expected {conf_cid} status={CONFLICT!r} after phase 1, got {cc.status if cc else None!r}")
+
+        branches_p1 = [b.strip() for b in _ws_git(ws, "branch", "--format=%(refname:short)").splitlines() if b.strip()]
+        for br in case.get("expected_conflict_branches") or []:
+            if br not in branches_p1:
+                errors.append(f"expected preserved conflict branch {br!r} after phase 1, got {branches_p1}")
+
+        calls_after_p1 = worker_calls[0]
+        resolve_msg = case.get("resolve_message", "")
+        if resolve_msg:
+            agent.submit(resolve_msg)
+            agent.run()
+        calls_after_settle = worker_calls[0]
+
+        if case.get("verify_readonly"):
+            os.environ["GOA_WRITE"] = "0"
+            try:
+                ro_agent = Agent(os.path.join(ws, ".goa-ro"), llm=case.get("llm", "claude-code"),
+                                 decision=_WorkspaceBenchmarkDecision(), lang=case["lang"])
+                ro_agent.submit("readonly check")
+                ro_open = ro_agent.open_tasks()
+                if not ro_open or ro_open[0].worktree is not None:
+                    errors.append("GOA_WRITE=0 should not create a worktree")
+                ro_agent.run()
+            finally:
+                os.environ.pop("GOA_WRITE", None)
+
+        total_ms, total_cpu_ms = total.stop()
+
+        if case.get("expected_no_extra_worker_calls") and calls_after_settle != calls_after_p1:
+            errors.append(f"expected no extra worker calls during settle, got {calls_after_settle - calls_after_p1}")
+
+        for rel_path, exp_content in (case.get("expected_files") or {}).items():
+            full = os.path.join(ws, rel_path)
+            if not os.path.isfile(full):
+                errors.append(f"missing expected workspace file: {rel_path}")
+            else:
+                with open(full, encoding="utf-8") as fh:
+                    actual_content = fh.read()
+                if actual_content != exp_content:
+                    errors.append(f"file {rel_path}: expected {exp_content!r}, got {actual_content!r}")
+
+        branches_p2 = [b.strip() for b in _ws_git(ws, "branch", "--format=%(refname:short)").splitlines() if b.strip()]
+        for br in case.get("expected_absent_branches") or []:
+            if br in branches_p2:
+                errors.append(f"conflict branch {br!r} should be deleted after resolution, still in {branches_p2}")
+
+        main_p2 = agent.repo.read_state("main")
+        for cid, expect in (case.get("expected_main_claims") or {}).items():
+            cl = main_p2.get(cid)
+            if cl is None:
+                errors.append(f"missing expected main claim: {cid}")
+                continue
+            for field, exp_val in expect.items():
+                act_val = cl.from_ if field == "from" else getattr(cl, field)
+                if act_val != exp_val:
+                    errors.append(f"main.{cid}.{field}: expected {exp_val!r}, got {act_val!r}")
+
+        leftover = [c.id for c in main_p2 if c.status in (INVALID, CONFLICT)]
+        if leftover:
+            errors.append(f"unresolved/invalid claims remained on main: {leftover}")
+
+        return not errors, errors, {"total_ms": total_ms, "total_cpu_ms": total_cpu_ms}
+    finally:
+        oauth.runner = orig_runner
+        os.environ.clear()
+        os.environ.update(orig_env)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_scenarios_and_latency(
     cases: Sequence[Dict[str, Any]],
     iterations: int = 3,
@@ -675,7 +858,12 @@ def run_scenarios_and_latency(
 
     iters = max(1, iterations)
     for case in selected:
-        runner = _run_serve_scenario_once if case["mode"] == "serve" else _run_agent_scenario_once
+        if case["mode"] == "serve":
+            runner = _run_serve_scenario_once
+        elif case["mode"] == "workspace":
+            runner = _run_workspace_scenario_once
+        else:
+            runner = _run_agent_scenario_once
         # Single warmup run when taking multiple measured samples
         all_ok = True
         first_errors: List[str] = []
@@ -697,6 +885,9 @@ def run_scenarios_and_latency(
                 cpu["serve_roundtrip"].append(timing["serve_cpu_ms"])
                 per_case_totals.append(timing["serve_ms"])
                 per_case_cpu.append(timing["serve_cpu_ms"])
+            elif case["mode"] == "workspace":
+                per_case_totals.append(timing["total_ms"])
+                per_case_cpu.append(timing["total_cpu_ms"])
             else:
                 wall["submit_ack"].extend(timing["submit_ms"])
                 cpu["submit_ack"].extend(timing["submit_cpu_ms"])

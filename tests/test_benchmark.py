@@ -76,7 +76,7 @@ class TaskSuiteTest(unittest.TestCase):
             "rel_k5_multi_target_trip_en",
         }.issubset(rel_ids))
         total_cases = sum(len(self.tasks[s]) for s in ("relation_cases", "invalidation_cases", "merge_cases", "scenario_cases"))
-        self.assertEqual(total_cases, 65)
+        self.assertEqual(total_cases, 67)
 
     def test_invalidation_merge_and_scenario_coverage(self) -> None:
         inv_modes = {c["mode"] for c in self.tasks["invalidation_cases"]}
@@ -90,6 +90,12 @@ class TaskSuiteTest(unittest.TestCase):
         self.assertTrue(any(c["mode"] == "agent" and not c.get("mock") for c in sc_cases))
         self.assertTrue(any(c["mode"] == "agent" and c.get("mock") for c in sc_cases))
         self.assertTrue(any(c["mode"] == "serve" for c in sc_cases))
+        self.assertTrue(any(c["mode"] == "workspace" for c in sc_cases))
+        sc_ids = {c["id"] for c in sc_cases}
+        self.assertTrue({
+            "e2e_workspace_worktree_conflict_apply_en",
+            "e2e_workspace_worktree_conflict_keep_ko",
+        }.issubset(sc_ids))
         serve_cmds = [
             cmd.get("type")
             for c in sc_cases
@@ -203,6 +209,24 @@ class HeadlessRunnerTest(unittest.TestCase):
             self.assertGreater(summary["serve_roundtrip_p50_ms"], 0.0)
             self.assertGreater(summary["serve_roundtrip_cpu_p50_ms"], 0.0)
             self.assertEqual(data["suites"]["scenarios"]["cases"][0]["id"], case_id)
+
+    def test_headless_workspace_worktree_conflict_scenarios(self) -> None:
+        for case_id in (
+            "e2e_workspace_worktree_conflict_apply_en",
+            "e2e_workspace_worktree_conflict_keep_ko",
+        ):
+            with self.subTest(case_id=case_id):
+                data = bench.run_benchmark(suites=("scenarios",), iterations=1, case_filter=case_id)
+                summary = data["summary"]
+                self.assertEqual(summary["scenario_pass_rate"], 1.0, data["suites"]["scenarios"]["cases"])
+                self.assertEqual(summary["submit_ack_p50_ms"], 0.0)
+                self.assertEqual(summary["tick_p50_ms"], 0.0)
+                self.assertGreater(data["latency"]["by_scenario_ms"][case_id]["p50"], 0.0)
+                self.assertGreater(data["latency"]["by_scenario_cpu_ms"][case_id]["p50"], 0.0)
+                case_rep = data["suites"]["scenarios"]["cases"][0]
+                self.assertEqual(case_rep["id"], case_id)
+                self.assertEqual(case_rep["mode"], "workspace")
+                self.assertTrue(case_rep["passed"], case_rep)
 
     def test_single_case_reproduction_filter(self) -> None:
         res = _run_cli("--suite", "relation", "--case", "rel_k1_budget_en", "--json")

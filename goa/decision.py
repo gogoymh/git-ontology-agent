@@ -301,6 +301,11 @@ _BILINGUAL_ALIASES: Tuple[frozenset, ...] = (
     frozenset(("출장", "여행", "trip", "travel", "business")),
     frozenset(("일정", "계획", "plan", "itinerary", "schedule")),
     frozenset(("회의", "미팅", "meeting")),
+    frozenset(("keep", "유지", "보존", "그대로")),
+    frozenset(("current", "현재", "기존")),
+    frozenset(("workspace", "워크스페이스", "작업폴더", "폴더")),
+    frozenset(("apply", "적용", "반영")),
+    frozenset(("branch", "브랜치")),
 )
 
 

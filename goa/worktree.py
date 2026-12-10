@@ -151,6 +151,30 @@ class WorktreeManager:
     def _workdir(self, root: str) -> str:
         return os.path.join(root, self.relpath) if self.relpath else root
 
+    def _repo_relpath(self) -> str:
+        if not self.toplevel:
+            return ""
+        repo_real = os.path.realpath(self.repo_dir)
+        try:
+            common = os.path.commonpath([self.toplevel, repo_real])
+        except ValueError:
+            return ""
+        if common != self.toplevel or repo_real == self.toplevel:
+            return ""
+        return os.path.relpath(repo_real, self.toplevel).replace(os.sep, "/").strip("/")
+
+    def _has_dirty_status(self, porcelain: str) -> bool:
+        """True if `git status --porcelain` shows uncommitted workspace changes (ignoring GOA's own repo dir)."""
+        repo_rel = self._repo_relpath()
+        for line in porcelain.splitlines():
+            if not line.strip():
+                continue
+            path = line[3:].strip().strip('"').rstrip("/")
+            if repo_rel and (path == repo_rel or path.startswith(f"{repo_rel}/")):
+                continue
+            return True
+        return False
+
     def _branch_exists(self, branch: str) -> bool:
         _validate_branch(branch)
         code, _, _ = _git(self.toplevel, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
@@ -282,6 +306,63 @@ class WorktreeManager:
             _log.warning("worktree merge conflict for %s (files=%s); aborted merge and kept branch %s",
                          wt.branch, conflicted or files, wt.branch)
             return MergeResult("conflict", files=conflicted or files, branch=wt.branch, detail=detail)
+
+    def resolve_conflict(self, branch: str, apply: bool) -> MergeResult:
+        """Resolve a preserved worktree conflict branch by either applying it or discarding it.
+
+        - `apply=False` (keep current workspace): delete `branch` if present and return `"clean"` (or `"noop"`).
+        - `apply=True` (apply branch): refuse if the main workspace has uncommitted changes; otherwise merge
+          `branch` with `-X theirs` into the main workspace, delete `branch` on success, or abort and preserve
+          `branch` on failure.
+        """
+        _validate_branch(branch)
+        if not self.available:
+            return MergeResult("error", branch=branch, detail="workspace git repository unavailable")
+        with self._lock:
+            exists = self._branch_exists(branch)
+            if not apply:
+                if not exists:
+                    _log.debug("worktree conflict branch %s already absent", branch)
+                    return MergeResult("noop", branch=branch)
+                code, out, err = _git(self.toplevel, "branch", "-D", "--", branch)
+                if code != 0:
+                    detail = (err or out).strip() or f"failed to delete branch {branch}"
+                    _log.error("failed to delete worktree conflict branch %s: %s", branch, detail)
+                    return MergeResult("error", branch=branch, detail=detail)
+                _log.info("discarded worktree conflict branch %s (kept current workspace)", branch)
+                return MergeResult("clean", branch=branch)
+
+            if not exists:
+                detail = f"branch {branch} not found"
+                _log.warning("cannot apply worktree conflict branch %s: %s", branch, detail)
+                return MergeResult("error", branch=branch, detail=detail)
+
+            code, status, err = _git(self.toplevel, "status", "--porcelain")
+            if code != 0:
+                detail = err.strip() or "git status failed"
+                _log.error("workspace status failed before applying %s: %s", branch, detail)
+                return MergeResult("error", branch=branch, detail=detail)
+            if self._has_dirty_status(status):
+                _log.warning("refusing to apply worktree conflict branch %s: workspace has uncommitted changes", branch)
+                return MergeResult("error", branch=branch, detail="workspace has uncommitted changes")
+
+            _, diff_out, _ = _git(self.toplevel, "diff", "--name-only", f"HEAD...{branch}")
+            files = [line.strip() for line in diff_out.splitlines() if line.strip()]
+            id_args = self._git_identity(self.toplevel)
+            c_m, out_m, err_m = _git(self.toplevel, *id_args, "merge", "--no-edit", "-X", "theirs", branch)
+            if c_m == 0:
+                if self._branch_exists(branch):
+                    _git(self.toplevel, "branch", "-D", "--", branch)
+                _log.info("applied worktree conflict branch %s (%d file(s)) into %s", branch, len(files), self.toplevel)
+                return MergeResult("clean", files=files, branch=branch)
+
+            c_mh, _, _ = _git(self.toplevel, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+            if c_mh == 0:
+                _git(self.toplevel, "merge", "--abort")
+            detail = (err_m or out_m).strip() or "git merge failed"
+            _log.warning("failed to apply worktree conflict branch %s; aborted merge and preserved branch: %s",
+                         branch, detail)
+            return MergeResult("error", files=files, branch=branch, detail=detail)
 
     def discard(self, wt: Worktree) -> None:
         """Remove the worktree and delete its branch without touching the main workspace."""
