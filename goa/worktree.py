@@ -92,16 +92,18 @@ class WorktreeManager:
     def _detect(self) -> None:
         if not enabled() or not self.workspace_dir or not os.path.isdir(self.workspace_dir):
             return
-        code, out, _ = _git(self.workspace_dir, "rev-parse", "--show-toplevel")
-        if code != 0 or not out.strip():
+        # One call answers both questions: the top level (printed even when HEAD has no commit yet) and HEAD.
+        code, out, _ = _git(self.workspace_dir, "rev-parse", "--show-toplevel", "--verify", "HEAD")
+        lines = out.splitlines()
+        if not lines or not lines[0].strip():
             _log.debug("workspace %s is not a git repository; worktrees disabled", self.workspace_dir)
             return
-        toplevel = os.path.realpath(out.strip())
+        toplevel = os.path.realpath(lines[0].strip())
         if toplevel == os.path.realpath(self.repo_dir):
             _log.debug("workspace %s is the conversation repo itself; worktrees disabled", self.workspace_dir)
             return
-        code, head, _ = _git(toplevel, "rev-parse", "--verify", "HEAD")
-        if code != 0 or not head.strip():
+        head = lines[1] if code == 0 and len(lines) > 1 else ""
+        if not head.strip():
             _log.debug("workspace git repo %s has no commits yet; worktrees disabled", toplevel)
             return
         ws_real = os.path.realpath(self.workspace_dir)
@@ -117,11 +119,11 @@ class WorktreeManager:
         if self._identity_args is not None:
             return list(self._identity_args)
         args: List[str] = []
-        c_name, out_name, _ = _git(cwd, "config", "user.name")
-        if c_name != 0 or not out_name.strip():
+        _, out, _ = _git(cwd, "config", "--get-regexp", r"^user\.(name|email)$")
+        found = {k for k, _, v in (line.partition(" ") for line in out.splitlines()) if v.strip()}
+        if "user.name" not in found:
             args += ["-c", "user.name=GOA"]
-        c_mail, out_mail, _ = _git(cwd, "config", "user.email")
-        if c_mail != 0 or not out_mail.strip():
+        if "user.email" not in found:
             args += ["-c", "user.email=goa@local"]
         self._identity_args = args
         return list(args)
@@ -298,9 +300,7 @@ class WorktreeManager:
             # 4. Conflict or dirty-tree refusal: abort merge if in progress and preserve branch
             _, conf_out, _ = _git(self.toplevel, "diff", "--name-only", "--diff-filter=U")
             conflicted = [line.strip() for line in conf_out.splitlines() if line.strip()]
-            c_mh, _, _ = _git(self.toplevel, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-            if c_mh == 0:
-                _git(self.toplevel, "merge", "--abort")
+            _git(self.toplevel, "merge", "--abort")  # fails harmlessly when git refused before starting a merge
             self._remove_unlocked(wt, delete_branch=False)
             detail = (err_m or out_m).strip()
             _log.warning("worktree merge conflict for %s (files=%s); aborted merge and kept branch %s",
@@ -351,14 +351,11 @@ class WorktreeManager:
             id_args = self._git_identity(self.toplevel)
             c_m, out_m, err_m = _git(self.toplevel, *id_args, "merge", "--no-edit", "-X", "theirs", branch)
             if c_m == 0:
-                if self._branch_exists(branch):
-                    _git(self.toplevel, "branch", "-D", "--", branch)
+                _git(self.toplevel, "branch", "-D", "--", branch)  # fails harmlessly when already gone
                 _log.info("applied worktree conflict branch %s (%d file(s)) into %s", branch, len(files), self.toplevel)
                 return MergeResult("clean", files=files, branch=branch)
 
-            c_mh, _, _ = _git(self.toplevel, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-            if c_mh == 0:
-                _git(self.toplevel, "merge", "--abort")
+            _git(self.toplevel, "merge", "--abort")  # fails harmlessly when git refused before starting a merge
             detail = (err_m or out_m).strip() or "git merge failed"
             _log.warning("failed to apply worktree conflict branch %s; aborted merge and preserved branch: %s",
                          branch, detail)
@@ -404,8 +401,7 @@ class WorktreeManager:
             _git(self.toplevel, "worktree", "prune")
         if delete_branch and wt.branch:
             _validate_branch(wt.branch)
-            if self._branch_exists(wt.branch):
-                _git(self.toplevel, "branch", "-D", "--", wt.branch)
+            _git(self.toplevel, "branch", "-D", "--", wt.branch)  # fails harmlessly when already gone
         wt_dir = os.path.join(self.repo_dir, "worktrees")
         if os.path.isdir(wt_dir):
             try:

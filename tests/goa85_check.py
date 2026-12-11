@@ -16,7 +16,8 @@ SLOWEST = ("tests.test_tell_request", "tests.test_city_question", "tests.test_op
 def main():
     old = json.loads(subprocess.run(["git", "-C", str(ROOT), "show", f"{GOA84}:tests/time_budgets.json"],
                                     capture_output=True, text=True, check=True).stdout)["modules"]
-    new = json.loads((ROOT / "tests" / "time_budgets.json").read_text(encoding="utf-8"))["modules"]
+    new = json.loads((ROOT / "tests" / "time_budgets.json").read_text(encoding="utf-8"))
+    new = new.get("modules", new)  # flat since PRE-2966: one top-level key per module
     ok = True
     for mod in SLOWEST:
         half = old[mod] / 2

@@ -36,9 +36,11 @@ say() {
 }
 fail() { say "FAILED: $*"; exit 1; }
 idle() { say "nothing to do: $*"; exit 0; }
-short() { git rev-parse --short "$1"; }
+# Every git call costs a few ms of CPU (an Xcode shim on a Mac), so shas are shortened by the shell and the common
+# git folder is asked for once, by the check below that this is a git folder at all.
+short() { printf '%.10s\n' "$1"; }
 # The clash report the workflow's agent step reads; gone whenever a run finds main merging cleanly.
-report() { echo "$(git rev-parse --git-common-dir)/goa-main-to-work/clash.md"; }
+report() { echo "$COMMON/goa-main-to-work/clash.md"; }
 settled() {
     r=$(report)
     [ -f "$r" ] && rm -f "$r" && say "clash report removed: $MAIN no longer clashes with $WORK"
@@ -50,15 +52,19 @@ if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git config 
 fi
 export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-60}"
 
-git rev-parse --git-dir >/dev/null 2>&1 || idle "$(pwd) is not a git folder"
+COMMON=$(git rev-parse --git-common-dir 2>/dev/null) || idle "$(pwd) is not a git folder"
 git remote get-url "$REMOTE" >/dev/null 2>&1 || idle "no remote '$REMOTE' in $(pwd)"
-heads=$(git ls-remote --heads "$REMOTE" "$MAIN" "$WORK" 2>&1) || fail "could not reach $REMOTE: $(echo "$heads" | head -n 1)"
-echo "$heads" | grep -q "refs/heads/$MAIN\$" || idle "$REMOTE has no $MAIN branch"
-echo "$heads" | grep -q "refs/heads/$WORK\$" || idle "$REMOTE has no $WORK branch"
-out=$(git fetch -q "$REMOTE" "+refs/heads/$MAIN:refs/remotes/$REMOTE/$MAIN" "+refs/heads/$WORK:refs/remotes/$REMOTE/$WORK" 2>&1) ||
+# Fetch straight away: only a failed fetch asks the remote (one more round trip) whether a branch is missing there,
+# which ends the run quietly, or the remote cannot be reached.
+if ! out=$(git fetch -q "$REMOTE" "+refs/heads/$MAIN:refs/remotes/$REMOTE/$MAIN" "+refs/heads/$WORK:refs/remotes/$REMOTE/$WORK" 2>&1); then
+    heads=$(git ls-remote --heads "$REMOTE" "$MAIN" "$WORK" 2>&1) || fail "could not reach $REMOTE: $(echo "$heads" | head -n 1)"
+    echo "$heads" | grep -q "refs/heads/$MAIN\$" || idle "$REMOTE has no $MAIN branch"
+    echo "$heads" | grep -q "refs/heads/$WORK\$" || idle "$REMOTE has no $WORK branch"
     fail "could not fetch $MAIN and $WORK from $REMOTE: $(echo "$out" | head -n 1)"
-main=$(git rev-parse "refs/remotes/$REMOTE/$MAIN") || fail "no $REMOTE/$MAIN"
-remote_work=$(git rev-parse "refs/remotes/$REMOTE/$WORK") || fail "no $REMOTE/$WORK"
+fi
+tips=$(git rev-parse "refs/remotes/$REMOTE/$MAIN" "refs/remotes/$REMOTE/$WORK") || fail "no $REMOTE/$MAIN or $REMOTE/$WORK"
+main=${tips%%[!0-9a-f]*}  # the first line
+remote_work=${tips##*[!0-9a-f]}  # the last line
 
 # The base: the local work branch when it holds the remote one, so missions merged only locally stay in.
 local_work=$(git rev-parse -q --verify "refs/heads/$WORK" || true)
@@ -73,8 +79,10 @@ fi
 
 git merge-base --is-ancestor "$main" "$base" && settled && idle "$WORK ($(short "$base")) already holds $MAIN ($(short "$main"))"
 
-count=$(git rev-list --count "$base..$main")
-prs=$(git log --format=%s "$base..$main" | sed -n 's/^Merge pull request \(#[0-9][0-9]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')
+# One log gives both the commit count and the subjects (a subject is always a single line).
+subjects=$(git log --format=%s "$base..$main")
+count=$(echo "$subjects" | grep -c '')
+prs=$(echo "$subjects" | sed -n 's/^Merge pull request \(#[0-9][0-9]*\).*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')
 say "$MAIN has $count commit(s) $WORK lacks${prs:+ (pull requests $prs)}"
 if git merge-base --is-ancestor "$base" "$main"; then
     result=$main
@@ -94,7 +102,7 @@ else
             echo
             echo "- $MAIN: $(short "$main") ($REMOTE/$MAIN)${prs:+, pull requests $prs}"
             echo "- $WORK: $(short "$base")"
-            echo "- missions only on $MAIN: $(git log --format=%s "$base..$main" | sed -n 's/.*Merge mission \([0-9][0-9]*\).*/\1/p' | sort -un | tr '\n' ' ' | sed 's/ $//')"
+            echo "- missions only on $MAIN: $(echo "$subjects" | sed -n 's/.*Merge mission \([0-9][0-9]*\).*/\1/p' | sort -un | tr '\n' ' ' | sed 's/ $//')"
             echo
             echo "## Clashing files"
             echo "$files" | while IFS= read -r f; do
@@ -132,5 +140,7 @@ if [ -n "$local_work" ]; then
 fi
 out=$(git push -q "$REMOTE" "$result:refs/heads/$WORK" 2>&1) ||
     fail "$REMOTE/$WORK was not pushed (it moved since the fetch?): $(echo "$out" | head -n 1)"
-git fetch -q "$REMOTE" "+refs/heads/$WORK:refs/remotes/$REMOTE/$WORK" 2>/dev/null || true
+# git push already moves $REMOTE/$WORK when the remote's fetch refspec maps it; fetch only when it did not.
+[ "$(git rev-parse -q --verify "refs/remotes/$REMOTE/$WORK")" = "$result" ] ||
+    git fetch -q "$REMOTE" "+refs/heads/$WORK:refs/remotes/$REMOTE/$WORK" 2>/dev/null || true
 say "pushed $REMOTE/$WORK at $(short "$result")"

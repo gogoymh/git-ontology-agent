@@ -37,6 +37,14 @@ BUDGETS = "tests/time_budgets.json"  # relative to --top; no file there means no
 BUDGET_HEADROOM, BUDGET_FLOOR_S = 2.0, 1.0
 
 
+def read_budgets(text):
+    """Module -> CPU seconds from the budget table's JSON: every key but "note" names a module. Tables written
+    before PRE-2966 kept them under "modules"; both read the same."""
+    data = json.loads(text)
+    mods = data.get("modules") if isinstance(data.get("modules"), dict) else data
+    return {k: v for k, v in mods.items() if k != "note"}
+
+
 def budget_for(cpu):
     """The CPU budget recorded for a module that took `cpu` seconds."""
     return float(math.ceil(cpu * BUDGET_HEADROOM + BUDGET_FLOOR_S))
@@ -90,7 +98,7 @@ def main(argv=None):
     budgets_path = Path(args.budgets) if args.budgets else Path(top) / BUDGETS
     budgets = None
     if budgets_path.is_file() and not args.record_budgets:
-        budgets = json.loads(budgets_path.read_text(encoding="utf-8"))["modules"]
+        budgets = read_budgets(budgets_path.read_text(encoding="utf-8"))
     suite = unittest.defaultTestLoader.discover(str(start), top_level_dir=top)
     groups = group_by_module(suite)
     if args.module:
@@ -150,15 +158,14 @@ def main(argv=None):
     if args.record_budgets:
         old = {}
         if budgets_path.is_file():
-            old = json.loads(budgets_path.read_text(encoding="utf-8")).get("modules", {})
+            old = read_budgets(budgets_path.read_text(encoding="utf-8"))
         mods = dict(old)
         mods.update({mod: budget_for(cpu) for _, mod, _, cpu in timings})
-        budgets_path.write_text(json.dumps({
-            "note": "CPU seconds (this process and its children) each test module may take; "
+        # Flat: a module's budget is a top-level key, so a one-line check can read it as b["tests.test_x"].
+        budgets_path.write_text(json.dumps(dict({
+            "note": "CPU seconds (this process and its children) each test module may take, one key per module; "
                     "written by scripts/test_timing.py --record-budgets as measured CPU x %.1f + %.0f s, rounded up"
-                    % (BUDGET_HEADROOM, BUDGET_FLOOR_S),
-            "modules": dict(sorted(mods.items())),
-        }, indent=2) + "\n", encoding="utf-8")
+                    % (BUDGET_HEADROOM, BUDGET_FLOOR_S)}, **dict(sorted(mods.items()))), indent=2) + "\n", encoding="utf-8")
         print("test_timing: wrote %d budgets to %s" % (len(mods), budgets_path), file=sys.stderr)
     return 0 if ok else 1
 

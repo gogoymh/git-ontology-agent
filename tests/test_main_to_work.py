@@ -1,6 +1,7 @@
 """scripts/main_to_work.sh carries external pull requests merged into main over to the work branch.
 
-Each test builds its own throwaway remote and clone under a temp folder; nothing touches this repository.
+Each test gets its own copy of a throwaway remote and clones (built once, see tests/gitrepo.py) under a temp folder;
+nothing touches this repository.
 
     python3 -m unittest tests.test_main_to_work -q
 """
@@ -10,42 +11,52 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.gitrepo import cached_tree, copy_tree, git
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "main_to_work.sh"
 WORK = "preconquer-gogoymh"
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t.invalid", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@t.invalid", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
 
 
+def _build_fixture(root):
+    """remote.git (main and the work branch at one commit), project (a clone with the work branch checked out in
+    work/) and ext (another clone, standing in for GitHub). Built once per process; each test gets a copy."""
+    root = Path(root)
+    env = dict(ENV, HOME=str(root))
+    remote, project, work_dir, ext = root / "remote.git", root / "project", root / "work", root / "ext"
+    git(root, "init", "-q", "--bare", "--template=", "-b", "main", str(remote), env=env)
+    git(root, "clone", "-q", "--template=", str(remote), str(project), env=env)
+    (project / "app.py").write_text("a = 1\nb = 2\nc = 3\n")
+    git(project, "add", "app.py", env=env)
+    git(project, "commit", "-q", "-m", "init", env=env)
+    git(project, "push", "-q", "origin", "HEAD:main", f"HEAD:{WORK}", env=env)
+    git(project, "fetch", "-q", env=env)
+    git(project, "branch", "-q", WORK, f"origin/{WORK}", env=env)
+    git(project, "worktree", "add", "-q", str(work_dir), WORK, env=env)
+    git(root, "clone", "-q", "--template=", str(remote), str(ext), env=env)
+
+
 class MainToWork(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="goa-m2w.")
-        root = Path(self.tmp.name)
+        root = Path(copy_tree(cached_tree("main-to-work", _build_fixture), self.tmp.name))
         self.env = dict(ENV, HOME=str(root), PRECONQUER_HOME=str(root / "pq"))
         self.remote, self.project, self.work_dir, self.ext = root / "remote.git", root / "project", root / "work", root / "ext"
-        self.git(root, "init", "-q", "--bare", "-b", "main", str(self.remote))
-        self.git(root, "clone", "-q", str(self.remote), str(self.project))
-        self.commit(self.project, "app.py", "a = 1\nb = 2\nc = 3\n", "init")
-        self.git(self.project, "push", "-q", "origin", "HEAD:main", f"HEAD:{WORK}")
-        self.git(self.project, "fetch", "-q")
-        self.git(self.project, "branch", "-q", WORK, f"origin/{WORK}")
-        self.git(self.project, "worktree", "add", "-q", str(self.work_dir), WORK)
-        self.git(root, "clone", "-q", str(self.remote), str(self.ext))
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def git(self, cwd, *args):
-        return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True,
-                              capture_output=True, text=True).stdout.strip()
+        return git(cwd, *args, env=self.env)
 
     def commit(self, cwd, name, text, msg):
+        """Commits new text of the tracked file `name`: one `git commit --include` stages and commits it."""
         (Path(cwd) / name).write_text(text)
-        self.git(cwd, "add", name)
-        self.git(cwd, "commit", "-q", "-m", msg)
+        self.git(cwd, "commit", "-q", "-m", msg, "--include", "--", name)
 
     def external_pr(self, text, number=1):
-        """Merges a pull request into main on the remote, the way GitHub does."""
-        self.git(self.ext, "checkout", "-q", "main")
+        """Merges a pull request into main on the remote, the way GitHub does. ext always sits on main."""
         self.git(self.ext, "pull", "-q", "origin", "main")
         self.git(self.ext, "checkout", "-q", "-b", f"pr{number}")
         self.commit(self.ext, "app.py", text, f"external change {number}")

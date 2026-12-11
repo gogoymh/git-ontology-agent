@@ -23,7 +23,8 @@ BEFORE = {"tests.test_open_cancel": 24, "tests.test_idle_cancel": 23}
 def budgets_ok():
     old = json.loads(subprocess.run(["git", "-C", str(ROOT), "show", f"{GOA86}:tests/time_budgets.json"],
                                     capture_output=True, text=True, check=True).stdout)["modules"]
-    new = json.loads((ROOT / "tests" / "time_budgets.json").read_text(encoding="utf-8"))["modules"]
+    new = json.loads((ROOT / "tests" / "time_budgets.json").read_text(encoding="utf-8"))
+    new = new.get("modules", new)  # flat since PRE-2966: one top-level key per module
     ok = True
     for m in MODULES:
         good = new.get(m, float("inf")) <= old[m]

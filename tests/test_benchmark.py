@@ -23,6 +23,7 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import benchmark as bench  # noqa: E402
+from tests.gitrepo import git_run  # noqa: E402
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -134,6 +135,8 @@ class HeadlessRunnerTest(unittest.TestCase):
         self.assertTrue(data["benchmark_name"])
         self.assertTrue(data["recorded_at"])
         self.assertIn("git", data)
+        self.assertRegex(data["git"]["commit"], r"^[0-9a-f]{40}$")  # read from this repository's real git
+        self.assertTrue(data["git"]["commit"].startswith(data["git"]["short_commit"]))
         self.assertIn("environment", data)
 
         summary = data["summary"]
@@ -260,12 +263,8 @@ class HeadlessRunnerTest(unittest.TestCase):
 
         def fake_git(*args: str) -> str:
             calls.append(args)
-            if args == ("rev-parse", "HEAD"):
-                return "head111"
-            if args == ("rev-parse", "--short", "HEAD"):
-                return "head111"
-            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
-                return "HEAD"
+            if args == ("log", "-1", "--no-show-signature", "--format=%H%n%h%n%D", "HEAD"):
+                return "head111\nhead111\nHEAD, origin/x"
             if args == ("rev-parse", "--verify", "origin/preconquer-gogoymh^{commit}"):
                 return "orig222"
             return ""
@@ -277,6 +276,7 @@ class HeadlessRunnerTest(unittest.TestCase):
         finally:
             bench._git_output = orig
         self.assertEqual(meta["base_commit"], "orig222")
+        self.assertEqual((meta["commit"], meta["short_commit"], meta["branch"]), ("head111", "head111", "HEAD"))
         verify_refs = [c[2] for c in calls if len(c) == 3 and c[:2] == ("rev-parse", "--verify")]
         self.assertEqual(verify_refs, ["preconquer-gogoymh^{commit}", "origin/preconquer-gogoymh^{commit}"])
 
@@ -284,12 +284,10 @@ class HeadlessRunnerTest(unittest.TestCase):
 
         def fake_git_head_only(*args: str) -> str:
             calls.append(args)
-            if args in (("rev-parse", "HEAD"), ("rev-parse", "--verify", "HEAD")):
+            if args == ("rev-parse", "--verify", "HEAD"):
                 return "head111"
-            if args == ("rev-parse", "--short", "HEAD"):
-                return "head111"
-            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
-                return "HEAD"
+            if args == ("log", "-1", "--no-show-signature", "--format=%H%n%h%n%D", "HEAD"):
+                return "head111\nhead111\nHEAD -> main, origin/main"
             return ""
 
         bench._git_output = fake_git_head_only
@@ -298,6 +296,7 @@ class HeadlessRunnerTest(unittest.TestCase):
         finally:
             bench._git_output = orig
         self.assertEqual(meta["base_commit"], "head111")
+        self.assertEqual(meta["branch"], "main")
         verify_refs = [c[2] for c in calls if len(c) == 3 and c[:2] == ("rev-parse", "--verify")]
         self.assertEqual(verify_refs, ["preconquer-gogoymh^{commit}", "origin/preconquer-gogoymh^{commit}", "HEAD"])
 
@@ -323,22 +322,12 @@ class BaselineRecordTest(unittest.TestCase):
             self.assertGreater(baseline["summary"][f"{name}_cpu_p50_ms"], 0.0)
 
     def test_baseline_base_commit_is_in_history(self) -> None:
-        shallow = subprocess.run(
-            ["git", "-C", str(ROOT), "rev-parse", "--is-shallow-repository"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if shallow.stdout.strip() == "true":
-            self.skipTest("shallow clone: history needed to resolve base_commit")
         git_meta = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))["git"]
-        # Verify recorded base commit exists in repository history
-        chk = subprocess.run(
-            ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{git_meta['base_commit']}^{{commit}}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        # One rev-parse: line 1 says whether the clone is shallow (printed even when the commit is missing),
+        # its status says whether the recorded base commit exists in repository history.
+        chk = git_run(ROOT, "rev-parse", "--is-shallow-repository", "--verify", f"{git_meta['base_commit']}^{{commit}}")
+        if chk.stdout.splitlines()[:1] == ["true"]:
+            self.skipTest("shallow clone: history needed to resolve base_commit")
         self.assertEqual(chk.returncode, 0, f"recorded base_commit not found: {git_meta['base_commit']}")
 
     def test_compare_against_baseline_passes_without_regression(self) -> None:

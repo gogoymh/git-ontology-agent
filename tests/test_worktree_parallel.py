@@ -13,25 +13,16 @@ from unittest import mock as um
 from goa import Agent, oauth
 from goa.decision import DecisionModel, LocalDecision
 from goa.ontology import CONFIRMED, CONFLICT
+from tests.gitrepo import git, make_repo
 
 
 def _git(cwd, *args):
-    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
-    if p.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)} failed: {p.stderr or p.stdout}")
-    return p.stdout.strip()
+    return git(cwd, *args, env=os.environ)
 
 
 def _init_git_repo(path):
-    _git(path, "init", "-b", "main")
-    _git(path, "config", "user.name", "Test User")
-    _git(path, "config", "user.email", "test@example.com")
-    with open(os.path.join(path, "base.txt"), "w", encoding="utf-8") as f:
-        f.write("original\n")
-    with open(os.path.join(path, "shared.txt"), "w", encoding="utf-8") as f:
-        f.write("line1\n")
-    _git(path, "add", "base.txt", "shared.txt")
-    _git(path, "commit", "-m", "initial")
+    """A repo on main with base.txt and shared.txt committed, copied from one built once per process."""
+    make_repo(path, {"base.txt": "original\n", "shared.txt": "line1\n"})
 
 
 def _branches(path):

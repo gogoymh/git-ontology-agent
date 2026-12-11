@@ -119,9 +119,12 @@ def _git_output(*args: str) -> str:
 
 
 def _git_metadata(base_branch: str = "preconquer-gogoymh") -> Dict[str, Any]:
-    commit = _git_output("rev-parse", "HEAD")
-    short_commit = _git_output("rev-parse", "--short", "HEAD")
-    branch = _git_output("rev-parse", "--abbrev-ref", "HEAD")
+    # One git call gives all three (every call costs 3-4.5 ms CPU on a Mac whose git is an Xcode shim); `rev-parse
+    # --short` cannot share a call, it takes a single revision. %D starts with "HEAD -> <branch>" unless detached.
+    head = _git_output("log", "-1", "--no-show-signature", "--format=%H%n%h%n%D", "HEAD").split("\n")
+    commit, short_commit = (head[0], head[1]) if len(head) >= 2 else ("", "")
+    attached = [r[len("HEAD -> "):] for r in (head[2].split(", ") if len(head) >= 3 else []) if r.startswith("HEAD -> ")]
+    branch = attached[0] if attached else ("HEAD" if commit else "")
     base_commit = ""
     for ref in (f"{base_branch}^{{commit}}", f"origin/{base_branch}^{{commit}}", "HEAD"):
         base_commit = _git_output("rev-parse", "--verify", ref)
@@ -692,9 +695,10 @@ def _run_workspace_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str],
     orig_env = dict(os.environ)
     orig_runner = oauth.runner
     try:
-        _ws_git(ws, "init", "-b", "main")
-        _ws_git(ws, "config", "user.name", "Bench User")
-        _ws_git(ws, "config", "user.email", "bench@example.com")
+        _ws_git(ws, "init", "-q", "--template=", "-b", "main")
+        # The identity goes straight into the new repository's config instead of two more `git config` calls.
+        with open(os.path.join(ws, ".git", "config"), "a", encoding="utf-8") as fh:
+            fh.write("[user]\n\tname = Bench User\n\temail = bench@example.com\n")
         for rel_path, content in (case.get("initial_files") or {}).items():
             full = os.path.join(ws, rel_path)
             os.makedirs(os.path.dirname(full), exist_ok=True)
