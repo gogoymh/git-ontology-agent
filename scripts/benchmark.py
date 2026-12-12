@@ -85,13 +85,19 @@ def _block_network(*_args: Any, **_kwargs: Any) -> None:
 
 @contextlib.contextmanager
 def _isolated_env() -> Any:
-    """Block network calls and strip GOA_/provider env vars so local .env never affects runs."""
+    """Block network calls and strip GOA_/provider env vars so local .env never affects runs. Git settings a parent
+    shell injects (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS: a hooks path that runs on every commit)
+    and the system and global git config are left out too, so latency measures GOA's own cost."""
     orig_urlopen = urllib.request.urlopen
     orig_env = dict(os.environ)
     clean = {
         k: v for k, v in orig_env.items()
         if k not in mock.FAKE_KEYS and not k.startswith("GOA_")
+        and k not in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+        and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
     }
+    clean["GIT_CONFIG_NOSYSTEM"] = "1"
+    clean["GIT_CONFIG_GLOBAL"] = os.devnull
     clean["GOA_ENV_FILE"] = os.devnull
     clean["NO_COLOR"] = "1"
     os.environ.clear()

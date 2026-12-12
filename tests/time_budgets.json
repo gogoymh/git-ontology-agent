@@ -39,6 +39,7 @@
   "tests.test_idle_cancel": 2.0,
   "tests.test_idle_progress": 2.0,
   "tests.test_independent_noted": 2.0,
+  "tests.test_inherited_git_hooks": 2.0,
   "tests.test_install": 6.0,
   "tests.test_instant_ack": 3.0,
   "tests.test_logout": 2.0,

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from . import log
+from .gitstore import clean_env
 
 _log = log.get("worktree")
 
@@ -262,18 +263,22 @@ class WorktreeManager:
             return MergeResult("noop")
         with self._lock:
             # 1. Commit any uncommitted modifications or untracked files in the worktree
-            code, status, err = _git(wt.root, "status", "--porcelain")
+            # GOA's own record commit on goa/req/<n>: git settings a parent shell injected through GIT_CONFIG_*
+            # (another tool's hooks path) are left out, while the repository's own hooks still run on it. The
+            # merge into the user's branch below keeps the caller's environment as it is.
+            rec_env = clean_env(hooks=True)
+            code, status, err = _git(wt.root, "status", "--porcelain", env=rec_env)
             if code != 0:
                 _log.error("worktree status failed for %s: %s", wt.branch, err.strip())
                 return MergeResult("error", branch=wt.branch, detail=err.strip())
             if status.strip():
-                c_add, _, e_add = _git(wt.root, "add", "-A")
+                c_add, _, e_add = _git(wt.root, "add", "-A", env=rec_env)
                 if c_add != 0:
                     _log.error("worktree git add failed for %s: %s", wt.branch, e_add.strip())
                     return MergeResult("error", branch=wt.branch, detail=e_add.strip())
                 msg = f"goa: apply req/{wt.n}" + (f" ({title})" if title else "")
                 id_args = self._git_identity(wt.root)
-                c_com, _, e_com = _git(wt.root, *id_args, "commit", "-m", msg)
+                c_com, _, e_com = _git(wt.root, *id_args, "commit", "-m", msg, env=rec_env)
                 if c_com != 0:
                     _log.error("worktree git commit failed for %s: %s", wt.branch, e_com.strip())
                     return MergeResult("error", branch=wt.branch, detail=e_com.strip())

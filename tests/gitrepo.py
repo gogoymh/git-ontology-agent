@@ -22,7 +22,12 @@ from typing import Callable, Dict, Optional, Tuple
 
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="Test User", GIT_AUTHOR_EMAIL="test@example.com",
                GIT_COMMITTER_NAME="Test User", GIT_COMMITTER_EMAIL="test@example.com",
-               GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+# tests/__init__ already took the inherited GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS out of os.environ; this keeps
+# GIT_ENV free of them even when the module is loaded some other way
+for _k in [k for k in GIT_ENV if k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+           or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
+    del GIT_ENV[_k]
 DEFAULT_USER = ("Test User", "test@example.com")
 
 _root: Optional[str] = None

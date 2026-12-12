@@ -40,6 +40,37 @@ _ENV = {
     "GIT_COMMITTER_NAME": "Git Ontology Agent", "GIT_COMMITTER_EMAIL": "goa@localhost",
 }
 ANSWERS = "answers"
+_logged_dropped = False
+
+
+def _inherited_config(key: str) -> bool:
+    """True for the variables that pass `git -c` style settings down to every git a process starts."""
+    return key.startswith("GIT_CONFIG_") and (key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+                                              or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")))
+
+
+def clean_env(hooks: bool = False, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """os.environ as it is now, without the git settings a parent shell injected through GIT_CONFIG_COUNT/KEY_n/
+    VALUE_n or GIT_CONFIG_PARAMETERS (a hooks path, say, that would run someone else's hooks on GOA's commits and
+    add their trailers). With hooks=False, core.hooksPath points at os.devnull too, so no hook runs at all; with
+    True the repository's own hooks still do. Built per call, so a later change to os.environ is seen."""
+    global _logged_dropped
+    env = dict(os.environ)
+    dropped = [k for k in env if _inherited_config(k)]
+    for k in dropped:
+        del env[k]
+    if dropped and not _logged_dropped:
+        _logged_dropped = True
+        _log.debug("ignored %d inherited git config variable(s) for GOA's own git calls", len(dropped))
+    if not hooks:
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=os.devnull)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _env() -> Dict[str, str]:
+    return clean_env(extra=_ENV)
 
 
 class Repo:
@@ -65,7 +96,7 @@ class Repo:
 
     # --- low level ----------------------------------------------------------
     def git(self, *args: str, input: Optional[str] = None) -> str:
-        env = {**os.environ, **_ENV}
+        env = _env()
         res = subprocess.run(["git", "-C", self.path, *args], input=input, capture_output=True,
                              text=True, env=env)
         if res.returncode != 0:
@@ -428,7 +459,7 @@ class Repo:
             return self._reaches(y, x)
         res = subprocess.run(
             ["git", "-C", self.path, "merge-base", "--is-ancestor", self._ref(a), self._ref(b)],
-            capture_output=True, text=True, env={**os.environ, **_ENV},
+            capture_output=True, text=True, env=_env(),
         )
         if res.returncode in (0, 1):
             return res.returncode == 0
@@ -522,7 +553,7 @@ class Repo:
                 rest.append(spec)
         if not rest:
             return out
-        env = {**os.environ, **_ENV}
+        env = _env()
         res = subprocess.run(
             ["git", "-C", self.path, "cat-file", "--batch"],
             input=("\n".join(rest) + "\n").encode("utf-8"),
@@ -680,13 +711,13 @@ class Repo:
                 _log.debug("starting git cat-file --batch for packed objects in %s", self.path)
                 self._cat = subprocess.Popen(["git", "-C", self.path, "cat-file", "--batch"], stdin=subprocess.PIPE,
                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                             env={**os.environ, **_ENV})
+                                             env=_env())
             self._cat.stdin.write(sha.encode("ascii") + b"\n")
             self._cat.stdin.flush()
             got = _batch_entry(self._cat.stdout)
         else:
             res = subprocess.run(["git", "-C", self.path, "cat-file", "--batch"], input=sha.encode("ascii") + b"\n",
-                                 capture_output=True, env={**os.environ, **_ENV})
+                                 capture_output=True, env=_env())
             got = _batch_entry(io.BytesIO(res.stdout)) if res.returncode == 0 else None
         if got is None:
             raise RuntimeError(f"git cat-file {sha} failed: no such object")
