@@ -72,10 +72,13 @@ def resolve_repo(payload: Dict[str, Any]) -> Path:
     override = os.environ.get("GOA_CONCEPT_HOOK_DIR")
     if override:
         return Path(override).resolve()
+    candidates: List[Path] = []
     claude_dir = os.environ.get("CLAUDE_PROJECT_DIR")
     if claude_dir:
-        return Path(claude_dir).resolve()
-    candidates: List[Path] = []
+        # a session opened in a repository that holds GOA as a submodule (Preconquer) names that repository here;
+        # it is GOA's only when the concept spec is there, else the hook's cwd or this script's own repository is
+        if (Path(claude_dir) / SPEC_FILE).exists():
+            return Path(claude_dir).resolve()
     cwd = payload.get("cwd")
     if isinstance(cwd, str) and cwd:
         candidates.append(Path(cwd))

@@ -72,6 +72,18 @@ class ConceptHookTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("ok concept_hook", res.stdout)
 
+    def test_verify_in_a_session_of_the_parent_repository(self):
+        # a session opened in the repository that holds GOA as a submodule names that repository, not GOA
+        parent = Path(tempfile.mkdtemp(prefix="goa-concept-parent-"))
+        self.addCleanup(shutil.rmtree, parent, True)
+        (parent / "CLAUDE.md").write_text("parent\n")
+        env = {k: v for k, v in os.environ.items() if k != "GOA_CONCEPT_HOOK_DIR"}
+        env["CLAUDE_PROJECT_DIR"] = str(parent)
+        res = subprocess.run([sys.executable, str(HOOK), "verify"], capture_output=True, text=True,
+                             cwd=str(ROOT), env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("ok concept_hook", res.stdout)
+
     def test_session_start_injects_reminder_and_records_base(self):
         c_res = self._run_hook("claude-start", {})
         self.assertEqual(c_res.returncode, 0)
