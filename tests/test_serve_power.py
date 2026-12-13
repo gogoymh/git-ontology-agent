@@ -105,6 +105,33 @@ class ServePowerCommands(unittest.TestCase):
         self.assertEqual(branches["open"], [])
         self.assertTrue(any(b["branch"] == "cancelled/req/1" for b in branches["cancelled"]))
 
+    def test_cancel_protocol_alias_and_chat_slash_stop_cancel(self):
+        import contextlib
+        from goa import cli
+
+        agent = Agent(self.tmp + "/conv3", llm="offline", decision="local", lang="ko")
+        agent.submit("부산 출장 일정 짜줘")
+        agent.tick()
+        self.assertEqual([t.branch for t in agent.open_tasks()], ["req/1"])
+
+        # Serve accepts `{"type": "cancel"}` as an alias for `{"type": "stop"}`
+        events = self._run_server(agent, [{"type": "cancel"}])
+        stopped = next(e for e in events if e["type"] == "stopped")
+        self.assertEqual(stopped["tasks"][0]["cancelled_ref"], "cancelled/req/1")
+        self.assertEqual(agent.open_tasks(), [])
+
+        # Plain `goa chat` supports `/cancel` and `/stop`
+        agent.submit("대구 출장 일정 짜줘")
+        agent.tick()
+        self.assertEqual([t.branch for t in agent.open_tasks()], ["req/2"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertTrue(cli._slash(agent, "/cancel"))
+            self.assertTrue(cli._slash(agent, "/stop"))
+        self.assertEqual(agent.open_tasks(), [])
+        self.assertIn("cancelled/req/2", buf.getvalue())
+        self.assertIn("no open request to stop", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

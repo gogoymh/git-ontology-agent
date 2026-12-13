@@ -12,7 +12,7 @@ import os
 import re
 from typing import Any, Callable, List, Optional, Tuple
 
-from . import connect, i18n, log, oauth
+from . import connect, i18n, log, oauth, verify
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State)
@@ -442,8 +442,16 @@ _CLAIM_SCHEMA = {
                    "value": {"type": "string"}, "label": {"type": "string"},
                    "depends_on": {"type": "array", "items": {"type": "string"}},
                    "check": {"type": "string"}}}
+_CLAIM_SCHEMA_NO_CHECKS = {
+    "type": "object", "required": ["id", "type", "value", "label", "depends_on"],
+    "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES[1:])},
+                   "value": {"type": "string"}, "label": {"type": "string"},
+                   "depends_on": {"type": "array", "items": {"type": "string"}}}}
 _STEP_SCHEMA = {"type": "object", "required": ["done", "claims", "remaining"], "properties": {
     "done": {"type": "boolean"}, "claims": {"type": "array", "items": _CLAIM_SCHEMA},
+    "remaining": {"type": "array", "items": {"type": "string"}}}}
+_STEP_SCHEMA_NO_CHECKS = {"type": "object", "required": ["done", "claims", "remaining"], "properties": {
+    "done": {"type": "boolean"}, "claims": {"type": "array", "items": _CLAIM_SCHEMA_NO_CHECKS},
     "remaining": {"type": "array", "items": {"type": "string"}}}}
 _SYS = ("You are the worker of a git-backed agent. Work state is a list of typed claims: Constraint "
         "(condition to keep), Assumption (premise), Finding (checked fact), Decision (chosen result). "
@@ -462,11 +470,13 @@ _WRITES = (" You work in the user's working folder {folder} and may read it (Rea
            "code, read them first (README, manifests, the directory tree, then key sources) and record what you "
            "read as Finding claims with file paths. When a request asks to create, change, fix or run something, "
            "do it in the folder yourself, check it, and record each file you changed or command you ran as a "
-           "Finding claim (id files.<name> or run.<name>) whose value names the path and what changed. "
-           "Attach a shell verification command (such as a test command) in the claim's `check` field when the "
-           "result can be verified; it must exit 0 before the branch merges into main. Never ask "
+           "Finding claim (id files.<name> or run.<name>) whose value names the path and what changed. Never ask "
            "the user to paste files, edit files or run commands you can do yourself. Change only what the "
            "request needs and never touch files outside {folder}.")
+_CHECKS = (" Only when you modified files or built/fixed code (never for read-only questions or explanations), "
+           "you may attach a single direct verification command (such as `pytest -q` or `cargo test`) in the "
+           "claim's `check` field; do not use shell operators (`&&`, `||`, `|`, `;`) because checks run directly "
+           "without a shell, and it must exit 0 before the branch merges into main.")
 _NO_WS_TOOLS = (" You have built-in tools ({tools}) and may use them directly to gather accurate facts "
                 "before answering.")
 _GUARDED = (" Main-folder guard active for {guard_dir}: do not modify tracked repository files directly "
@@ -711,9 +721,10 @@ class LLMSkill(Skill):
                                "Return only the Constraint or Assumption claims this message states or changes. "
                                "Reuse an existing id when it changes that claim.")
         system = _SYS.format(lang=self.full_lang) + self._agents_instructions()
+        claim_schema = _CLAIM_SCHEMA if (oauth.writes() and verify.checks_allowed()) else _CLAIM_SCHEMA_NO_CHECKS
         data = self.llm.json(system, prompt,
                              {"type": "object", "required": ["claims"],
-                              "properties": {"claims": {"type": "array", "items": _CLAIM_SCHEMA}}})
+                              "properties": {"claims": {"type": "array", "items": claim_schema}}})
         return [c for c in self._claims(data.get("claims"), req, at) if c.type in (CONSTRAINT, ASSUMPTION)]
 
     def run_step(self, state, req, at, folder: str = ""):
@@ -748,16 +759,19 @@ class LLMSkill(Skill):
         mcp_note = _mcp_instructions()
         guard_note = _guard_instructions()
         tools_csv = ", ".join(oauth.work_tools())
+        checks_on = oauth.writes() and verify.checks_allowed()
+        step_schema = _STEP_SCHEMA if checks_on else _STEP_SCHEMA_NO_CHECKS
+        check_note = _CHECKS if checks_on else ""
         if work_dir:
-            rules = _WRITES.format(folder=work_dir) if oauth.writes() else _READS.format(folder=work_dir, tools=tools_csv)
+            rules = (_WRITES.format(folder=work_dir) + check_note) if oauth.writes() else _READS.format(folder=work_dir, tools=tools_csv)
             data = self.llm.work(system + rules + guard_note + mcp_note + instructions,
-                                 prompt, _STEP_SCHEMA, 1500, work_dir)
+                                 prompt, step_schema, 1500, work_dir)
         elif getattr(self.llm, "reads", False) and oauth.mcp_servers():
             rules = _NO_WS_TOOLS.format(tools=tools_csv)
             data = self.llm.work(system + rules + guard_note + mcp_note + instructions,
-                                 prompt, _STEP_SCHEMA, 1500, "")
+                                 prompt, step_schema, 1500, "")
         else:
-            data = self.llm.json(system + instructions, prompt, _STEP_SCHEMA, 1500)
+            data = self.llm.json(system + instructions, prompt, step_schema, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]
         remaining = [str(x) for x in data.get("remaining") or []]
         invalid_left = [c for c in invalid if c.id not in {x.id for x in claims}]

@@ -191,3 +191,45 @@ test('/tools renders built-in tools and connected MCP servers in English', async
 	assert.match(f, /preconquer \(stdio\)/);
 	ui.unmount();
 });
+
+test('check_blocked task renders paused state without spinner, and Esc or /cancel stops open tasks', async () => {
+	const engine = new FakeEngine();
+	const ui = render(
+		<App boot={{llm: 'claude-code'}} deps={{listConnections: async () => auth(), saveDefault: async () => {}, start: () => engine}} />,
+	);
+	engine.emit({...READY, lang: 'ko'} as typeof READY);
+	await frameWith(ui.lastFrame, '요청마다 브랜치');
+
+	// Esc while idle does NOT send stop
+	await type(ui.stdin, '\u001B');
+	assert.equal(engine.sent.filter(c => c.type === 'stop').length, 0);
+
+	// A check_blocked task shows paused indicator (no 3-dot wave spinner) and active Esc cancel hint
+	engine.emit({
+		type: 'tasks',
+		open: [{n: 3, branch: 'req/3', title: 'social은 어떤 방식으로 소셜 언급을 수집해?', check_blocked: true}],
+		pending: null,
+	});
+	const blockedFrame = await frameWith(ui.lastFrame, '검증 실패 · 일시 정지');
+	assert.match(blockedFrame, /⏸ req\/3/);
+	assert.match(blockedFrame, /esc 취소/);
+	assert.doesNotMatch(blockedFrame, /(●··|·●·|··●)/);
+
+	// Esc when prompt has text clears the input without cancelling the task
+	await type(ui.stdin, 'draft', '\u001B');
+	assert.equal(engine.sent.filter(c => c.type === 'stop').length, 0);
+
+	// Esc on empty prompt immediately sends stop for the open/blocked task
+	await type(ui.stdin, '\u001B');
+	assert.deepEqual(engine.sent.at(-1), {type: 'stop', branch: ''});
+	engine.emit({type: 'stopped', target: '', tasks: [{n: 3, branch: 'req/3', title: 'social', cancelled_ref: 'cancelled/req/3'}]});
+	engine.emit({type: 'tasks', open: [], pending: null});
+	await frameWith(ui.lastFrame, 'cancelled/req/3');
+
+	// `/cancel` alias works for cancelling active tasks
+	engine.emit({type: 'tasks', open: [{n: 4, branch: 'req/4', title: 'Build app', check_blocked: false}], pending: null});
+	await frameWith(ui.lastFrame, 'req/4');
+	await type(ui.stdin, '/cancel req/4', KEY.enter);
+	assert.deepEqual(engine.sent.at(-1), {type: 'stop', branch: 'req/4'});
+	ui.unmount();
+});

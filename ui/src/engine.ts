@@ -51,7 +51,7 @@ export type TuneEvent = {
 	changed: 'model' | 'effort' | '';
 	error: string;
 };
-export type OpenTask = {n: number; title: string; branch: string};
+export type OpenTask = {n: number; title: string; branch: string; check_blocked?: boolean};
 export type ClaimItem = {
 	id: string;
 	type: string;

@@ -224,11 +224,12 @@ class Agent:
                 cancelled_ref = f"cancelled/{task.branch}"
                 self.repo.close(task.branch, cancelled_ref)
                 task.status = "cancelled"
+                task.check_blocked = None
                 self._cancel_inflight(task.branch, "stop command")
                 self._discard_worktree(task)
                 if self.pending and self.pending.get("target") is task:
                     self.pending = None
-                self._say("interim", {"kind": "cancel", "stopped": self._name(task), "kept": _uniq(kept)},
+                self._say("interim", {"kind": "cancel", "instant": True, "stopped": self._name(task), "kept": _uniq(kept)},
                           task, task.req, "k4", 1.0, source_ref=cancelled_ref)
                 stopped.append({"n": task.n, "branch": task.branch, "title": task.title,
                                 "cancelled_ref": cancelled_ref})
@@ -450,11 +451,14 @@ class Agent:
             if not open_:
                 self.repo.pack_loose()
                 return []
+            main_head = self.repo.rev("main")
             snapshots: List[Tuple[Task, Optional[str], State, int, str, CancelToken]] = []
             for task in open_:
                 if self._wt_inflight.get(task.n, 0) > 0:
                     continue
                 head = self.repo.rev(task.branch)
+                if not recheck and task.check_blocked == (main_head, head):
+                    continue
                 state = self.repo.read_state(task.branch)
                 step_clock = self.clock + 1
                 folder = task.worktree.workdir if task.worktree else ""
@@ -576,7 +580,10 @@ class Agent:
         """True when every open task is held waiting on a failed claim check and no answer is in flight."""
         with self.lock:
             open_ = self.open_tasks()
-            return bool(open_) and self._answering == 0 and all(t.check_blocked is not None for t in open_)
+            if not open_ or self._answering != 0:
+                return False
+            main_head = self.repo.rev("main")
+            return all(t.check_blocked == (main_head, self.repo.rev(t.branch)) for t in open_)
 
     def open_tasks(self) -> List[Task]:
         return [t for t in self.tasks if t.status == "open"]
@@ -984,6 +991,7 @@ class Agent:
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
+            target.check_blocked = None
             self._cancel_inflight(target.branch, f"{req} cancel")
             self._discard_worktree(target)
             return [self._say("interim", {"kind": "cancel", "stopped": self._name(target), "kept": _uniq(kept)},
@@ -1009,6 +1017,7 @@ class Agent:
                      for c, old in zip(claims, olds) if old is None or old.value != c.value]
             self.repo.commit_state(target.branch, state, "; ".join(parts) or f"{req}: correct",
                                    {**trailers, "Invalidates": ", ".join(invalid)})
+            target.check_blocked = None
             self._cancel_inflight(target.branch, f"{req} correction")
             if target.skill.owns(text):
                 target.title = target.skill.title(text)
@@ -1046,6 +1055,7 @@ class Agent:
             state.get(req).noted = True
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
+        target.check_blocked = None
         self._cancel_inflight(target.branch, f"{req} supplement")
         # its own words go under `noted`, and the reply only quotes them
         facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread else [])
@@ -1087,21 +1097,33 @@ class Agent:
             reqs = list(task.requests)
             check_cwd = task.worktree.workdir if task.worktree is not None else self._check_cwd
             token = self._start_inflight(task.branch, f"{task.branch} merge")
+        skipped_checks = 0
         try:
             with cancel_scope(token):
                 merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
                 to_check = _checks_for_merge(base_state, branch_state, merged, reqs)
+                checks_disabled = (
+                    self._checker is verify.run_check
+                    and not (oauth.writes() and verify.checks_allowed())
+                )
                 check_results: List[Tuple[Claim, verify.CheckResult]] = []
-                seen_cmds: Dict[str, verify.CheckResult] = {}
-                for c in to_check:
-                    cmd = c.check.strip()
-                    if cmd in seen_cmds:
-                        prev = seen_cmds[cmd]
-                        res = verify.CheckResult(c.id, cmd, prev.ok, prev.returncode, prev.output, prev.timed_out)
-                    else:
-                        res = self._checker(cmd, check_cwd, verify.check_timeout(), c.id)
-                        seen_cmds[cmd] = res
-                    check_results.append((c, res))
+                if to_check and checks_disabled:
+                    skipped_checks = len(to_check)
+                    _log.info(
+                        "skipping %d claim check(s) on %s because checks are disabled (writes=%s, allow_checks=%s)",
+                        skipped_checks, task.branch, oauth.writes(), verify.checks_allowed(),
+                    )
+                else:
+                    seen_cmds: Dict[str, verify.CheckResult] = {}
+                    for c in to_check:
+                        cmd = c.check.strip()
+                        if cmd in seen_cmds:
+                            prev = seen_cmds[cmd]
+                            res = verify.CheckResult(c.id, cmd, prev.ok, prev.returncode, prev.output, prev.timed_out)
+                        else:
+                            res = self._checker(cmd, check_cwd, verify.check_timeout(), c.id)
+                            seen_cmds[cmd] = res
+                        check_results.append((c, res))
         except Cancelled as e:
             with self.lock:
                 if self._gen != gen or task.status != "open":
@@ -1161,6 +1183,7 @@ class Agent:
                     "kind": "check_failed",
                     "branch": task.branch,
                     "title": self._name(task),
+                    "paused": True,
                     "failed": [(c.label or c.id, r.command, r.returncode, _short(r.output, 160)) for c, r in failed],
                 }
                 pending_answers.append(("interim", facts, task.req, "", 1.0, task.branch, new_branch_head))
@@ -1181,7 +1204,12 @@ class Agent:
                             task.req, CONFLICT, [], f"file merge ({files_str})", self.clock,
                             alternatives=["keep current workspace", f"apply branch {res.branch}"],
                         ))
-                checks_trailer = f"{len(check_results)}/{len(check_results)} passed" if check_results else ""
+                if check_results:
+                    checks_trailer = f"{len(check_results)}/{len(check_results)} passed"
+                elif skipped_checks:
+                    checks_trailer = f"0/{skipped_checks} skipped (disabled)"
+                else:
+                    checks_trailer = ""
                 sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
                     "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
                     "Checks": checks_trailer,

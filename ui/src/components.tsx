@@ -649,6 +649,7 @@ export function Prompt({
 	reply = false,
 	t,
 	onShortcut,
+	onCancel,
 }: {
 	onSubmit: (text: string) => void;
 	placeholder: string;
@@ -657,6 +658,7 @@ export function Prompt({
 	reply?: boolean;
 	t?: Strings;
 	onShortcut?: (cmd: string) => void;
+	onCancel?: () => void;
 }) {
 	const colors = useTheme();
 	const [value, setValue] = useState('');
@@ -767,7 +769,11 @@ export function Prompt({
 					put(i < 0 ? '' : history[i]!);
 				}
 			} else if (key.escape) {
-				put('');
+				if (value) {
+					put('');
+				} else {
+					onCancel?.();
+				}
 			} else if (input && !key.ctrl && !key.meta && !key.tab) {
 				const clean = input.replace(/[\r\n]+/g, ' ');
 				put(value.slice(0, cursor) + clean + value.slice(cursor), cursor + clean.length);

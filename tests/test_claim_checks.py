@@ -470,5 +470,129 @@ class TestClaimCheckSecurity(unittest.TestCase):
         self.assertIn("control characters", res.output)
 
 
+class TestClaimCheckDisabledMode(unittest.TestCase):
+    """PRE-3136: When GOA_ALLOW_CHECKS=0 (e.g. Preconquer guarded checkout) or GOA_WRITE=0,
+    workers are not asked to attach `check` commands, and any claim `check` is skipped without
+    executing so requests merge cleanly instead of deadlocking forever."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = os.path.join(self.tmp.name, ".goa")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_disabled_checks_omits_check_from_worker_prompt_and_schema(self):
+        captured = []
+
+        class _CapturingLLM(_StubLLM):
+            def work(self, system, prompt, schema, max_tokens=1500, cwd=""):
+                captured.append((system, schema))
+                return super().work(system, prompt, schema, max_tokens, cwd)
+
+        payload = {"done": True, "remaining": [], "claims": [
+            {"id": "social.collect", "type": "Finding", "value": "reads HN Algolia", "label": "social", "depends_on": []}
+        ]}
+        state = State([Claim("req.1", "Request", "social은 어떤 방식으로 소셜 언급을 수집해?", "req.1", at=1)])
+
+        # Guarded mode (GOA_WRITE=1, GOA_ALLOW_CHECKS=0) and default unset GOA_ALLOW_CHECKS
+        for env in ({"GOA_WRITE": "1", "GOA_ALLOW_CHECKS": "0"}, {"GOA_WRITE": "1"}):
+            captured.clear()
+            with mock.patch.dict(os.environ, env, clear=False):
+                if "GOA_ALLOW_CHECKS" not in env:
+                    os.environ.pop("GOA_ALLOW_CHECKS", None)
+                skill = LLMSkill(_CapturingLLM(payload), "ko", workspace=self.tmp.name)
+                skill.next_step(state, "req.1", 2)
+            self.assertEqual(len(captured), 1)
+            sys_prompt, schema = captured[0]
+            claim_props = schema["properties"]["claims"]["items"]["properties"]
+            self.assertNotIn("check", claim_props)
+            self.assertNotIn("claim's `check` field", sys_prompt)
+
+        # Enabled mode (GOA_WRITE=1, GOA_ALLOW_CHECKS=1) includes `check` and forbids shell operators
+        captured.clear()
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "1", "GOA_ALLOW_CHECKS": "1"}):
+            skill = LLMSkill(_CapturingLLM(payload), "ko", workspace=self.tmp.name)
+            skill.next_step(state, "req.1", 2)
+        self.assertEqual(len(captured), 1)
+        sys_prompt, schema = captured[0]
+        claim_props = schema["properties"]["claims"]["items"]["properties"]
+        self.assertIn("check", claim_props)
+        self.assertIn("do not use shell operators", sys_prompt)
+
+    def test_disabled_checks_merges_without_executing_claim_check(self):
+        marker = os.path.join(self.tmp.name, "must-not-run.txt")
+        cmd = _py_cmd(f"open({marker!r}, 'w').write('ran'); import sys; sys.exit(1)")
+
+        def step(state, req, at):
+            if state.get("social.collect"):
+                return None
+            return [Claim("social.collect", FINDING, "HN Algolia + Reddit RSS", req,
+                          label="social 수집 방식", at=at, check=cmd)]
+
+        for env in ({"GOA_WRITE": "1", "GOA_ALLOW_CHECKS": "0"}, {"GOA_WRITE": "0", "GOA_ALLOW_CHECKS": "0"}):
+            sub_repo = os.path.join(self.tmp.name, f"repo-{env['GOA_WRITE']}")
+            with mock.patch.dict(os.environ, env, clear=False):
+                agent = Agent(sub_repo, llm="offline", decision="local", lang="ko", skills=[_CheckSkill(step, "ko")])
+                agent.submit("social은 어떤 방식으로 소셜 언급을 수집해?")
+                answers = agent.run()
+
+                self.assertFalse(os.path.exists(marker), "disabled check command must never execute")
+                self.assertEqual(agent.open_tasks(), [])
+                self.assertFalse(agent.held_on_checks())
+                self.assertEqual(agent.repo.read_state("main").get("social.collect").value, "HN Algolia + Reddit RSS")
+                self.assertIn("Checks: 0/1 skipped (disabled)", agent.repo.message("main"))
+                self.assertTrue(any(a.kind == "final" for a in answers))
+
+    def test_check_failed_emits_check_blocked_paused_guidance_and_instant_cancel(self):
+        fail_cmd = _py_cmd("import sys; sys.exit(1)")
+
+        def step(state, req, at):
+            if state.get("s.check"):
+                return None
+            return [Claim("s.check", DECISION, "val", req, label="검증 항목", at=at, check=fail_cmd)]
+
+        with mock.patch.dict(os.environ, {"GOA_WRITE": "1", "GOA_ALLOW_CHECKS": "1"}):
+            agent = Agent(self.repo, llm="offline", decision="local", lang="ko", skills=[_CheckSkill(step, "ko")])
+            agent.submit("검증 실행해줘")
+            answers = agent.run()
+            self.assertTrue(agent.held_on_checks())
+            check_msg = next(a.text for a in answers if "main에 병합하지 않았습니다" in a.text)
+            self.assertIn("일시 정지", check_msg)
+            self.assertIn("Esc", check_msg)
+
+            # Serve emits `check_blocked: True` in `tasks`, and `{"type": "cancel"}` cancels cleanly
+            inp = io.StringIO(json.dumps({"type": "cancel"}) + "\n" + json.dumps({"type": "quit"}) + "\n")
+            out = io.StringIO()
+            srv = Server(lambda on_a, on_s: agent, inp=inp, out=out)
+            agent.on_answer = srv.ev.answer
+            self.assertEqual(srv.run(), 0)
+            events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+            task_events = [e for e in events if e["type"] == "tasks"]
+            self.assertTrue(any(t.get("check_blocked") is True for e in task_events for t in e["open"]), task_events)
+            self.assertEqual(task_events[-1]["open"], [])
+            self.assertTrue(any(e["type"] == "stopped" and e["tasks"][0]["cancelled_ref"] == "cancelled/req/1"
+                                for e in events))
+
+    def test_cancel_reply_is_instant_without_llm_roundtrip(self):
+        calls = []
+
+        class _OnlineLLM(_StubLLM):
+            def complete(self, system, prompt, schema=None, max_tokens=800):
+                calls.append(("complete", prompt))
+                return "should not be called for instant cancel"
+
+            def json(self, system, prompt, schema, max_tokens=800):
+                calls.append(("json", prompt))
+                return {"claims": []}
+
+        agent = Agent(self.repo, llm=_OnlineLLM({}), decision="local", lang="ko")
+        agent.submit("부산 출장 일정 짜줘")
+        calls.clear()
+        stopped = agent.stop_tasks("")
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(calls, [], "cancel must answer immediately via template without blocking on an LLM call")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -274,7 +274,8 @@ def cmd_chat(args) -> int:
         return _chat(args)
 
 
-HELP = (("/clear", "start a fresh conversation (archives the old one for /resume)"),
+HELP = (("/stop", "cancel active request(s) into cancelled/ (/stop [branch|all], alias /cancel)"),
+        ("/clear", "start a fresh conversation (archives the old one for /resume)"),
         ("/resume", "earlier conversations · /resume <number> carries on in one"),
         ("/tools", "show active built-in tools and connected MCP servers (alias /mcp)"),
         ("/model", "list models · /model <name> switches the next request"),
@@ -303,7 +304,7 @@ def _slash(agent: Agent, line: str) -> bool:
     A change lands on the LLM every skill shares, so the next call's argv carries it, and is saved for the next run."""
     word, _, arg = line.strip().partition(" ")
     cmd, arg = word.lower(), arg.strip()
-    if cmd not in ("/model", "/effort", "/theme", "/logout", "/tools", "/mcp", "/help", "/?"):
+    if cmd not in ("/model", "/effort", "/theme", "/logout", "/tools", "/mcp", "/stop", "/cancel", "/help", "/?"):
         return False
     _live.clear()
     llm = agent.llm
@@ -325,6 +326,20 @@ def _slash(agent: Agent, line: str) -> bool:
         resolved = theme.resolve(norm)
         suffix = f" ({resolved})" if norm == "auto" else ""
         _say(f"theme: {norm}{suffix}")
+        return True
+    if cmd in ("/stop", "/cancel"):
+        try:
+            stopped = agent.stop_tasks(arg)
+        except ValueError as e:
+            _say(str(e), ok=False)
+            return True
+        if not stopped:
+            _say("no open request to stop", ok=False)
+        elif len(stopped) == 1:
+            one = stopped[0]
+            _say(f"stopped {one['branch']} (preserved at {one['cancelled_ref']})")
+        else:
+            _say(f"stopped {len(stopped)} open requests (preserved under cancelled/)")
         return True
     if cmd in ("/tools", "/mcp"):
         info = agent.tools_info()

@@ -21,7 +21,7 @@ export const COMMANDS: SlashCmd[] = [
 	{name: '/tools', key: 'tools', aliases: ['/mcp']},
 	{name: '/diff', key: 'diff', args: '[ref]'},
 	{name: '/branches', key: 'branches'},
-	{name: '/stop', key: 'stop', args: '[branch|all]'},
+	{name: '/stop', key: 'stop', args: '[branch|all]', shortcut: 'esc', aliases: ['/cancel']},
 	{name: '/policy', key: 'policy', args: '[key val]'},
 	{name: '/copy', key: 'copy'},
 	{name: '/export', key: 'export', args: '[path]'},

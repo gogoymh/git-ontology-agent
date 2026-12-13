@@ -357,6 +357,11 @@ test('all dynamic footer UI states stay within 30..140 columns with intact borde
 				branch: '',
 				text: '매우 긴 한국어와 English 진행 문구를 읽고 분석하는 중입니다 (goa/oauth.py writes check)',
 			});
+			eng.emit({
+				type: 'tasks',
+				open: [{n: 3, branch: 'req/3', title: 'social은 어떤 방식으로 소셜 언급을 수집해?', check_blocked: true}],
+				pending: null,
+			});
 			await new Promise(r => setTimeout(r, 260));
 			assert.equal(
 				term.maxOverflow,

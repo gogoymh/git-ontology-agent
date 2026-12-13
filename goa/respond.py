@@ -25,12 +25,13 @@ RULES = (
     "For kind idle, say only that nothing is in progress; when asked is cancel, add that there is nothing to stop. "
     "For kind failed, say the request could not be started (with the reason, if given), that nothing was changed, "
     "and that sending it again starts it over. "
-    "Interim answers make clear the work is still going. Final answers give the complete result, name "
+    "Interim answers make clear the work is still going, EXCEPT kind check_failed (which is paused waiting for the user) and kind cancel (which stopped the task). Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
     "value to keep. "
-    "For kind check_failed, say which claim's check failed (with its command and exit status) and that the "
-    "branch was not merged into main. "
+    "For kind check_failed, say which claim's check failed (with its command and exit status), that the "
+    "branch was not merged into main, and that work is paused (not still running) until the user sends a "
+    "follow-up fix or cancels it with /stop or Esc. "
     "For kind resolve_failed, say the workspace conflict could not be resolved (with the reason), that the "
     "conflict remains open, and nothing was changed. "
     "A conversation field holds earlier turns only as context: use it to understand what the latest request refers "
@@ -77,9 +78,9 @@ class Responder:
         self.llm, self.lang, self.t = llm, lang, i18n.template_lang(lang)
 
     def write(self, facts: Dict[str, Any]) -> str:
-        # "started" and "nothing in progress" must be instant: templates cover them, so no LLM round trip unless the language needs one
-        # a failed start is instant too: the provider that failed is usually the one that would write it
-        instant = facts.get("kind") in ("start", "idle", "failed") and self.t == self.lang
+        # "started", "nothing in progress", "failed", and explicit stop/cancel commands must be instant:
+        # templates cover them, so no LLM round trip unless the language needs one
+        instant = (facts.get("kind") in ("start", "idle", "failed") or bool(facts.get("instant"))) and self.t == self.lang
         if not self.llm.offline and not instant:
             try:
                 text = self.llm.complete(RULES.format(lang=self.lang), json.dumps(facts, ensure_ascii=False), None,
@@ -280,9 +281,11 @@ class Responder:
         detail = ", ".join(parts)
         if ko:
             return (f"‘{f['title']}’ 확인 명령이 통과하지 않아 main에 병합하지 않았습니다."
-                    + (f" 실패: {detail}." if detail else ""))
+                    + (f" 실패: {detail}." if detail else "")
+                    + " 작업은 일시 정지되었습니다. 수정 요청을 보내거나 Esc 또는 /stop으로 취소할 수 있습니다.")
         return (f"Checks failed for “{f['title']}”, so it was not merged into main."
-                + (f" Failed: {detail}." if detail else ""))
+                + (f" Failed: {detail}." if detail else "")
+                + " Work is paused; send a follow-up to fix it, or press Esc or run /stop to cancel.")
 
     def _resolve_failed(self, f, ko):
         items = f.get("errors") or []

@@ -177,8 +177,16 @@ class Server:
 
     def tasks(self) -> None:
         with self.tasks_lock:
-            now = {"open": [{"n": t.n, "title": t.title, "branch": t.branch} for t in self.agent.open_tasks()],
-                   "pending": pending(self.agent)}
+            open_items = []
+            for t in self.agent.open_tasks():
+                item: Dict[str, Any] = {"n": t.n, "title": t.title, "branch": t.branch}
+                if t.check_blocked is not None:
+                    item["check_blocked"] = True
+                open_items.append(item)
+            now = {
+                "open": open_items,
+                "pending": pending(self.agent),
+            }
             if now != self.last:
                 if now["pending"] != self.last["pending"]:
                     _log.info("pending clarification: %s", f"req.{now['pending']['n']}" if now["pending"] else "none")
@@ -245,7 +253,8 @@ class Server:
                     break
                 with self._state_cv:
                     gen = self._work_gen
-                if self.agent.busy():
+                held = getattr(self.agent, "held_on_checks", lambda: False)
+                if self.agent.busy() and not held():
                     try:
                         self.agent.tick()
                         self.errors = 0
@@ -329,7 +338,7 @@ class Server:
                 self.ev.emit("error", message=str(e))
                 return True
             self.ev.emit("diff", **info)
-        elif kind == "stop":
+        elif kind in ("stop", "cancel"):
             branch = str(cmd.get("branch") or "")
             with self.inbox.message():
                 try:

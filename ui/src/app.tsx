@@ -582,7 +582,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			engine.current?.send({type: 'branches'});
 		} else if (cmd === '/diff') {
 			engine.current?.send({type: 'diff', ref: rest || ''});
-		} else if (cmd === '/stop') {
+		} else if (cmd === '/stop' || cmd === '/cancel') {
 			engine.current?.send({type: 'stop', branch: rest || ''});
 		} else if (cmd === '/policy') {
 			if (!rest) {
@@ -640,6 +640,12 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		}
 		setReading(r => r + 1);
 		engine.current?.send({type: 'submit', text});
+	};
+
+	const cancelActive = () => {
+		if (!tasks.length) return;
+		log(`esc cancel active request (${tasks[tasks.length - 1]!.branch})`);
+		engine.current?.send({type: 'stop', branch: ''});
 	};
 
 	const overlayOpen = phase === 'pick' || phase === 'resume' || phase === 'tune' || phase === 'theme' || phase === 'palette';
@@ -738,16 +744,20 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				{tasks.map(task => (
 					<Box key={task.branch} paddingLeft={1} width="100%">
 						<Box flexShrink={0}>
-							<Spinner color={colors.interim} />
-							<Text color={colors.accent}> {task.branch} </Text>
+							{task.check_blocked ? <Text color={colors.error}>⏸</Text> : <Spinner color={colors.interim} />}
+							<Text color={task.check_blocked ? colors.error : colors.accent}> {task.branch} </Text>
 						</Box>
 						<Box flexShrink={1} minWidth={0}>
 							<Text wrap="truncate-end">
 								{oneLine(task.title)}
-								<Text color={colors.muted}>{steps[task.branch] ? ` · ${oneLine(steps[task.branch]!)}` : ''}</Text>
+								{task.check_blocked ? (
+									<Text color={colors.error}> · {t.taskCheckBlocked}</Text>
+								) : (
+									<Text color={colors.muted}>{steps[task.branch] ? ` · ${oneLine(steps[task.branch]!)}` : ''}</Text>
+								)}
 							</Text>
 						</Box>
-						{taskStarted[task.branch] ? (
+						{!task.check_blocked && taskStarted[task.branch] ? (
 							<Box flexShrink={0}>
 								<Elapsed since={taskStarted[task.branch]!} />
 							</Box>
@@ -764,12 +774,13 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						history={recall}
 						t={t}
 						onShortcut={runSlash}
+						onCancel={tasks.length > 0 ? cancelActive : undefined}
 					/>
 				)}
 				<Box paddingX={1} justifyContent="space-between" width="100%" overflowX="hidden">
 					<Box flexShrink={1} minWidth={0} marginRight={2}>
 						<Text color={colors.muted} wrap="truncate-end">
-							{t.hints}
+							{tasks.length > 0 ? t.hintsActive : t.hints}
 						</Text>
 					</Box>
 					<Box flexShrink={0}>
