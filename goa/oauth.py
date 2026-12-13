@@ -907,7 +907,7 @@ def _codex_header_env_name(server: str, header: str) -> str:
 
 
 def _codex_mcp_args_and_env(servers: Dict[str, Dict[str, Any]]) -> Tuple[List[str], Dict[str, str]]:
-    """Build Codex `-c mcp_servers.<name>.*` flags and secret-safe header env vars."""
+    """Build Codex `-c mcp_servers.<name>.*` flags and secret-safe env vars (never placing env/header values on argv)."""
     overrides: List[str] = []
     extra_env: Dict[str, str] = {}
     for name, spec in servers.items():
@@ -920,8 +920,15 @@ def _codex_mcp_args_and_env(servers: Dict[str, Dict[str, Any]]) -> Tuple[List[st
             overrides.append(f"mcp_servers.{name}.args=[{args_toml}]")
             env_map = spec.get("env") or {}
             if env_map:
-                pairs = ",".join(f"{_toml_str(k)}={_toml_str(v)}" for k, v in sorted(env_map.items()))
-                overrides.append(f"mcp_servers.{name}.env={{{pairs}}}")
+                env_names: List[str] = []
+                for k, v in sorted(env_map.items()):
+                    if k in _DROP["codex"]:
+                        _log.warning("skipping blocked env var %r for codex MCP server %r", k, name)
+                        continue
+                    extra_env[k] = str(v)
+                    env_names.append(_toml_str(k))
+                if env_names:
+                    overrides.append(f"mcp_servers.{name}.env_vars=[{','.join(env_names)}]")
         elif spec["transport"] == "http":
             overrides.append(f"mcp_servers.{name}.url={_toml_str(spec['url'])}")
             headers = spec.get("headers") or {}

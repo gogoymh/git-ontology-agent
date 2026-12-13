@@ -23,7 +23,7 @@ class ToolsAndMcp(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="goa-tools-mcp-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         base = {k: v for k, v in os.environ.items()
-                if not k.startswith("GOA_") and k != "PRECONQUER_MCP_CONFIG"}
+                if not k.startswith("GOA_") and k not in ("PRECONQUER_MCP_CONFIG", "CUA_IPC_DIR", "CUA_ENGINE", "GITHUB_TOKEN")}
         base.update(
             GOA_ENV_FILE=os.devnull,
             GOA_CONFIG=os.path.join(self.tmp, "cfg"),
@@ -118,19 +118,62 @@ class ToolsAndMcp(unittest.TestCase):
         self.assertIn("--ignore-user-config", argv)
         self.assertIn('mcp_servers.preconquer.command="/App/preconquer-cua"', argv)
         self.assertIn('mcp_servers.preconquer.args=["mcp"]', argv)
+        self.assertIn('mcp_servers.preconquer.env_vars=["CUA_ENGINE","CUA_IPC_DIR"]', argv)
         self.assertIn('mcp_servers.preconquer.default_tools_approval_mode="approve"', argv)
         self.assertIn('mcp_servers.meta-agentic-mcp.command="/App/preconquer-cua"', argv)
         self.assertIn('mcp_servers.remote-docs.url="https://docs.example/mcp"', argv)
         self.assertIn('mcp_servers.remote-docs.env_http_headers={"Authorization"="GOA_MCP_HDR_REMOTE_DOCS_AUTHORIZATION"}', argv)
         self.assertIn('hooks.PreToolUse=[{matcher="Bash"}]', argv)
-        # Secret header value MUST live only in env, never on process argv
+        # Secret header and stdio env values MUST live only in env, never on process argv
         self.assertNotIn("super-secret-token", joined)
+        self.assertNotIn("mcp_servers.preconquer.env=", joined)
+        self.assertNotIn("/s/1/ipc", joined)
         self.assertEqual(work["env"].get("GOA_MCP_HDR_REMOTE_DOCS_AUTHORIZATION"), "Bearer super-secret-token")
+        self.assertEqual(work["env"].get("CUA_IPC_DIR"), "/s/1/ipc")
+        self.assertEqual(work["env"].get("CUA_ENGINE"), "goa")
 
         # Routing/reply call stays lean without MCP or guard hooks
         self.assertNotIn("--ignore-user-config", plain["argv"])
         self.assertNotIn("mcp_servers.preconquer", " ".join(plain["argv"]))
         self.assertNotIn("GOA_MCP_HDR_REMOTE_DOCS_AUTHORIZATION", plain["env"])
+        self.assertNotIn("CUA_IPC_DIR", plain["env"])
+
+    def test_codex_stdio_env_secret_not_on_argv(self):
+        path = os.path.join(self.tmp, "mcp-secret.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({
+                "mcpServers": {
+                    "gh": {
+                        "command": "/usr/local/bin/github-mcp",
+                        "args": ["stdio"],
+                        "env": {
+                            "GITHUB_TOKEN": "ghp_SECRET456",
+                            "OPENAI_API_KEY": "sk-must-not-leak-or-override",
+                        },
+                    }
+                }
+            }, f)
+        os.environ["GOA_MCP_CONFIG"] = path
+
+        def run(argv, stdin, timeout, cwd, env):
+            self.calls.append({"argv": argv, "cwd": cwd, "env": env})
+            with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as f:
+                f.write(json.dumps(STEP))
+            return 0, "", ""
+
+        with um.patch.object(oauth, "runner", run):
+            llm = make_llm("codex")
+            llm.work("sys", "p", {"type": "object"}, 1500, self.tmp)
+
+        [work] = self.calls
+        argv = work["argv"]
+        joined = " ".join(argv)
+        self.assertNotIn("ghp_SECRET456", joined)
+        self.assertNotIn("sk-must-not-leak-or-override", joined)
+        self.assertNotIn("mcp_servers.gh.env=", joined)
+        self.assertIn('mcp_servers.gh.env_vars=["GITHUB_TOKEN"]', argv)
+        self.assertEqual(work["env"].get("GITHUB_TOKEN"), "ghp_SECRET456")
+        self.assertNotIn("OPENAI_API_KEY", work["env"])
 
     def test_mcp_and_guard_instructions_reach_worker_and_work_without_workspace(self):
         mcp_path = self._write_mcp()
