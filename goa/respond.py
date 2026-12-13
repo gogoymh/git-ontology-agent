@@ -43,8 +43,8 @@ RULES = (
 )
 
 
-# Room for reasoning tokens and structured Markdown answers; the LLM retries with more on truncation.
-ANSWER_TOKENS = 1536
+# Room for reasoning tokens, which count against the limit; the LLM retries with more on truncation.
+ANSWER_TOKENS = 1024
 
 # A name that starts with a determiner or a possessive ("tomorrow's", "users'") takes no "the" before it.
 _DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|each|every|all|both|"

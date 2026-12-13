@@ -22,7 +22,7 @@ class RespondMarkdownRules(unittest.TestCase):
         self.assertIn("Markdown", rules)
         self.assertNotIn("No headings, no bullet lists", rules)
         self.assertIn("`inline code`", rules)
-        self.assertGreaterEqual(respond.ANSWER_TOKENS, 1536)
+        self.assertGreaterEqual(respond.ANSWER_TOKENS, 1024)
 
 
 class TermMarkdownRender(unittest.TestCase):
