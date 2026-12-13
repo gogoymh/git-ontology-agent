@@ -22,7 +22,8 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
         env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.tmp, "cfg"),
-                   GOA_CLAUDE_BIN="goa-test-claude", GOA_CODEX_BIN="goa-test-codex")
+                   GOA_CLAUDE_BIN="goa-test-claude", GOA_CODEX_BIN="goa-test-codex",
+                   GOA_DEFAULT_MCP="0")
         p = um.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)

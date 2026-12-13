@@ -537,7 +537,9 @@ def cmd_serve(args) -> int:
 def cmd_mcp(args) -> int:
     from .mcp import serve_mcp
 
+    os.environ.setdefault("GOA_RUNNING_AS_MCP", "1")
     _resolve(args)
+    _log.info("goa mcp server starting (mcp=%d)", len(oauth.mcp_servers()))
     repo_dir = contextlib.nullcontext(args.repo) if args.repo else tempfile.TemporaryDirectory(prefix="goa-mcp-")
     with repo_dir as repo, _mock(args):
         return serve_mcp(lambda: _tuned(Agent(repo, llm=args.llm, decision=args.decision, lang=args.lang), args),

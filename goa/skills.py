@@ -485,6 +485,8 @@ def _mcp_instructions() -> str:
     if any(s["name"] == "meta-agentic-mcp" for s in servers):
         extra = (" When asked which MCP servers are connected, also inspect the meta-agentic-mcp hub's "
                  "sub-MCPs (e.g. via agentic_status) and list both direct servers and hub sub-MCPs.")
+        if os.environ.get("GOA_RUNNING_AS_MCP", "").strip() == "1":
+            extra += " Never recursively call the git-ontology-agent sub-MCP from within GOA."
     return (f" Connected MCP servers: {names}. Call their `mcp__<server>__*` tools directly whenever the "
             f"request involves app operations, issues, missions, channels, docs, memory, browser, calendar, "
             f"mail, or external services.{extra}")

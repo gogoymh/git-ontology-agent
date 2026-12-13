@@ -14,9 +14,11 @@ import contextvars
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -480,6 +482,10 @@ def work_tools() -> Tuple[str, ...]:
 
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _CODEX_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CUA_MCP_NAME = "preconquer"
+AGENTIC_HUB_NAME = "meta-agentic-mcp"
+LEGACY_HUB_NAME = "agentic-mcp"
+CUA_HELPER_PATH_FILE = "preconquer-cua-path"
 
 
 def _safe_regular_file(raw: str) -> str:
@@ -493,8 +499,215 @@ def _safe_regular_file(raw: str) -> str:
     return path
 
 
+def _is_runnable_file(raw: str) -> str:
+    """Resolve `raw` to an existing executable file path, or ''."""
+    text = (raw or "").strip()
+    if not text or "\x00" in text:
+        return ""
+    path = os.path.abspath(os.path.expanduser(text))
+    if not os.path.isfile(path):
+        return ""
+    if os.name != "nt" and not os.access(path, os.X_OK):
+        return ""
+    return path
+
+
+def _user_home() -> str:
+    if os.name == "nt":
+        return os.environ.get("USERPROFILE") or os.environ.get("HOME") or os.path.expanduser("~")
+    return os.environ.get("HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
+
+
+def _preconquer_home() -> str:
+    raw = os.environ.get("PRECONQUER_HOME", "").strip()
+    if raw and "\x00" not in raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    return os.path.join(_user_home(), ".preconquer")
+
+
+def _meta_agentic_home() -> str:
+    for key in ("META_AGENTIC_MCP_HOME", "AGENTIC_MCP_HOME"):
+        raw = os.environ.get(key, "").strip()
+        if raw and "\x00" not in raw:
+            return os.path.abspath(os.path.expanduser(raw))
+    home = os.path.join(_user_home(), ".meta-agentic-mcp")
+    legacy = os.path.join(_user_home(), ".agentic-mcp")
+    if not os.path.exists(home) and os.path.exists(legacy):
+        return legacy
+    return home
+
+
+def _extra_bin_dirs() -> Tuple[str, ...]:
+    home = _user_home()
+    if os.name == "nt":
+        dirs = [os.path.join(os.environ.get("APPDATA", ""), "npm")] if os.environ.get("APPDATA") else []
+        dirs.append(os.path.join(home, ".local", "bin"))
+        return tuple(d for d in dirs if d)
+    return (
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".npm-global", "bin"),
+    )
+
+
+def _standard_cua_paths() -> Tuple[str, ...]:
+    home = _user_home()
+    if sys.platform == "darwin":
+        return (
+            "/Applications/Preconquer.app/Contents/MacOS/preconquer-cua",
+            os.path.join(home, "Applications", "Preconquer.app", "Contents", "MacOS", "preconquer-cua"),
+            os.path.join(home, "preconquer", "build", "Preconquer.app", "Contents", "MacOS", "preconquer-cua"),
+        )
+    if os.name == "nt":
+        out: List[str] = []
+        for env_key in ("LOCALAPPDATA", "PROGRAMFILES"):
+            base = os.environ.get(env_key, "").strip()
+            if base:
+                out.append(os.path.join(base, "Preconquer", "preconquer-cua.exe"))
+        return tuple(out)
+    return (
+        os.path.join(home, ".local", "bin", "preconquer-cua"),
+        "/usr/local/bin/preconquer-cua",
+        "/usr/bin/preconquer-cua",
+    )
+
+
+def _find_tool(name: str) -> str:
+    """Find executable `name` on PATH, then in common user/package-manager tool directories."""
+    found = shutil.which(name)
+    if found:
+        return found
+    candidates = [name + ".cmd", name + ".exe", name] if os.name == "nt" else [name]
+    for directory in _extra_bin_dirs():
+        for cand in candidates:
+            resolved = _is_runnable_file(os.path.join(directory, cand))
+            if resolved:
+                return resolved
+    return ""
+
+
+def _find_preconquer_cua() -> str:
+    """Locate `preconquer-cua` via PRECONQUER_CUA, recorded home path, PATH, or standard install paths."""
+    env_cua = _is_runnable_file(os.environ.get("PRECONQUER_CUA", ""))
+    if env_cua:
+        return env_cua
+    recorded = _safe_regular_file(os.path.join(_preconquer_home(), "mcp", CUA_HELPER_PATH_FILE))
+    if recorded:
+        try:
+            with open(recorded, encoding="utf-8") as f:
+                saved = f.read().strip()
+        except OSError:
+            saved = ""
+        resolved = _is_runnable_file(saved)
+        if resolved:
+            return resolved
+    on_path = shutil.which("preconquer-cua.exe" if os.name == "nt" else "preconquer-cua")
+    if on_path:
+        return on_path
+    for candidate in _standard_cua_paths():
+        resolved = _is_runnable_file(candidate)
+        if resolved:
+            return resolved
+    return ""
+
+
+def _split_command_words(text: str) -> List[str]:
+    try:
+        return shlex.split(text, posix=(os.name != "nt"))
+    except ValueError:
+        return text.split()
+
+
+def _find_meta_agentic_mcp(cua_bin: str = "") -> Optional[Dict[str, Any]]:
+    """Resolve the default `meta-agentic-mcp` stdio entry, respecting `<preconquer_home>/mcp/hub.json`."""
+    hub_enabled = False
+    custom_cmd = ""
+    hub_cfg = _safe_regular_file(os.path.join(_preconquer_home(), "mcp", "hub.json"))
+    if hub_cfg:
+        try:
+            with open(hub_cfg, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if data.get("enabled") is False:
+                    _log.debug("skipping default meta-agentic-mcp (disabled in %s)", hub_cfg)
+                    return None
+                hub_enabled = data.get("enabled") is True
+                raw_cmd = data.get("command")
+                if isinstance(raw_cmd, str) and "\x00" not in raw_cmd:
+                    custom_cmd = raw_cmd.strip()
+        except (OSError, ValueError) as exc:
+            _log.warning("could not read Preconquer hub config %s: %s", hub_cfg, exc)
+
+    cmd = ""
+    args: List[str] = []
+    if custom_cmd:
+        words = _split_command_words(custom_cmd)
+        if words:
+            cmd = words[0]
+            args = words[1:] if len(words) > 1 else ["serve"]
+    if not cmd:
+        for binary_name in (AGENTIC_HUB_NAME, LEGACY_HUB_NAME):
+            found = _find_tool(binary_name)
+            if found:
+                cmd, args = found, ["serve"]
+                break
+    if not cmd:
+        hub_config_exists = os.path.isfile(os.path.join(_meta_agentic_home(), "config.json"))
+        if hub_enabled or hub_config_exists:
+            npx = _find_tool("npx")
+            if npx:
+                cmd, args = npx, ["-y", AGENTIC_HUB_NAME, "serve"]
+    if not cmd:
+        return None
+    if os.name != "nt" and cua_bin and args and args[-1] == "serve":
+        return {"transport": "stdio", "command": cua_bin, "args": ["hub-bridge", "--", cmd, *args], "env": {}}
+    return {"transport": "stdio", "command": cmd, "args": args, "env": {}}
+
+
+def default_mcp_enabled() -> bool:
+    """Whether GOA auto-attaches default `preconquer` and `meta-agentic-mcp` MCP servers (on unless GOA_DEFAULT_MCP=0)."""
+    return os.environ.get("GOA_DEFAULT_MCP", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def default_mcp_servers() -> Dict[str, Dict[str, Any]]:
+    """Auto-discovered default MCP servers (`preconquer` and `meta-agentic-mcp`) when no explicit config overrides them."""
+    if not default_mcp_enabled():
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    cua_bin = _find_preconquer_cua()
+    if cua_bin:
+        env: Dict[str, str] = {"CUA_ENGINE": "goa"}
+        for key in ("CUA_IPC_DIR", "PRECONQUER_HOME", "PRECONQUER_LANGUAGE"):
+            val = os.environ.get(key, "").strip()
+            if val and "\x00" not in val:
+                env[key] = val
+        out[CUA_MCP_NAME] = {"transport": "stdio", "command": cua_bin, "args": ["mcp"], "env": env}
+    hub = _find_meta_agentic_mcp(cua_bin)
+    if hub is not None:
+        out[AGENTIC_HUB_NAME] = hub
+    if out:
+        _log.debug("auto-discovered default MCP servers: %s", ", ".join(out))
+    return out
+
+
+def user_mcp_config_path() -> str:
+    """Optional user-wide GOA MCP config JSON (`mcp.json` beside `GOA_CONFIG` or `~/.config/goa/mcp.json`)."""
+    goa_cfg = os.environ.get("GOA_CONFIG", "").strip()
+    if goa_cfg:
+        folder = os.path.dirname(goa_cfg) or "."
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(_user_home(), ".config")
+        folder = os.path.join(base, "goa")
+    return _safe_regular_file(os.path.join(folder, "mcp.json"))
+
+
+def _has_explicit_mcp_env() -> bool:
+    return any(bool(os.environ.get(key, "").strip()) for key in ("GOA_MCP_CONFIG", "PRECONQUER_MCP_CONFIG"))
+
+
 def mcp_config_path() -> str:
-    """Path to the MCP config JSON (`GOA_MCP_CONFIG`, else `PRECONQUER_MCP_CONFIG`), or ''."""
+    """Path to the explicit MCP config JSON (`GOA_MCP_CONFIG`, else `PRECONQUER_MCP_CONFIG`), or ''."""
     for key in ("GOA_MCP_CONFIG", "PRECONQUER_MCP_CONFIG"):
         raw = os.environ.get(key, "").strip()
         if raw:
@@ -505,25 +718,28 @@ def mcp_config_path() -> str:
     return ""
 
 
-def mcp_servers(path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """Validated MCP servers from `mcpServers` in `path` (or `mcp_config_path()`)."""
-    cfg_path = _safe_regular_file(path) if path is not None else mcp_config_path()
+def _parse_mcp_file(cfg_path: str) -> Tuple[Dict[str, Dict[str, Any]], set]:
+    """Parse validated `mcpServers` and explicitly disabled server names from `cfg_path`."""
     if not cfg_path:
-        return {}
+        return {}, set()
     try:
         with open(cfg_path, encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError) as exc:
         _log.warning("could not read MCP config %s: %s", cfg_path, exc)
-        return {}
+        return {}, set()
     if not isinstance(raw, dict):
-        return {}
+        return {}, set()
     entries = raw.get("mcpServers")
     if not isinstance(entries, dict):
-        return {}
+        return {}, set()
     out: Dict[str, Dict[str, Any]] = {}
+    disabled: set = set()
     for name, spec in entries.items():
         if not isinstance(name, str) or not _MCP_NAME_RE.match(name) or not isinstance(spec, dict):
+            continue
+        if spec.get("enabled") is False:
+            disabled.add(name)
             continue
         url = str(spec.get("url") or "").strip()
         cmd = str(spec.get("command") or "").strip()
@@ -538,6 +754,55 @@ def mcp_servers(path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
                    if isinstance(k, str) and isinstance(v, str) and "\x00" not in k and "\x00" not in v} \
                 if isinstance(spec.get("env"), dict) else {}
             out[name] = {"transport": "stdio", "command": cmd, "args": args, "env": env}
+    return out, disabled
+
+
+def _mcp_config_payload(servers: Dict[str, Dict[str, Any]], redact_secrets: bool = False) -> Dict[str, Any]:
+    """Serialize normalized `servers` into Claude/Preconquer `{"mcpServers": ...}` format."""
+    entries: Dict[str, Dict[str, Any]] = {}
+    for name, spec in servers.items():
+        if spec["transport"] == "http":
+            entry: Dict[str, Any] = {"type": "http", "url": spec["url"]}
+            headers = spec.get("headers") or {}
+            if headers and not redact_secrets:
+                entry["headers"] = dict(headers)
+            entries[name] = entry
+        else:
+            entry = {"command": spec["command"], "args": list(spec.get("args") or [])}
+            env = spec.get("env") or {}
+            if env:
+                entry["env"] = dict(env)
+            entries[name] = entry
+    return {"mcpServers": entries}
+
+
+def _write_private_mcp_config(directory: str, servers: Dict[str, Dict[str, Any]]) -> str:
+    """Write a private (0600 on POSIX) temporary `mcp.json` inside `directory`."""
+    path = os.path.join(directory, "mcp.json")
+    body = json.dumps(_mcp_config_payload(servers), ensure_ascii=False).encode("utf-8")
+    if os.name != "nt":
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+    else:
+        with open(path, "wb") as f:
+            f.write(body)
+    return path
+
+
+def mcp_servers(path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Validated MCP servers from explicit `path`/`GOA_MCP_CONFIG`/`PRECONQUER_MCP_CONFIG`, else defaults + user config."""
+    if path is not None:
+        return _parse_mcp_file(_safe_regular_file(path))[0]
+    if _has_explicit_mcp_env():
+        return _parse_mcp_file(mcp_config_path())[0]
+    out = default_mcp_servers()
+    user_cfg = user_mcp_config_path()
+    if user_cfg:
+        user_servers, disabled = _parse_mcp_file(user_cfg)
+        for name in disabled:
+            out.pop(name, None)
+        out.update(user_servers)
     return out
 
 
@@ -594,14 +859,24 @@ def tools_info() -> Dict[str, Any]:
     """Secret-free runtime snapshot of active built-in tools, MCP servers, write mode, and guard state."""
     checks_on = writes() and os.environ.get("GOA_ALLOW_CHECKS", "").strip().lower() in ("1", "true", "yes", "on")
     guard = main_guard_dir()
+    explicit = mcp_config_path()
+    user_cfg = "" if _has_explicit_mcp_env() else user_mcp_config_path()
+    summary = mcp_summary()
+    if _has_explicit_mcp_env():
+        source = "config" if summary else "none"
+    elif summary:
+        source = "user" if user_cfg and not default_mcp_servers() else "default"
+    else:
+        source = "none"
     return {
         "tools": list(work_tools()),
         "writes": writes(),
         "guarded": bool(guard),
         "guard_dir": guard,
         "checks": checks_on,
-        "mcp_config": mcp_config_path(),
-        "mcp": mcp_summary(),
+        "mcp_config": explicit or user_cfg,
+        "mcp_source": source,
+        "mcp": summary,
     }
 
 
@@ -703,7 +978,7 @@ class ClaudeCode(LLM):
         self.effort = _validate_effort(raw_effort.strip().lower() if raw_effort else "")   # "" = Claude Code's own default; `/effort` sets it
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "",
-                use_tools: bool = False) -> List[str]:
+                use_tools: bool = False, mcp_file: str = "") -> List[str]:
         model = _validate_model(self.model)
         effort = _validate_effort(self.effort)
         active = bool(folder) or use_tools
@@ -716,11 +991,21 @@ class ClaudeCode(LLM):
             argv += ["--effort", effort]
         if active:
             allowed = list(built_in)
-            mcp_path = mcp_config_path()
-            servers = mcp_servers(mcp_path) if mcp_path else {}
-            if mcp_path and servers:
-                argv += ["--mcp-config", mcp_path]
-                allowed += [f"mcp__{name}__*" for name in servers]
+            if mcp_file:
+                servers = mcp_servers(mcp_file)
+                if servers:
+                    argv += ["--mcp-config", mcp_file]
+                    allowed += [f"mcp__{name}__*" for name in servers]
+            else:
+                explicit = mcp_config_path()
+                servers = mcp_servers()
+                if servers:
+                    if explicit:
+                        argv += ["--mcp-config", explicit]
+                    else:
+                        argv += ["--mcp-config", json.dumps(_mcp_config_payload(servers, redact_secrets=True),
+                                                            ensure_ascii=False)]
+                    allowed += [f"mcp__{name}__*" for name in servers]
             settings_path = claude_settings_path()
             if settings_path:
                 argv += ["--settings", settings_path]
@@ -753,10 +1038,17 @@ class ClaudeCode(LLM):
         if token is not None and token.is_cancelled():
             raise Cancelled(token.reason or "cancelled")
         active = bool(folder) or use_tools
-        argv = self.command(system, schema, folder, use_tools=use_tools)
-        sink = on_progress or _current_progress()
-        code, out, err = _run(argv, prompt, WORK_TIMEOUT if active else TIMEOUT, folder or _cwd(),
-                              _env("claude"), on_line=_line_handler(sink))
+        with contextlib.ExitStack() as stack:
+            mcp_file = ""
+            if active and not _has_explicit_mcp_env():
+                servers = mcp_servers()
+                if servers:
+                    tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="goa-mcp-"))
+                    mcp_file = _write_private_mcp_config(tmp_dir, servers)
+            argv = self.command(system, schema, folder, use_tools=use_tools, mcp_file=mcp_file)
+            sink = on_progress or _current_progress()
+            code, out, err = _run(argv, prompt, WORK_TIMEOUT if active else TIMEOUT, folder or _cwd(),
+                                  _env("claude"), on_line=_line_handler(sink))
         if token is not None and token.is_cancelled():
             raise Cancelled(token.reason or "cancelled")
         data = self._result(out)
