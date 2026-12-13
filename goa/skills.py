@@ -451,12 +451,14 @@ _SYS = ("You are the worker of a git-backed agent. Work state is a list of typed
         "prefix). Write labels and values in language '{lang}'.")
 
 
-_READS = (" You can read the user's working folder {folder} with read-only tools (Read, Glob, Grep). When a "
+_READS = (" You can read the user's working folder {folder} with read-only tools ({tools}). When a "
           "request is about this folder, its repository, files or code, read them first (README, manifests, "
           "the directory tree, then key sources) and record what you read as Finding claims with file paths. "
+          "You may also look up online documentation with WebSearch/WebFetch when helpful. "
           "Never ask the user to paste files or run commands you can read yourself.")
-_WRITES = (" You work in the user's working folder {folder} and may read it (Read, Glob, Grep), change it (Edit, "
-           "Write) and run commands there (Bash). When a request is about this folder, its repository, files or "
+_WRITES = (" You work in the user's working folder {folder} and may read it (Read, Glob, Grep), search the web "
+           "(WebSearch, WebFetch), change it (Edit, Write, NotebookEdit) and run commands there (Bash), or "
+           "delegate research sub-tasks (Agent). When a request is about this folder, its repository, files or "
            "code, read them first (README, manifests, the directory tree, then key sources) and record what you "
            "read as Finding claims with file paths. When a request asks to create, change, fix or run something, "
            "do it in the folder yourself, check it, and record each file you changed or command you ran as a "
@@ -465,6 +467,32 @@ _WRITES = (" You work in the user's working folder {folder} and may read it (Rea
            "result can be verified; it must exit 0 before the branch merges into main. Never ask "
            "the user to paste files, edit files or run commands you can do yourself. Change only what the "
            "request needs and never touch files outside {folder}.")
+_NO_WS_TOOLS = (" You have built-in tools ({tools}) and may use them directly to gather accurate facts "
+                "before answering.")
+_GUARDED = (" Main-folder guard active for {guard_dir}: do not modify tracked repository files directly "
+            "in that checkout; hand repository code changes together to a single mission with the "
+            "preconquer server's mission_create tool instead. Reading files, running read-only commands, "
+            "using web and MCP tools, and writing git-ignored or temporary files still work directly.")
+
+
+def _mcp_instructions() -> str:
+    """Prompt note describing connected MCP servers so the worker knows to call and report them."""
+    servers = oauth.mcp_summary()
+    if not servers:
+        return ""
+    names = ", ".join(f"{s['name']} ({s['transport']})" for s in servers)
+    extra = ""
+    if any(s["name"] == "meta-agentic-mcp" for s in servers):
+        extra = (" When asked which MCP servers are connected, also inspect the meta-agentic-mcp hub's "
+                 "sub-MCPs (e.g. via agentic_status) and list both direct servers and hub sub-MCPs.")
+    return (f" Connected MCP servers: {names}. Call their `mcp__<server>__*` tools directly whenever the "
+            f"request involves app operations, issues, missions, channels, docs, memory, browser, calendar, "
+            f"mail, or external services.{extra}")
+
+
+def _guard_instructions() -> str:
+    guard = oauth.main_guard_dir()
+    return _GUARDED.format(guard_dir=guard) if guard else ""
 _CONTEXT = ("Conversation so far (earlier turns, oldest first; use it to resolve what the latest request refers "
             "to, and do not redo what was already answered):\n{turns}\n\n")
 
@@ -655,10 +683,17 @@ class LLMSkill(Skill):
         system = _SYS.format(lang=self.full_lang)
         instructions = self._agents_instructions()
         work_dir = folder or self.workspace
+        mcp_note = _mcp_instructions()
+        guard_note = _guard_instructions()
+        tools_csv = ", ".join(oauth.work_tools())
         if work_dir:
-            rules = _WRITES if oauth.writes() else _READS   # GOA_WRITE=0: the folder is only read
-            data = self.llm.work(system + rules.format(folder=work_dir) + instructions,
+            rules = _WRITES.format(folder=work_dir) if oauth.writes() else _READS.format(folder=work_dir, tools=tools_csv)
+            data = self.llm.work(system + rules + guard_note + mcp_note + instructions,
                                  prompt, _STEP_SCHEMA, 1500, work_dir)
+        elif getattr(self.llm, "reads", False) and oauth.mcp_servers():
+            rules = _NO_WS_TOOLS.format(tools=tools_csv)
+            data = self.llm.work(system + rules + guard_note + mcp_note + instructions,
+                                 prompt, _STEP_SCHEMA, 1500, "")
         else:
             data = self.llm.json(system + instructions, prompt, _STEP_SCHEMA, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]

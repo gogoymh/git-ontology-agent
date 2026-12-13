@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Box, Text, Transform, useAnimation, useInput, usePaste} from 'ink';
 import {matchCommands, type MatchedCmd} from './commands.js';
-import type {AnswerEvent, BranchesEvent, Connection, Conversation, DiffEvent, PolicyEvent, Ready, StateEvent, StatusEvent} from './engine.js';
+import type {AnswerEvent, BranchesEvent, Connection, Conversation, DiffEvent, PolicyEvent, Ready, StateEvent, StatusEvent, ToolsEvent} from './engine.js';
 import type {Strings} from './i18n.js';
 import {MarkdownText, stripWrapIndent} from './markdown.js';
 
@@ -261,6 +261,13 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 	const policyText = Object.entries(status.policy)
 		.map(([k, v]) => `${k}=${v}`)
 		.join(' · ');
+	const modeLabel = status.writes
+		? status.guarded
+			? t.statusReadWriteGuarded
+			: t.statusReadWrite
+		: t.statusReadOnly;
+	const toolList = status.tools ?? [];
+	const mcpList = status.mcp ?? [];
 	return (
 		<Box paddingLeft={3} marginTop={1}>
 			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
@@ -288,7 +295,17 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 					<Text>
 						<Text color={theme.muted}>{t.statusWorkspace}: </Text>
 						<Text color={theme.code}>{status.workspace || status.repo}</Text>
-						<Text color={theme.muted}> ({status.writes ? t.statusReadWrite : t.statusReadOnly})</Text>
+						<Text color={theme.muted}> ({modeLabel})</Text>
+					</Text>
+					{toolList.length ? (
+						<Text>
+							<Text color={theme.muted}>{t.statusTools}: </Text>
+							<Text>{toolList.join(', ')}</Text>
+						</Text>
+					) : null}
+					<Text>
+						<Text color={theme.muted}>{t.statusMcp}: </Text>
+						<Text>{mcpList.length ? mcpList.map(m => m.name).join(', ') : t.statusNone}</Text>
 					</Text>
 					<Text>
 						<Text color={theme.muted}>{t.statusRules}: </Text>
@@ -314,6 +331,50 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 						<Text color={theme.muted}>{t.statusPolicy}: </Text>
 						<Text>{policyText}</Text>
 					</Text>
+				</Box>
+			</Box>
+		</Box>
+	);
+}
+
+/** Tools & MCP inspector card rendered for `/tools` and `/mcp`. */
+export function ToolsCard({info, t}: {info: ToolsEvent; t: Strings}) {
+	const modeLabel = info.writes
+		? info.guarded
+			? t.statusReadWriteGuarded
+			: t.statusReadWrite
+		: t.statusReadOnly;
+	return (
+		<Box paddingLeft={3} marginTop={1}>
+			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+				<Text>
+					<Text color={theme.accent} bold>
+						◆ {t.toolsTitle}
+					</Text>
+					<Text color={theme.muted}>
+						{' '}
+						· {modeLabel} · {t.toolsChecks}: {info.checks ? t.toolsOn : t.toolsOff}
+					</Text>
+				</Text>
+				<Box flexDirection="column" marginTop={1}>
+					<Text>
+						<Text color={theme.muted}>{t.toolsBuiltIn}: </Text>
+						<Text>{info.tools.join(', ')}</Text>
+					</Text>
+					<Text>
+						<Text color={theme.muted}>{t.toolsMcp}: </Text>
+						{info.mcp.length === 0 ? <Text color={theme.muted}>{t.toolsNoMcp}</Text> : null}
+					</Text>
+					{info.mcp.map(m => (
+						<Box key={m.name} paddingLeft={2}>
+							<Text>
+								<Text color={theme.final}>● </Text>
+								<Text color={theme.code}>{m.name}</Text>
+								<Text color={theme.muted}> ({m.transport}) </Text>
+								<Text color={theme.muted}>{m.summary}</Text>
+							</Text>
+						</Box>
+					))}
 				</Box>
 			</Box>
 		</Box>

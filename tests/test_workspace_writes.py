@@ -41,8 +41,9 @@ class Tools(Base):
         work, plain = self.calls
         argv = work["argv"]
         self.assertEqual(work["cwd"], self.tmp)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep,Edit,Write,Bash")
-        self.assertEqual(argv[argv.index("--allowedTools") + 1], "Read,Glob,Grep,Edit,Write,Bash")
+        expected = "Read,Glob,Grep,WebFetch,WebSearch,Edit,Write,NotebookEdit,Bash,Agent"
+        self.assertEqual(argv[argv.index("--tools") + 1], expected)
+        self.assertEqual(argv[argv.index("--allowedTools") + 1], expected)
         self.assertGreater(work["timeout"], plain["timeout"])   # editing and running take longer than a reply
         self.assertEqual(plain["argv"][plain["argv"].index("--tools") + 1], "")   # routing and replies: no tools
         self.assertNotEqual(plain["cwd"], self.tmp)
@@ -67,7 +68,7 @@ class Tools(Base):
         os.environ["GOA_WRITE"] = "0"
         self.assertFalse(oauth.writes())
         argv = make_llm("claude-code").command("sys", None, self.tmp)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep,WebFetch,WebSearch")
         self.assertIn("read-only", make_llm("codex").command("o", "", oauth.writes()))
 
 
@@ -111,7 +112,7 @@ class Writes(Base):
             self.assertEqual(f.read(), "hi\n")
         self.assertEqual(answers[-1].kind, "final")
         self.assertIn("hello.txt", answers[-1].text)
-        self.assertIn("change it (Edit, Write) and run commands there (Bash)", model.systems[0])
+        self.assertIn("change it (Edit, Write, NotebookEdit) and run commands there (Bash)", model.systems[0])
         self.assertIn(self.tmp, model.systems[0])
 
 

@@ -70,6 +70,7 @@ export type StateEvent = {
 	cancelled: string[];
 	policy: Record<string, number>;
 };
+export type McpSummary = {name: string; transport: string; summary: string};
 export type StatusEvent = {
 	type: 'status';
 	version: string;
@@ -81,6 +82,10 @@ export type StatusEvent = {
 	repo: string;
 	workspace: string;
 	writes: boolean;
+	guarded?: boolean;
+	checks?: boolean;
+	tools?: string[];
+	mcp?: McpSummary[];
 	agents_md: string[];
 	skills: string[];
 	requests: number;
@@ -90,6 +95,18 @@ export type StatusEvent = {
 	pending: Pending | null;
 	policy: Record<string, number>;
 	head: string;
+};
+export type ToolsEvent = {
+	type: 'tools';
+	llm: string;
+	workspace: string;
+	tools: string[];
+	writes: boolean;
+	guarded: boolean;
+	guard_dir?: string;
+	checks: boolean;
+	mcp_config: string;
+	mcp: McpSummary[];
 };
 export type BranchesEvent = {
 	type: 'branches';
@@ -128,6 +145,7 @@ export type EngineEvent =
 	| TuneEvent
 	| StateEvent
 	| StatusEvent
+	| ToolsEvent
 	| BranchesEvent
 	| DiffEvent
 	| StoppedEvent
@@ -147,6 +165,7 @@ export type Command =
 	| Tune
 	| {type: 'state'; ref?: string}
 	| {type: 'status'}
+	| {type: 'tools'}
 	| {type: 'branches'}
 	| {type: 'diff'; ref?: string}
 	| {type: 'stop'; branch?: string}

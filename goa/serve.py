@@ -4,7 +4,8 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "submit", "text": "..."}     a user message, any time, even while it works
     {"type": "log"}                        the conversation as a git graph
     {"type": "state", "ref": "main"}       ontology claims, branches, and policy at a ref or commit
-    {"type": "status"}                     session diagnostics: provider, workspace, claims, branches, policy
+    {"type": "status"}                     session diagnostics: provider, workspace, tools, mcp, claims, policy
+    {"type": "tools"}                      active built-in tools, MCP servers, write mode, and guard state
     {"type": "branches"}                   main, open req/*, and cancelled/* branches with head subjects
     {"type": "diff", "ref": ""}            structured claim diff for a branch against base (or latest main commit)
     {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
@@ -293,6 +294,8 @@ class Server:
             self.tune(cmd)
         elif kind == "status":
             self.ev.emit("status", version=__version__, **self.agent.status_info())
+        elif kind == "tools":
+            self.ev.emit("tools", **self.agent.tools_info())
         elif kind == "branches":
             self.ev.emit("branches", **self.agent.branches_info())
         elif kind == "diff":

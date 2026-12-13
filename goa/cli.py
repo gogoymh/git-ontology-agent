@@ -255,6 +255,7 @@ def cmd_chat(args) -> int:
 
 HELP = (("/clear", "start a fresh conversation (archives the old one for /resume)"),
         ("/resume", "earlier conversations · /resume <number> carries on in one"),
+        ("/tools", "show active built-in tools and connected MCP servers (alias /mcp)"),
         ("/model", "list models · /model <name> switches the next request"),
         ("/effort", "list effort levels · /effort <level> switches the next request"),
         ("/logout", "sign out of Claude Code or Codex (/logout [claude|codex])"),
@@ -280,11 +281,23 @@ def _slash(agent: Agent, line: str) -> bool:
     A change lands on the LLM every skill shares, so the next call's argv carries it, and is saved for the next run."""
     word, _, arg = line.strip().partition(" ")
     cmd, arg = word.lower(), arg.strip()
-    if cmd not in ("/model", "/effort", "/logout", "/help", "/?"):
+    if cmd not in ("/model", "/effort", "/logout", "/tools", "/mcp", "/help", "/?"):
         return False
     _live.clear()
     llm = agent.llm
     _log.info("chat command %s %s (engine %s)", cmd, arg or "-", _engine(llm))
+    if cmd in ("/tools", "/mcp"):
+        info = agent.tools_info()
+        mode = "read-write (guarded)" if info["writes"] and info["guarded"] else ("read-write" if info["writes"] else "read-only")
+        print(_c("1", f"  Tools ({mode})"))
+        print(f"    built-in  {', '.join(info['tools'])}")
+        if info["mcp"]:
+            for m in info["mcp"]:
+                print(f"    mcp       {m['name']} ({m['transport']})  {_c('2', m['summary'])}")
+        else:
+            print(_c("2", "    mcp       none (pass --mcp-config or GOA_MCP_CONFIG)"))
+        sys.stdout.flush()
+        return True
     if cmd in ("/help", "/?"):
         for name, what in HELP:
             print(f"  {_c('1', name.ljust(8))}  {_c('2', what)}")
@@ -813,6 +826,24 @@ def cmd_install(args) -> int:
     return install(args.bin, args.remove)
 
 
+def cmd_tools(args) -> int:
+    """Show active built-in tools, write/guard mode, and connected MCP servers (never prints secrets)."""
+    info = oauth.tools_info()
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+        return 0
+    mode = "read-write (guarded)" if info["writes"] and info["guarded"] else ("read-write" if info["writes"] else "read-only")
+    print(_c("1", f"Tools  {mode}") + _c("2", f"  ·  checks {'on' if info['checks'] else 'off'}"))
+    print(f"  built-in  {', '.join(info['tools'])}")
+    if info["mcp"]:
+        print(_c("1", f"MCP servers ({len(info['mcp'])})"))
+        for m in info["mcp"]:
+            print(f"  ● {m['name']:<20} {m['transport']:<6} {_c('2', m['summary'])}")
+    else:
+        print(_c("2", "MCP servers  none (set GOA_MCP_CONFIG or pass --mcp-config <path>)"))
+    return 0
+
+
 def main(argv=None) -> int:
     env.auto_load()
     p = argparse.ArgumentParser(prog="goa", description="Git Ontology Agent: talk to an agent mid-task; "
@@ -828,6 +859,8 @@ def main(argv=None) -> int:
                         help=f"provider[:model] or auto, one of {', '.join(DECISIONS)} (default {decision_default})")
         sp.add_argument("--lang", default="", help="answer language (default: system locale)")
         sp.add_argument("--repo", default=repo_default, help="git repo that stores the conversation")
+        sp.add_argument("--mcp-config", default="", metavar="PATH",
+                        help="MCP servers JSON file (same format as Claude/Preconquer mcp.json; env GOA_MCP_CONFIG)")
         sp.add_argument("--mock", action="store_true",
                         help="simulate the provider APIs (no key, no network); defaults to anthropic + typesafe")
 
@@ -910,7 +943,13 @@ def main(argv=None) -> int:
     ins.add_argument("--bin", metavar="DIR", help="folder for the command (default: ~/.local/bin or ~/bin on PATH)")
     ins.add_argument("--remove", action="store_true", help="remove the command goa install wrote")
     ins.set_defaults(fn=cmd_install)
+    tl = sub.add_parser("tools", help="show active built-in tools and connected MCP servers")
+    tl.add_argument("--mcp-config", default="", metavar="PATH", help="MCP servers JSON file (env GOA_MCP_CONFIG)")
+    tl.add_argument("--json", action="store_true", help="machine-readable JSON")
+    tl.set_defaults(fn=cmd_tools)
     args = p.parse_args(argv)
+    if getattr(args, "mcp_config", ""):
+        os.environ["GOA_MCP_CONFIG"] = os.path.abspath(args.mcp_config)
     if args.cmd is None:   # bare `goa`: the terminal UI on a terminal, help otherwise
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             p.print_help()

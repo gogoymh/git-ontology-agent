@@ -138,5 +138,56 @@ test('power cards render Korean labels when ready.lang is ko', async () => {
 	});
 	const f = await frameWith(ui.lastFrame, '온톨로지 상태');
 	assert.match(f, /기록된 클레임이 아직 없습니다/);
+
+	await type(ui.stdin, '/mcp', KEY.enter);
+	assert.deepEqual(engine.sent.at(-1), {type: 'tools'});
+	engine.emit({
+		type: 'tools',
+		llm: 'claude-code',
+		workspace: '/tmp/project',
+		tools: ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'Agent'],
+		writes: true,
+		guarded: true,
+		guard_dir: '/tmp/project',
+		checks: false,
+		mcp_config: '/tmp/mcp.json',
+		mcp: [
+			{name: 'preconquer', transport: 'stdio', summary: 'preconquer-cua mcp'},
+			{name: 'meta-agentic-mcp', transport: 'stdio', summary: 'meta-agentic-mcp serve'},
+		],
+	});
+	const tf = await frameWith(ui.lastFrame, '도구 및 MCP');
+	assert.match(tf, /읽기·쓰기\(보호 훅\)/);
+	assert.match(tf, /WebSearch/);
+	assert.match(tf, /preconquer/);
+	assert.match(tf, /meta-agentic-mcp/);
+	ui.unmount();
+});
+
+test('/tools renders built-in tools and connected MCP servers in English', async () => {
+	const engine = new FakeEngine();
+	const ui = render(
+		<App boot={{llm: 'claude-code'}} deps={{listConnections: async () => auth(), saveDefault: async () => {}, start: () => engine}} />,
+	);
+	engine.emit(READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+
+	await type(ui.stdin, '/tools', KEY.enter);
+	assert.deepEqual(engine.sent.at(-1), {type: 'tools'});
+	engine.emit({
+		type: 'tools',
+		llm: 'claude-code',
+		workspace: '/tmp/worktree',
+		tools: ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'NotebookEdit', 'Bash', 'Agent'],
+		writes: true,
+		guarded: false,
+		checks: true,
+		mcp_config: '/tmp/mcp.json',
+		mcp: [{name: 'preconquer', transport: 'stdio', summary: 'preconquer-cua mcp'}],
+	});
+	const f = await frameWith(ui.lastFrame, 'Tools & MCP');
+	assert.match(f, /read-write · Checks: on/);
+	assert.match(f, /NotebookEdit/);
+	assert.match(f, /preconquer \(stdio\)/);
 	ui.unmount();
 });

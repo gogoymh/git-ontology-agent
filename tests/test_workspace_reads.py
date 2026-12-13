@@ -47,9 +47,9 @@ class Workspace(unittest.TestCase):
         work, plain = self.calls
         argv = work["argv"]
         self.assertEqual(work["cwd"], self.tmp)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep")
-        self.assertEqual(argv[argv.index("--allowedTools") + 1], "Read,Glob,Grep")
-        for banned in ("Bash", "Edit", "Write"):
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep,WebFetch,WebSearch")
+        self.assertEqual(argv[argv.index("--allowedTools") + 1], "Read,Glob,Grep,WebFetch,WebSearch")
+        for banned in ("Bash", "Edit", "Write", "NotebookEdit", "Agent"):
             self.assertNotIn(banned, " ".join(argv))
         self.assertEqual(plain["argv"][plain["argv"].index("--tools") + 1], "")   # a non-work call stays toolless
         self.assertNotEqual(plain["cwd"], self.tmp)

@@ -334,6 +334,7 @@ class Agent:
                  "requests": list(t.requests), "check_blocked": t.check_blocked is not None}
                 for t in self.open_tasks()
             ]
+            tinfo = oauth.tools_info()
             return {
                 "llm": self.llm.name,
                 "model": getattr(self.llm, "model", "") or "",
@@ -342,7 +343,11 @@ class Agent:
                 "lang": self.lang,
                 "repo": self.repo.path,
                 "workspace": self.workspace_dir,
-                "writes": oauth.writes(),
+                "writes": tinfo["writes"],
+                "guarded": tinfo["guarded"],
+                "checks": tinfo["checks"],
+                "tools": tinfo["tools"],
+                "mcp": tinfo["mcp"],
                 "agents_md": agents_rel,
                 "skills": [s.name for s in self.skills],
                 "requests": self.n,
@@ -352,6 +357,15 @@ class Agent:
                 "pending": {"n": self.pending["n"], "question": self.pending.get("question", "")} if self.pending else None,
                 "policy": dict(self.policy),
                 "head": self.repo.short(self.repo.rev("main") or ""),
+            }
+
+    def tools_info(self) -> Dict[str, Any]:
+        """Active built-in tools, MCP servers, write mode, and guard state for `/tools` and `/mcp`."""
+        with self.lock:
+            return {
+                "llm": self.llm.name,
+                "workspace": self.workspace_dir,
+                **oauth.tools_info(),
             }
 
     def branches_info(self) -> Dict[str, Any]:

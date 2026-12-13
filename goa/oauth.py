@@ -29,8 +29,8 @@ _log = log.get("oauth")
 TIMEOUT = 300.0
 WORK_TIMEOUT = 900.0   # a work step that edits files and runs commands takes longer than a reply
 KILL_GRACE = 0.5       # seconds after SIGTERM before escalating to SIGKILL on a cancelled CLI
-READ_TOOLS = ("Read", "Glob", "Grep")   # what a work step may use in the user's folder when writing is off
-WORK_TOOLS = READ_TOOLS + ("Edit", "Write", "Bash")   # reading and changing the folder, and running its commands
+READ_TOOLS = ("Read", "Glob", "Grep", "WebFetch", "WebSearch")   # read-only + web tools when writing is off
+WORK_TOOLS = READ_TOOLS + ("Edit", "Write", "NotebookEdit", "Bash", "Agent")   # full workspace, shell, web, and subagent tools
 MAX_TURNS = 32
 # A sign-in provider must bill the subscription, never an API key that happens to sit in .env.
 _DROP = {"claude": ("ANTHROPIC_API_KEY",), "codex": ("OPENAI_API_KEY",)}
@@ -80,8 +80,8 @@ def _brief(text: str, limit: int = 72) -> str:
 
 def _describe_tool(name: str, inp: Any) -> str:
     args = inp if isinstance(inp, dict) else {}
-    if name in ("Read", "Edit", "Write"):
-        p = _short_path(args.get("file_path") or args.get("path") or "")
+    if name in ("Read", "Edit", "Write", "NotebookEdit"):
+        p = _short_path(args.get("file_path") or args.get("notebook_path") or args.get("path") or "")
         return f"{name} {p}" if p else name
     if name in ("Glob", "Grep"):
         pat = _brief(args.get("pattern") or "", 56)
@@ -89,6 +89,22 @@ def _describe_tool(name: str, inp: Any) -> str:
     if name == "Bash":
         desc = _brief(args.get("description") or args.get("command") or "", 64)
         return f"Bash: {desc}" if desc else "Bash"
+    if name == "WebSearch":
+        q = _brief(args.get("query") or "", 60)
+        return f"Search: {q}" if q else "WebSearch"
+    if name == "WebFetch":
+        url = _brief(args.get("url") or "", 60)
+        return f"Fetch: {url}" if url else "WebFetch"
+    if name == "Agent":
+        desc = _brief(args.get("description") or args.get("prompt") or "", 56)
+        return f"Agent: {desc}" if desc else "Agent"
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        label = f"{parts[1]}:{parts[2]}" if len(parts) == 3 else name
+        for key in ("query", "name", "id", "title", "url", "path", "command"):
+            if args.get(key):
+                return f"{label} ({_brief(args[key], 44)})"
+        return label
     for key in ("file_path", "path", "pattern", "command", "query", "url"):
         if args.get(key):
             return f"{name}: {_brief(args[key], 56)}"
@@ -461,6 +477,192 @@ def writes() -> bool:
 def work_tools() -> Tuple[str, ...]:
     return WORK_TOOLS if writes() else READ_TOOLS
 
+
+_MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CODEX_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _safe_regular_file(raw: str) -> str:
+    """Resolve `raw` to an existing non-symlink regular file path, or '' if missing/unsafe."""
+    text = (raw or "").strip()
+    if not text or "\x00" in text:
+        return ""
+    path = os.path.abspath(text)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return ""
+    return path
+
+
+def mcp_config_path() -> str:
+    """Path to the MCP config JSON (`GOA_MCP_CONFIG`, else `PRECONQUER_MCP_CONFIG`), or ''."""
+    for key in ("GOA_MCP_CONFIG", "PRECONQUER_MCP_CONFIG"):
+        raw = os.environ.get(key, "").strip()
+        if raw:
+            found = _safe_regular_file(raw)
+            if not found:
+                _log.warning("ignoring unreadable or symlinked %s: %s", key, raw)
+            return found
+    return ""
+
+
+def mcp_servers(path: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Validated MCP servers from `mcpServers` in `path` (or `mcp_config_path()`)."""
+    cfg_path = _safe_regular_file(path) if path is not None else mcp_config_path()
+    if not cfg_path:
+        return {}
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as exc:
+        _log.warning("could not read MCP config %s: %s", cfg_path, exc)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    entries = raw.get("mcpServers")
+    if not isinstance(entries, dict):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, spec in entries.items():
+        if not isinstance(name, str) or not _MCP_NAME_RE.match(name) or not isinstance(spec, dict):
+            continue
+        url = str(spec.get("url") or "").strip()
+        cmd = str(spec.get("command") or "").strip()
+        if url.startswith(("http://", "https://")):
+            headers = {str(k): str(v) for k, v in (spec.get("headers") or {}).items()
+                       if isinstance(k, str) and isinstance(v, str)} if isinstance(spec.get("headers"), dict) else {}
+            out[name] = {"transport": "http", "url": url, "headers": headers}
+        elif cmd and "\x00" not in cmd:
+            raw_args = spec.get("args")
+            args = [str(a) for a in raw_args if isinstance(a, str) and "\x00" not in a] if isinstance(raw_args, list) else []
+            env = {str(k): str(v) for k, v in (spec.get("env") or {}).items()
+                   if isinstance(k, str) and isinstance(v, str) and "\x00" not in k and "\x00" not in v} \
+                if isinstance(spec.get("env"), dict) else {}
+            out[name] = {"transport": "stdio", "command": cmd, "args": args, "env": env}
+    return out
+
+
+def mcp_summary(path: Optional[str] = None) -> List[Dict[str, str]]:
+    """Secret-free summary of configured MCP servers for status, UI, and prompts."""
+    items: List[Dict[str, str]] = []
+    for name, spec in mcp_servers(path).items():
+        if spec["transport"] == "http":
+            summary = spec["url"]
+        else:
+            args = spec.get("args") or []
+            summary = " ".join([spec["command"], *args]) if args else spec["command"]
+        items.append({"name": name, "transport": spec["transport"], "summary": summary})
+    return items
+
+
+def claude_settings_path() -> str:
+    """Optional Claude Code `--settings` file (`GOA_CLAUDE_SETTINGS`), e.g. Preconquer guard hooks."""
+    raw = os.environ.get("GOA_CLAUDE_SETTINGS", "").strip()
+    if not raw:
+        return ""
+    found = _safe_regular_file(raw)
+    if not found:
+        _log.warning("ignoring unreadable or symlinked GOA_CLAUDE_SETTINGS: %s", raw)
+    return found
+
+
+def codex_hook_overrides() -> List[str]:
+    """Optional Codex `-c` hook override strings from `GOA_CODEX_HOOKS` (JSON list of strings)."""
+    raw = os.environ.get("GOA_CODEX_HOOKS", "").strip()
+    if not raw:
+        return []
+    path = _safe_regular_file(raw)
+    if not path:
+        _log.warning("ignoring unreadable or symlinked GOA_CODEX_HOOKS: %s", raw)
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        _log.warning("could not read GOA_CODEX_HOOKS %s: %s", path, exc)
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, str) and item and "\x00" not in item]
+
+
+def main_guard_dir() -> str:
+    """Guarded main checkout directory (`GOA_MAIN_GUARD`), when direct repo edits are guarded by hooks."""
+    return os.environ.get("GOA_MAIN_GUARD", "").strip()
+
+
+def tools_info() -> Dict[str, Any]:
+    """Secret-free runtime snapshot of active built-in tools, MCP servers, write mode, and guard state."""
+    checks_on = writes() and os.environ.get("GOA_ALLOW_CHECKS", "").strip().lower() in ("1", "true", "yes", "on")
+    guard = main_guard_dir()
+    return {
+        "tools": list(work_tools()),
+        "writes": writes(),
+        "guarded": bool(guard),
+        "guard_dir": guard,
+        "checks": checks_on,
+        "mcp_config": mcp_config_path(),
+        "mcp": mcp_summary(),
+    }
+
+
+def _toml_str(text: str) -> str:
+    out = ['"']
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _codex_header_env_name(server: str, header: str) -> str:
+    clean = lambda s: "".join(c.upper() if c.isalnum() else "_" for c in s)
+    return f"GOA_MCP_HDR_{clean(server)}_{clean(header)}"
+
+
+def _codex_mcp_args_and_env(servers: Dict[str, Dict[str, Any]]) -> Tuple[List[str], Dict[str, str]]:
+    """Build Codex `-c mcp_servers.<name>.*` flags and secret-safe header env vars."""
+    overrides: List[str] = []
+    extra_env: Dict[str, str] = {}
+    for name, spec in servers.items():
+        if not _CODEX_KEY_RE.match(name):
+            _log.warning("skipping MCP server %r for codex (name cannot be addressed via -c)", name)
+            continue
+        if spec["transport"] == "stdio":
+            overrides.append(f"mcp_servers.{name}.command={_toml_str(spec['command'])}")
+            args_toml = ",".join(_toml_str(a) for a in spec.get("args") or [])
+            overrides.append(f"mcp_servers.{name}.args=[{args_toml}]")
+            env_map = spec.get("env") or {}
+            if env_map:
+                pairs = ",".join(f"{_toml_str(k)}={_toml_str(v)}" for k, v in sorted(env_map.items()))
+                overrides.append(f"mcp_servers.{name}.env={{{pairs}}}")
+        elif spec["transport"] == "http":
+            overrides.append(f"mcp_servers.{name}.url={_toml_str(spec['url'])}")
+            headers = spec.get("headers") or {}
+            if headers:
+                pairs = []
+                for k, v in sorted(headers.items()):
+                    env_key = _codex_header_env_name(name, k)
+                    extra_env[env_key] = v
+                    pairs.append(f"{_toml_str(k)}={_toml_str(env_key)}")
+                overrides.append(f"mcp_servers.{name}.env_http_headers={{{','.join(pairs)}}}")
+        overrides.append(f'mcp_servers.{name}.default_tools_approval_mode="approve"')
+    argv: List[str] = []
+    for item in overrides:
+        argv += ["-c", item]
+    return argv, extra_env
+
 _quiet_dir: Optional[str] = None
 _lock = threading.Lock()
 
@@ -490,8 +692,9 @@ def _tail(text: str, n: int = 300) -> str:
 class ClaudeCode(LLM):
     """Claude through Claude Code's print mode. Structured output uses `--json-schema`.
 
-    Routing and replies run with no tools in an empty folder. A work step runs in the user's working folder
-    with WORK_TOOLS: it reads, changes files and runs commands there (READ_TOOLS only when GOA_WRITE=0)."""
+    Routing and replies run with no tools in an empty folder. A work step runs with WORK_TOOLS
+    (READ_TOOLS when GOA_WRITE=0), any configured MCP servers (`GOA_MCP_CONFIG`), and optional
+    guard hooks (`GOA_CLAUDE_SETTINGS`)."""
     name, offline, reads = "claude-code", False, True
 
     def __init__(self, model: str = "sonnet"):
@@ -499,17 +702,29 @@ class ClaudeCode(LLM):
         raw_effort = os.environ.get("GOA_CLAUDE_CODE_EFFORT") or os.environ.get("GOA_EFFORT") or ""
         self.effort = _validate_effort(raw_effort.strip().lower() if raw_effort else "")   # "" = Claude Code's own default; `/effort` sets it
 
-    def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
+    def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "",
+                use_tools: bool = False) -> List[str]:
         model = _validate_model(self.model)
         effort = _validate_effort(self.effort)
-        tools = ",".join(work_tools()) if folder else ""
+        active = bool(folder) or use_tools
+        built_in = list(work_tools()) if active else []
+        tools = ",".join(built_in)
         argv = [binary("claude"), "-p", "--output-format", "stream-json", "--verbose", "--model", model,
                 "--system-prompt", system, "--tools", tools, "--no-session-persistence",
                 "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]
         if effort:
             argv += ["--effort", effort]
-        if folder:
-            argv += ["--allowedTools", tools, "--max-turns", str(MAX_TURNS)]
+        if active:
+            allowed = list(built_in)
+            mcp_path = mcp_config_path()
+            servers = mcp_servers(mcp_path) if mcp_path else {}
+            if mcp_path and servers:
+                argv += ["--mcp-config", mcp_path]
+                allowed += [f"mcp__{name}__*" for name in servers]
+            settings_path = claude_settings_path()
+            if settings_path:
+                argv += ["--settings", settings_path]
+            argv += ["--allowedTools", ",".join(allowed), "--max-turns", str(MAX_TURNS)]
         if schema:
             argv += ["--json-schema", json.dumps(schema)]
         return argv
@@ -533,13 +748,14 @@ class ClaudeCode(LLM):
         return result_obj or last_obj
 
     def complete(self, system, prompt, schema=None, max_tokens=1024, folder="",
-                 on_progress: Optional[ProgressCallback] = None):
+                 on_progress: Optional[ProgressCallback] = None, use_tools: bool = False):
         token = current_cancel()
         if token is not None and token.is_cancelled():
             raise Cancelled(token.reason or "cancelled")
-        argv = self.command(system, schema, folder)
+        active = bool(folder) or use_tools
+        argv = self.command(system, schema, folder, use_tools=use_tools)
         sink = on_progress or _current_progress()
-        code, out, err = _run(argv, prompt, WORK_TIMEOUT if folder else TIMEOUT, folder or _cwd(),
+        code, out, err = _run(argv, prompt, WORK_TIMEOUT if active else TIMEOUT, folder or _cwd(),
                               _env("claude"), on_line=_line_handler(sink))
         if token is not None and token.is_cancelled():
             raise Cancelled(token.reason or "cancelled")
@@ -548,18 +764,22 @@ class ClaudeCode(LLM):
             why = data.get("result") or _tail(err) or _tail(out) or f"exit {code}"
             _log.warning("claude-code failed (exit %s): %s", code, why)
             raise RuntimeError(f"Claude Code: {why}. Sign in with `goa login claude`.")
-        _log.debug("claude-code/%s ok turns=%s cost_usd=%s folder=%s", self.model, data.get("num_turns"),
-                   data.get("total_cost_usd"), bool(folder))
+        _log.debug("claude-code/%s ok turns=%s cost_usd=%s folder=%s tools=%s", self.model, data.get("num_turns"),
+                   data.get("total_cost_usd"), bool(folder), active)
         if schema and data.get("structured_output") is not None:
             return json.dumps(data["structured_output"], ensure_ascii=False)
         return str(data.get("result") or "")
 
     def work(self, system, prompt, schema, max_tokens=1024, folder="",
              on_progress: Optional[ProgressCallback] = None):
-        if not folder or not os.path.isdir(folder):
+        valid_folder = folder if (folder and os.path.isdir(folder)) else ""
+        servers = mcp_servers()
+        if not valid_folder and not servers:
             return parse_json(self.complete(system, prompt, schema, max_tokens, on_progress=on_progress))
-        _log.info("claude-code work step %s %s", "reads and writes" if writes() else "reads", folder)
-        return parse_json(self.complete(system, prompt, schema, max_tokens, folder, on_progress=on_progress))
+        _log.info("claude-code work step %s %s (mcp=%d)", "reads and writes" if writes() else "reads",
+                  valid_folder or "<no-workspace>", len(servers))
+        return parse_json(self.complete(system, prompt, schema, max_tokens, valid_folder,
+                                        on_progress=on_progress, use_tools=True))
 
 
 def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -577,7 +797,8 @@ def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
 
 class Codex(LLM):
     """GPT through `codex exec`: no session files, reply read from `-o`. Read-only sandbox, except a work step
-    in the user's folder, which may write there (workspace-write) unless GOA_WRITE=0."""
+    in the user's folder, which may write there (workspace-write) unless GOA_WRITE=0, with configured MCP servers
+    and optional guard hooks."""
     name, offline, reads = "codex", False, True
 
     def __init__(self, model: str = ""):
@@ -589,7 +810,13 @@ class Codex(LLM):
             raw_effort = "xhigh" if generic == "max" else (generic or "low")
         self.effort = _validate_effort(raw_effort)   # model_reasoning_effort; `/effort` sets it
 
-    def command(self, out_file: str, schema_file: str = "", write: bool = False) -> List[str]:
+    def command(self, out_file: str, schema_file: str = "", write: bool = False,
+                use_tools: bool = False) -> List[str]:
+        argv, _ = self._command_with_env(out_file, schema_file, write=write, use_tools=use_tools)
+        return argv
+
+    def _command_with_env(self, out_file: str, schema_file: str = "", write: bool = False,
+                          use_tools: bool = False) -> Tuple[List[str], Dict[str, str]]:
         model = _validate_model(self._model, allow_empty=True)
         effort = _validate_effort(self.effort)
         sandbox = "workspace-write" if write else "read-only"
@@ -599,29 +826,43 @@ class Codex(LLM):
             argv += ["-m", model]
         if effort:
             argv += ["-c", f'model_reasoning_effort="{effort}"']
+        extra_env: Dict[str, str] = {}
+        if use_tools:
+            servers = mcp_servers()
+            if servers:
+                argv.append("--ignore-user-config")
+                mcp_argv, extra_env = _codex_mcp_args_and_env(servers)
+                argv += mcp_argv
+            for override in codex_hook_overrides():
+                argv += ["-c", override]
         if schema_file:
             argv += ["--output-schema", schema_file]
-        return argv + ["-"]
+        return argv + ["-"], extra_env
 
     @staticmethod
     def stdin(system: str, prompt: str) -> str:
         return f"<instructions>\n{system}\n</instructions>\n\n{prompt}"
 
     def complete(self, system, prompt, schema=None, max_tokens=1024, folder="",
-                 on_progress: Optional[ProgressCallback] = None):
+                 on_progress: Optional[ProgressCallback] = None, use_tools: bool = False):
         token = current_cancel()
         if token is not None and token.is_cancelled():
             raise Cancelled(token.reason or "cancelled")
+        active = bool(folder) or use_tools
         with tempfile.TemporaryDirectory(prefix="goa-codex-") as d:
             out_file, schema_file = os.path.join(d, "reply.txt"), ""
             if schema:
                 schema_file = os.path.join(d, "schema.json")
                 with open(schema_file, "w", encoding="utf-8") as f:
                     json.dump(strict(schema), f)
-            argv = self.command(out_file, schema_file, bool(folder) and writes())
+            argv, extra_env = self._command_with_env(
+                out_file, schema_file, write=bool(folder) and writes(), use_tools=active
+            )
+            env = _env("codex")
+            env.update(extra_env)
             sink = on_progress or _current_progress()
-            code, out, err = _run(argv, self.stdin(system, prompt), WORK_TIMEOUT if folder else TIMEOUT,
-                                  folder or _cwd(), _env("codex"), on_line=_line_handler(sink))
+            code, out, err = _run(argv, self.stdin(system, prompt), WORK_TIMEOUT if active else TIMEOUT,
+                                  folder or _cwd(), env, on_line=_line_handler(sink))
             if token is not None and token.is_cancelled():
                 raise Cancelled(token.reason or "cancelled")
             text = ""
@@ -632,16 +873,20 @@ class Codex(LLM):
             why = _tail(err) or _tail(out) or f"exit {code}"
             _log.warning("codex failed (exit %s): %s", code, why)
             raise RuntimeError(f"Codex: {why}. Sign in with `goa login codex`.")
-        _log.debug("codex/%s ok chars=%d folder=%s", self.model, len(text), bool(folder))
+        _log.debug("codex/%s ok chars=%d folder=%s tools=%s", self.model, len(text), bool(folder), active)
         return text
 
     def work(self, system, prompt, schema, max_tokens=1024, folder="",
              on_progress: Optional[ProgressCallback] = None):
         """A work step moves codex into the user's folder, where its sandbox lets it write (GOA_WRITE=0: read)."""
-        if not folder or not os.path.isdir(folder):
+        valid_folder = folder if (folder and os.path.isdir(folder)) else ""
+        servers = mcp_servers()
+        if not valid_folder and not servers:
             return parse_json(self.complete(system, prompt, schema, max_tokens, on_progress=on_progress))
-        _log.info("codex work step %s %s", "reads and writes" if writes() else "reads", folder)
-        return parse_json(self.complete(system, prompt, schema, max_tokens, folder, on_progress=on_progress))
+        _log.info("codex work step %s %s (mcp=%d)", "reads and writes" if writes() else "reads",
+                  valid_folder or "<no-workspace>", len(servers))
+        return parse_json(self.complete(system, prompt, schema, max_tokens, valid_folder,
+                                        on_progress=on_progress, use_tools=True))
 
 
 # --- sign-in status ---------------------------------------------------------------

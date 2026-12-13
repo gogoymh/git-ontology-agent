@@ -17,6 +17,7 @@ import {
 	Spinner,
 	StateCard,
 	StatusCard,
+	ToolsCard,
 	TraceNote,
 	TunePicker,
 	UserLine,
@@ -38,6 +39,7 @@ import type {
 	Ready,
 	StateEvent,
 	StatusEvent,
+	ToolsEvent,
 	TuneEvent,
 } from './engine.js';
 import {detectLang, strings} from './i18n.js';
@@ -61,6 +63,7 @@ type Item =
 	| {id: number; kind: 'answer'; a: AnswerEvent}
 	| {id: number; kind: 'state'; state: StateEvent}
 	| {id: number; kind: 'status'; status: StatusEvent; verbose: boolean}
+	| {id: number; kind: 'tools'; info: ToolsEvent}
 	| {id: number; kind: 'branches'; branches: BranchesEvent}
 	| {id: number; kind: 'diff'; diff: DiffEvent}
 	| {id: number; kind: 'policy'; policy: PolicyEvent}
@@ -193,6 +196,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				break;
 			case 'status':
 				add({kind: 'status', status: e, verbose: verboseRef.current});
+				break;
+			case 'tools':
+				add({kind: 'tools', info: e});
 				break;
 			case 'branches':
 				add({kind: 'branches', branches: e});
@@ -510,6 +516,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			engine.current?.send({type: 'state', ref: rest || 'main'});
 		} else if (cmd === '/status') {
 			engine.current?.send({type: 'status'});
+		} else if (cmd === '/tools' || cmd === '/mcp') {
+			engine.current?.send({type: 'tools'});
 		} else if (cmd === '/branches') {
 			engine.current?.send({type: 'branches'});
 		} else if (cmd === '/diff') {
@@ -584,6 +592,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 							return <StateCard key={item.id} state={item.state} t={t} />;
 						case 'status':
 							return <StatusCard key={item.id} status={item.status} verbose={item.verbose} t={t} />;
+						case 'tools':
+							return <ToolsCard key={item.id} info={item.info} t={t} />;
 						case 'branches':
 							return <BranchesCard key={item.id} branches={item.branches} t={t} />;
 						case 'diff':

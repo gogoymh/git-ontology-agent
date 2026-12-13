@@ -18,6 +18,7 @@ export type SlashCmd = {
 export const COMMANDS: SlashCmd[] = [
 	{name: '/state', key: 'state', args: '[ref]', shortcut: 'ctrl+t', aliases: ['/claims', '/plan']},
 	{name: '/status', key: 'status'},
+	{name: '/tools', key: 'tools', aliases: ['/mcp']},
 	{name: '/diff', key: 'diff', args: '[ref]'},
 	{name: '/branches', key: 'branches'},
 	{name: '/stop', key: 'stop', args: '[branch|all]'},
