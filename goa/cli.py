@@ -95,11 +95,12 @@ _TAG = 9
 _KIND = {"final": ("●", "1;32", "final"), "interim": ("◐", "1;33", "interim")}
 
 
-def _block(tag: str, color: str, text: str, meta: str = "") -> None:
+def _block(tag: str, color: str, text: str, meta: str = "", markdown: bool = False) -> None:
     """A labelled block on a terminal: the text wrapped to the window by display width (a Korean letter is two
     columns), every line after the first under the first, and a dim meta line in the same column."""
     indent = 2 + _TAG + 2
-    lines = term.wrap(text, _cols() - indent - 1) or [""]
+    cols = _cols() - indent - 1
+    lines = (term.render_markdown(text, cols, color=_tty()) if markdown else term.wrap(text, cols)) or [""]
     out = [f"  {_c(color, tag.ljust(_TAG))}  {lines[0]}".rstrip()]
     out += [(" " * indent + line).rstrip() for line in lines[1:]]
     if meta:
@@ -136,7 +137,7 @@ def _print_answers(answers: List[Answer]) -> None:
         rel = f" {a.relation} {NAMES[a.relation]}" if a.relation else ""
         if _tty():
             icon, color, word = _KIND.get(a.kind, ("◐", "1;33", a.kind))
-            _block(f"{icon} {word}", color, a.text, f"↳ from {a.source}{rel}")
+            _block(f"{icon} {word}", color, a.text, f"↳ from {a.source}{rel}", markdown=True)
             continue
         label = f"{f'Agent ({a.kind})':<{_LABEL}}"
         tag = _c("1;32", label) if a.kind == "final" else _c("1;33", label)

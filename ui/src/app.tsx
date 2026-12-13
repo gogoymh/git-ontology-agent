@@ -1,7 +1,45 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
-import {AnswerLine, Asked, Header, Note, Picker, Prompt, ResumePicker, Spinner, TunePicker, UserLine, theme} from './components.js';
-import type {AnswerEvent, AuthInfo, Connection, Conversation, Engine, EngineEvent, LogoutResult, OpenTask, Pending, Ready, TuneEvent} from './engine.js';
+import {copyToClipboard, defaultExportPath, formatTranscriptMarkdown, saveExportFile, type TranscriptEntry} from './commands.js';
+import {
+	AnswerLine,
+	Asked,
+	BranchesCard,
+	CommandPalette,
+	DiffCard,
+	Elapsed,
+	Header,
+	Note,
+	Picker,
+	PolicyCard,
+	Prompt,
+	ResumePicker,
+	Spinner,
+	StateCard,
+	StatusCard,
+	TraceNote,
+	TunePicker,
+	UserLine,
+	theme,
+} from './components.js';
+import type {
+	AnswerEvent,
+	AuthInfo,
+	BranchesEvent,
+	Connection,
+	Conversation,
+	DiffEvent,
+	Engine,
+	EngineEvent,
+	LogoutResult,
+	OpenTask,
+	Pending,
+	PolicyEvent,
+	Ready,
+	StateEvent,
+	StatusEvent,
+	TuneEvent,
+} from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
 
@@ -12,6 +50,8 @@ export type Deps = {
 	/** `repo`: a resumed conversation to open instead of the one the UI started on. */
 	start(llm: string, decision: string, repo?: string): Engine;
 	listConversations?(exclude: string): Promise<Conversation[]>;
+	copyText?(text: string): Promise<void>;
+	writeExport?(filePath: string, content: string): string;
 };
 export type Boot = {llm?: string; decision?: string; lang?: string};
 
@@ -19,9 +59,15 @@ type Item =
 	| {id: number; kind: 'header'; ready: Ready; first: boolean}
 	| {id: number; kind: 'user'; n: number | null; text: string}
 	| {id: number; kind: 'answer'; a: AnswerEvent}
+	| {id: number; kind: 'state'; state: StateEvent}
+	| {id: number; kind: 'status'; status: StatusEvent; verbose: boolean}
+	| {id: number; kind: 'branches'; branches: BranchesEvent}
+	| {id: number; kind: 'diff'; diff: DiffEvent}
+	| {id: number; kind: 'policy'; policy: PolicyEvent}
+	| {id: number; kind: 'trace'; branch: string; text: string}
 	| {id: number; kind: 'note'; text: string; color?: string};
 type NewItem = Item extends infer I ? (I extends {id: number} ? Omit<I, 'id'> : never) : never;
-type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'logging-out' | 'starting' | 'ready' | 'stopped';
+type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'palette' | 'logging-out' | 'starting' | 'ready' | 'stopped';
 type TunePick = {what: 'model' | 'effort'; llm: string; choices: string[]; current: string};
 
 export function App({boot, deps}: {boot: Boot; deps: Deps}) {
@@ -34,10 +80,14 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const readyRef = useRef<Ready | null>(null);
 	const [sessionLang, setSessionLang] = useState<string | null>(null);
 	const [tasks, setTasks] = useState<OpenTask[]>([]);
+	const [taskStarted, setTaskStarted] = useState<Record<string, number>>({});
 	const [pending, setPending] = useState<Pending | null>(null); // the question the next message answers
 	const [steps, setSteps] = useState<Record<string, string>>({});
 	const [reading, setReading] = useState(0);
 	const [readingNote, setReadingNote] = useState('');
+	const [verbose, setVerbose] = useState(false);
+	const verboseRef = useRef(false);
+	verboseRef.current = verbose;
 	const [tuned, setTuned] = useState<{model: string; effort: string}>({model: '', effort: ''}); // the status line's model · effort
 	const engine = useRef<Engine | null>(null);
 	const connSeq = useRef(0);
@@ -45,6 +95,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const ids = useRef(0);
 	const headers = useRef(0);
 	const shown = useRef(new Set<string>()); // answers commits on screen: history never draws one twice
+	const lastAnswer = useRef<string>('');
+	const transcript = useRef<TranscriptEntry[]>([]);
 	const [earlier, setEarlier] = useState<Conversation[]>([]); // the /resume list on screen
 	const [tunePick, setTunePick] = useState<TunePick | null>(null); // the /model or /effort picker on screen
 	const [logoutTarget, setLogoutTarget] = useState<'claude' | 'codex'>('claude');
@@ -74,16 +126,26 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'history': {
 				// a user turn is drawn with the answer after it, so both are skipped when that answer is on screen
 				const fresh: NewItem[] = [];
+				const histEntries: TranscriptEntry[] = [];
 				let users: NewItem[] = [];
+				let pendingUsers: TranscriptEntry[] = [];
 				for (const item of e.items) {
-					if (item.type === 'user') users.push({kind: 'user', n: item.n, text: item.text});
-					else {
+					if (item.type === 'user') {
+						users.push({kind: 'user', n: item.n, text: item.text});
+						pendingUsers.push({kind: 'user', n: item.n, text: item.text});
+					} else {
 						if (!shown.current.has(item.commit)) {
 							shown.current.add(item.commit);
 							fresh.push(...users, {kind: 'answer', a: item});
+							histEntries.push(...pendingUsers, {kind: 'answer', a: item});
+							if (!e.older) lastAnswer.current = item.text;
 						}
 						users = [];
+						pendingUsers = [];
 					}
+				}
+				if (histEntries.length) {
+					transcript.current = e.older ? [...histEntries, ...transcript.current] : [...transcript.current, ...histEntries];
 				}
 				const asked = e.items.flatMap(i => (i.type === 'user' ? [i.text] : [])).reverse();
 				setRecall(r => uniq(e.older ? [...r, ...asked] : [...r, ...asked.filter(x => !r.includes(x))]));
@@ -95,30 +157,73 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				break;
 			}
 			case 'user':
+				transcript.current.push({kind: 'user', n: e.n, text: e.text});
 				add({kind: 'user', n: e.n, text: e.text});
 				break;
 			case 'answer':
 				shown.current.add(e.commit);
+				lastAnswer.current = e.text;
+				transcript.current.push({kind: 'answer', a: e});
 				add({kind: 'answer', a: e});
 				break;
 			case 'step':
 				setSteps(s => ({...s, [e.branch]: e.subject}));
+				if (verboseRef.current) add({kind: 'trace', branch: e.branch, text: e.subject});
 				break;
 			case 'progress':
 				if (e.branch) setSteps(s => ({...s, [e.branch]: e.text}));
 				else setReadingNote(e.text);
+				if (verboseRef.current) add({kind: 'trace', branch: e.branch, text: e.text});
 				break;
 			case 'tasks':
 				setTasks(e.open);
+				setTaskStarted(prev => {
+					const now = Date.now();
+					const next: Record<string, number> = {};
+					for (const task of e.open) next[task.branch] = prev[task.branch] ?? now;
+					return next;
+				});
 				setPending(e.pending ?? null);
 				break;
 			case 'tune':
 				tune(e);
 				break;
+			case 'state':
+				add({kind: 'state', state: e});
+				break;
+			case 'status':
+				add({kind: 'status', status: e, verbose: verboseRef.current});
+				break;
+			case 'branches':
+				add({kind: 'branches', branches: e});
+				break;
+			case 'diff':
+				add({kind: 'diff', diff: e});
+				break;
+			case 'policy':
+				if (e.changed) {
+					add({kind: 'note', text: `✓ ${strs.current.policyUpdated(e.changed, e.policy[e.changed]!)}`, color: theme.accent});
+				} else {
+					add({kind: 'policy', policy: e});
+				}
+				break;
+			case 'stopped':
+				if (!e.tasks.length) {
+					add({kind: 'note', text: strs.current.stopNone});
+				} else if (e.tasks.length === 1) {
+					const one = e.tasks[0]!;
+					add({kind: 'note', text: `✓ ${strs.current.stoppedOne(one.branch, one.cancelled_ref)}`, color: theme.accent});
+				} else {
+					add({kind: 'note', text: `✓ ${strs.current.stoppedMany(e.tasks.length)}`, color: theme.accent});
+				}
+				break;
 			case 'cleared': {
 				log(`cleared conversation${e.archived ? ` (archived ${e.archived})` : ''}`);
 				shown.current.clear();
+				lastAnswer.current = '';
+				transcript.current = [];
 				setTasks([]);
+				setTaskStarted({});
 				setPending(null);
 				setSteps({});
 				setReading(0);
@@ -149,6 +254,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setPhase('stopped');
 				setTunePick(null);
 				setTasks([]);
+				setTaskStarted({});
 				setPending(null);
 				setReading(0);
 				setReadingNote('');
@@ -197,6 +303,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		setPhase('starting');
 		setTunePick(null);
 		setTasks([]);
+		setTaskStarted({});
 		setPending(null);
 		setSteps({});
 		setReading(0);
@@ -341,6 +448,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			setReady(null);
 			setTunePick(null);
 			setTasks([]);
+			setTaskStarted({});
 			setPending(null);
 			setSteps({});
 			setReading(0);
@@ -353,38 +461,109 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		}
 	};
 
+	const copyLast = async () => {
+		const text = lastAnswer.current;
+		if (!text) {
+			add({kind: 'note', text: strs.current.copyNone});
+			return;
+		}
+		const copier = deps.copyText ?? copyToClipboard;
+		try {
+			await copier(text);
+			log(`copied last answer (${text.length} chars)`);
+			add({kind: 'note', text: `✓ ${strs.current.copied(text.length)}`, color: theme.accent});
+		} catch (err) {
+			log(`copy failed: ${(err as Error).message}`);
+			add({kind: 'note', text: `✕ ${strs.current.copyFailed((err as Error).message)}`, color: theme.error});
+		}
+	};
+
+	const exportChat = (rawPath: string) => {
+		if (!transcript.current.length) {
+			add({kind: 'note', text: strs.current.exportEmpty});
+			return;
+		}
+		const md = formatTranscriptMarkdown(readyRef.current, transcript.current);
+		const target = rawPath || defaultExportPath(readyRef.current?.workspace || undefined);
+		const writer = deps.writeExport ?? saveExportFile;
+		try {
+			const saved = writer(target, md);
+			log(`exported ${transcript.current.length} entries to ${saved}`);
+			add({kind: 'note', text: `✓ ${strs.current.exported(saved, transcript.current.length)}`, color: theme.accent});
+		} catch (err) {
+			log(`export failed: ${(err as Error).message}`);
+			add({kind: 'note', text: `✕ ${strs.current.exportFailed((err as Error).message)}`, color: theme.error});
+		}
+	};
+
+	const runSlash = (text: string) => {
+		const [head, arg] = text.split(/\s+/);
+		const cmd = head!.toLowerCase();
+		const rest = text.slice(head!.length).trim();
+		log(`slash ${cmd}`);
+		if (cmd === '/help') add({kind: 'note', text: strs.current.help.join('\n')});
+		else if (cmd === '/log') engine.current?.send({type: 'log'});
+		else if (cmd === '/state' || cmd === '/claims' || cmd === '/plan') {
+			engine.current?.send({type: 'state', ref: rest || 'main'});
+		} else if (cmd === '/status') {
+			engine.current?.send({type: 'status'});
+		} else if (cmd === '/branches') {
+			engine.current?.send({type: 'branches'});
+		} else if (cmd === '/diff') {
+			engine.current?.send({type: 'diff', ref: rest || ''});
+		} else if (cmd === '/stop') {
+			engine.current?.send({type: 'stop', branch: rest || ''});
+		} else if (cmd === '/policy') {
+			if (!rest) {
+				engine.current?.send({type: 'policy'});
+			} else {
+				const parts = rest.split(/\s+/);
+				const val = Number(parts[1]);
+				if (parts.length !== 2 || !Number.isFinite(val)) {
+					add({kind: 'note', text: strs.current.policyUsage, color: theme.error});
+				} else {
+					engine.current?.send({type: 'policy', key: parts[0]!, value: val});
+				}
+			}
+		} else if (cmd === '/copy') {
+			void copyLast();
+		} else if (cmd === '/export') {
+			exportChat(rest);
+		} else if (cmd === '/verbose') {
+			const next = !verboseRef.current;
+			setVerbose(next);
+			add({kind: 'note', text: `✓ ${next ? strs.current.verboseOn : strs.current.verboseOff}`, color: theme.accent});
+		} else if (cmd === '/palette') {
+			setPhase('palette');
+		} else if (cmd === '/history') {
+			const n = arg === undefined ? 50 : Number(arg);
+			if (Number.isInteger(n) && n > 0) engine.current?.send({type: 'history', limit: n});
+			else add({kind: 'note', text: strs.current.historyUsage, color: theme.error});
+		} else if (cmd === '/connect') void choose(true);
+		else if (cmd === '/logout') void logout(rest);
+		else if (cmd === '/clear' || cmd === '/new') {
+			if (rest) add({kind: 'note', text: strs.current.clearUsage, color: theme.error});
+			else engine.current?.send({type: 'clear'});
+		} else if (cmd === '/resume') void resume(arg);
+		// the whole rest of the line: `/model opus extra` is refused as a whole, never cut to `opus`
+		else if (cmd === '/model') engine.current?.send({type: 'tune', model: rest});
+		else if (cmd === '/effort') engine.current?.send({type: 'tune', effort: rest});
+		else if (cmd === '/quit' || cmd === '/exit') exit();
+		else add({kind: 'note', text: strs.current.unknown(cmd), color: theme.error});
+	};
+
 	const submit = (raw: string) => {
 		const text = raw.trim();
 		setRecall(r => uniq([raw, ...r]));
 		if (text.startsWith('/')) {
-			const [head, arg] = text.split(/\s+/);
-			const cmd = head!.toLowerCase();
-			log(`slash ${cmd}`);
-			if (cmd === '/help') add({kind: 'note', text: t.help.join('\n')});
-			else if (cmd === '/log') engine.current?.send({type: 'log'});
-			else if (cmd === '/history') {
-				const n = arg === undefined ? 50 : Number(arg);
-				if (Number.isInteger(n) && n > 0) engine.current?.send({type: 'history', limit: n});
-				else add({kind: 'note', text: t.historyUsage, color: theme.error});
-			}
-			else if (cmd === '/connect') void choose(true);
-			else if (cmd === '/logout') void logout(text.slice(head!.length).trim());
-			else if (cmd === '/clear') {
-				const rest = text.slice(head!.length).trim();
-				if (rest) add({kind: 'note', text: t.clearUsage, color: theme.error});
-				else engine.current?.send({type: 'clear'});
-			}
-			else if (cmd === '/resume') void resume(arg);
-			// the whole rest of the line: `/model opus extra` is refused as a whole, never cut to `opus`
-			else if (cmd === '/model') engine.current?.send({type: 'tune', model: text.slice(head!.length).trim()});
-			else if (cmd === '/effort') engine.current?.send({type: 'tune', effort: text.slice(head!.length).trim()});
-			else if (cmd === '/quit' || cmd === '/exit') exit();
-			else add({kind: 'note', text: t.unknown(cmd), color: theme.error});
+			runSlash(text);
 			return;
 		}
 		setReading(r => r + 1);
 		engine.current?.send({type: 'submit', text});
 	};
+
+	const overlayOpen = phase === 'pick' || phase === 'resume' || phase === 'tune' || phase === 'palette';
 
 	return (
 		<>
@@ -398,6 +577,18 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 							return <UserLine key={item.id} n={item.n} text={item.text} />;
 						case 'answer':
 							return <AnswerLine key={item.id} a={item.a} t={t} />;
+						case 'state':
+							return <StateCard key={item.id} state={item.state} t={t} />;
+						case 'status':
+							return <StatusCard key={item.id} status={item.status} verbose={item.verbose} t={t} />;
+						case 'branches':
+							return <BranchesCard key={item.id} branches={item.branches} t={t} />;
+						case 'diff':
+							return <DiffCard key={item.id} diff={item.diff} t={t} />;
+						case 'policy':
+							return <PolicyCard key={item.id} policy={item.policy} t={t} />;
+						case 'trace':
+							return <TraceNote key={item.id} branch={item.branch} text={item.text} />;
 						default:
 							return <Note key={item.id} text={item.text} color={item.color} />;
 					}
@@ -409,6 +600,16 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				{phase === 'logging-out' && <Busy text={t.loggingOut(logoutTarget)} />}
 				{phase === 'resume' && (
 					<ResumePicker conversations={earlier} t={t} onPick={reopen} onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')} />
+				)}
+				{phase === 'palette' && (
+					<CommandPalette
+						t={t}
+						onPick={cmd => {
+							setPhase(ready && engine.current ? 'ready' : 'stopped');
+							runSlash(cmd.name);
+						}}
+						onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')}
+					/>
 				)}
 				{phase === 'tune' && tunePick && (
 					<TunePicker
@@ -449,18 +650,21 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 							<Text wrap="truncate-end">
 								{task.title}
 								<Text color={theme.muted}>{steps[task.branch] ? ` · ${steps[task.branch]}` : ''}</Text>
+								{taskStarted[task.branch] ? <Elapsed since={taskStarted[task.branch]!} /> : null}
 							</Text>
 						</Box>
 					</Box>
 				))}
-				{phase !== 'pick' && phase !== 'resume' && phase !== 'tune' && pending && <Asked n={pending.n} question={pending.question} />}
-				{phase !== 'pick' && phase !== 'resume' && phase !== 'tune' && (
+				{!overlayOpen && pending && <Asked n={pending.n} question={pending.question} />}
+				{!overlayOpen && (
 					<Prompt
 						active={phase === 'ready'}
 						placeholder={pending ? t.replyTo(pending.n) : t.placeholder}
 						reply={!!pending}
 						onSubmit={submit}
 						history={recall}
+						t={t}
+						onShortcut={runSlash}
 					/>
 				)}
 				<Box paddingX={1} justifyContent="space-between">
@@ -470,10 +674,11 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						</Text>
 					</Box>
 					<Box flexShrink={0}>
-					<Text color={theme.muted} wrap="truncate-end">
-						{ready ? `${engineLine(ready.llm, tuned.model, tuned.effort, t)} · ` : ''}
-						{tasks.length ? t.open(tasks.length) : t.idle}
-					</Text>
+						<Text color={theme.muted} wrap="truncate-end">
+							{verbose ? `[${t.verboseBadge}] · ` : ''}
+							{ready ? `${engineLine(ready.llm, tuned.model, tuned.effort, t)} · ` : ''}
+							{tasks.length ? t.open(tasks.length) : t.idle}
+						</Text>
 					</Box>
 				</Box>
 			</Box>

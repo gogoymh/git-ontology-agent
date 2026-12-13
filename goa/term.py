@@ -82,3 +82,113 @@ def wrap(text: str, cols: int) -> List[str]:
             cur, used = tok, w
         lines.append(cur.rstrip())
     return lines
+
+
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
+_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+_ORDERED_RE = re.compile(r"^(\s*)(\d+)\.\s+(.*)$")
+_QUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
+_RULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+_INLINE_RE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\([^)\n]+\))")
+
+
+def _style_inline(line: str, color: bool) -> str:
+    """Apply subtle ANSI styles to inline Markdown spans (`code`, **bold**, ~~strike~~, [label](url))."""
+    def repl(m: re.Match) -> str:
+        tok = m.group(0)
+        if tok.startswith("`") and tok.endswith("`"):
+            inner = tok[1:-1]
+            return f"\033[36m{inner}\033[0m" if color else inner
+        if tok.startswith("**") and tok.endswith("**"):
+            inner = tok[2:-2]
+            return f"\033[1m{inner}\033[0m" if color else inner
+        if tok.startswith("~~") and tok.endswith("~~"):
+            inner = tok[2:-2]
+            return f"\033[2;9m{inner}\033[0m" if color else inner
+        if tok.startswith("[") and "](" in tok and tok.endswith(")"):
+            label, _, url = tok[1:-1].partition("](")
+            return f"\033[4m{label}\033[0m \033[2m({url})\033[0m" if color else f"{label} ({url})"
+        return tok
+
+    return _INLINE_RE.sub(repl, line)
+
+
+def _has_markdown(text: str) -> bool:
+    for line in text.split("\n"):
+        if (_HEADING_RE.match(line) or _BULLET_RE.match(line) or _ORDERED_RE.match(line)
+                or _QUOTE_RE.match(line) or _RULE_RE.match(line) or line.strip().startswith("```")):
+            return True
+    return bool(_INLINE_RE.search(text))
+
+
+def render_markdown(text: str, cols: int, color: bool = True) -> List[str]:
+    """Render Markdown for a terminal column width. Plain text without Markdown syntax delegates to `wrap`."""
+    cols = max(1, cols)
+    if not _has_markdown(text):
+        return wrap(text, cols)
+    out: List[str] = []
+    in_code = False
+    for raw in text.split("\n"):
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            lang = stripped[3:].strip()
+            if in_code:
+                label = f"─── {lang} " if lang else "───"
+                bar = label + "─" * max(0, min(cols, 36) - width(label))
+                out.append(f"\033[2m{bar}\033[0m" if color else bar)
+            else:
+                bar = "─" * min(cols, 36)
+                out.append(f"\033[2m{bar}\033[0m" if color else bar)
+            continue
+        if in_code:
+            for chunk in wrap(raw.rstrip(), max(1, cols - 2)):
+                out.append((f"\033[2m│\033[0m \033[36m{chunk}\033[0m") if color else f"│ {chunk}")
+            continue
+        if _RULE_RE.match(raw):
+            rule = "─" * min(cols, 36)
+            out.append(f"\033[2m{rule}\033[0m" if color else rule)
+            continue
+        hm = _HEADING_RE.match(raw)
+        if hm:
+            title = hm.group(2).strip()
+            for line in wrap(title, cols):
+                out.append(f"\033[1;35m{line}\033[0m" if color else line)
+            continue
+        bm = _BULLET_RE.match(raw)
+        if bm:
+            indent = " " * min(len(bm.group(1)), max(0, cols // 3))
+            prefix = f"{indent}• "
+            body_cols = max(1, cols - width(prefix))
+            wrapped = wrap(bm.group(2).strip(), body_cols) or [""]
+            out.append((f"{indent}\033[35m•\033[0m {_style_inline(wrapped[0], color)}") if color
+                       else f"{prefix}{_style_inline(wrapped[0], False)}")
+            cont = " " * width(prefix)
+            for wline in wrapped[1:]:
+                out.append(f"{cont}{_style_inline(wline, color)}")
+            continue
+        om = _ORDERED_RE.match(raw)
+        if om:
+            indent = " " * min(len(om.group(1)), max(0, cols // 3))
+            num = f"{om.group(2)}."
+            prefix = f"{indent}{num} "
+            body_cols = max(1, cols - width(prefix))
+            wrapped = wrap(om.group(3).strip(), body_cols) or [""]
+            out.append((f"{indent}\033[1;35m{num}\033[0m {_style_inline(wrapped[0], color)}") if color
+                       else f"{prefix}{_style_inline(wrapped[0], False)}")
+            cont = " " * width(prefix)
+            for wline in wrapped[1:]:
+                out.append(f"{cont}{_style_inline(wline, color)}")
+            continue
+        qm = _QUOTE_RE.match(raw)
+        if qm:
+            body_cols = max(1, cols - 2)
+            for line in wrap(qm.group(1).strip(), body_cols) or [""]:
+                out.append((f"\033[2m┃ {_style_inline(line, color)}\033[0m") if color else f"┃ {_style_inline(line, False)}")
+            continue
+        if not stripped:
+            out.append("")
+            continue
+        for line in wrap(raw.rstrip(), cols):
+            out.append(_style_inline(line, color))
+    return out

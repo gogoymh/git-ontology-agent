@@ -50,6 +50,73 @@ export type TuneEvent = {
 	error: string;
 };
 export type OpenTask = {n: number; title: string; branch: string};
+export type ClaimItem = {
+	id: string;
+	type: string;
+	value?: unknown;
+	from?: string;
+	status: string;
+	depends_on?: string[];
+	label?: string;
+	check?: string;
+	alternatives?: unknown[];
+};
+export type StateEvent = {
+	type: 'state';
+	ref: string;
+	sha: string;
+	claims: ClaimItem[];
+	open: string[];
+	cancelled: string[];
+	policy: Record<string, number>;
+};
+export type StatusEvent = {
+	type: 'status';
+	version: string;
+	llm: string;
+	model: string;
+	effort: string;
+	decision: string;
+	lang: string;
+	repo: string;
+	workspace: string;
+	writes: boolean;
+	agents_md: string[];
+	skills: string[];
+	requests: number;
+	claims: {total: number; confirmed: number; in_progress: number; conflict: number; invalid: number; superseded: number};
+	open: Array<{n: number; title: string; branch: string; requests: string[]; check_blocked: boolean}>;
+	cancelled: string[];
+	pending: Pending | null;
+	policy: Record<string, number>;
+	head: string;
+};
+export type BranchesEvent = {
+	type: 'branches';
+	main: {sha: string; subject: string; claims: number};
+	open: Array<{n: number; branch: string; title: string; sha: string; subject: string; claims: number; check_blocked: boolean}>;
+	cancelled: Array<{branch: string; sha: string; subject: string}>;
+};
+export type DiffEvent = {
+	type: 'diff';
+	ref: string;
+	base: string;
+	head: string;
+	subject: string;
+	added: Array<{id: string; type: string; value: unknown; label: string; status: string; from: string}>;
+	changed: Array<{id: string; type: string; label: string; old_value: unknown; new_value: unknown; old_status: string; new_status: string; from: string}>;
+	removed: Array<{id: string; type: string; value: unknown; label: string}>;
+};
+export type StoppedEvent = {
+	type: 'stopped';
+	tasks: Array<{n: number; branch: string; title: string; cancelled_ref: string}>;
+	target: string;
+};
+export type PolicyEvent = {
+	type: 'policy';
+	policy: Record<string, number>;
+	changed: string;
+};
 export type EngineEvent =
 	| Ready
 	| HistoryEvent
@@ -59,6 +126,12 @@ export type EngineEvent =
 	| {type: 'progress'; branch: string; text: string}
 	| {type: 'tasks'; open: OpenTask[]; pending?: Pending | null}
 	| TuneEvent
+	| StateEvent
+	| StatusEvent
+	| BranchesEvent
+	| DiffEvent
+	| StoppedEvent
+	| PolicyEvent
 	| {type: 'cleared'; archived: string}
 	| {type: 'submitted'}
 	| {type: 'log'; text: string}
@@ -69,7 +142,19 @@ export type EngineEvent =
 
 /** `/model` and `/effort`: a value switches the next LLM call and is saved for the next run; '' only asks. */
 export type Tune = {type: 'tune'; model: string} | {type: 'tune'; effort: string};
-export type Command = {type: 'submit'; text: string} | Tune | {type: 'clear'} | {type: 'log'} | {type: 'history'; limit: number} | {type: 'quit'};
+export type Command =
+	| {type: 'submit'; text: string}
+	| Tune
+	| {type: 'state'; ref?: string}
+	| {type: 'status'}
+	| {type: 'branches'}
+	| {type: 'diff'; ref?: string}
+	| {type: 'stop'; branch?: string}
+	| {type: 'policy'; key?: string; value?: number}
+	| {type: 'clear'}
+	| {type: 'log'}
+	| {type: 'history'; limit: number}
+	| {type: 'quit'};
 
 export interface Engine {
 	on(fn: (e: EngineEvent) => void): () => void;

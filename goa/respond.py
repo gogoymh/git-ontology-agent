@@ -36,12 +36,15 @@ RULES = (
     "A conversation field holds earlier turns only as context: use it to understand what the latest request refers "
     "to and to answer it as a follow-up, but never repeat an earlier answer as this request's result. "
     "Files listed as changed or commands listed as run were done in the user's folder: name them. "
-    "No headings, no bullet lists, at most three sentences."
+    "Format answers with clean Markdown for readability in a terminal. "
+    "Keep short interim updates, acknowledgements, and single-fact lookups concise (1-2 plain sentences, no unnecessary headings). "
+    "For structured, multi-part, or comparative final answers, organize clearly with short headings (##/###), bullet or numbered lists, "
+    "**bold** key terms, `inline code` for commands, file paths, branches, and identifiers, and compact Markdown tables or fenced code blocks when helpful."
 )
 
 
-# Room for reasoning tokens, which count against the limit; the LLM retries with more on truncation.
-ANSWER_TOKENS = 1024
+# Room for reasoning tokens and structured Markdown answers; the LLM retries with more on truncation.
+ANSWER_TOKENS = 1536
 
 # A name that starts with a determiner or a possessive ("tomorrow's", "users'") takes no "the" before it.
 _DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|each|every|all|both|"

@@ -4,6 +4,11 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "submit", "text": "..."}     a user message, any time, even while it works
     {"type": "log"}                        the conversation as a git graph
     {"type": "state", "ref": "main"}       ontology claims, branches, and policy at a ref or commit
+    {"type": "status"}                     session diagnostics: provider, workspace, claims, branches, policy
+    {"type": "branches"}                   main, open req/*, and cancelled/* branches with head subjects
+    {"type": "diff", "ref": ""}            structured claim diff for a branch against base (or latest main commit)
+    {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
+    {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
                                            run (goa-settings.json); without a value it only reports them
@@ -286,6 +291,42 @@ class Server:
             self.history(limit=max(1, limit), before=str(before) if before else None)
         elif kind == "tune":
             self.tune(cmd)
+        elif kind == "status":
+            self.ev.emit("status", version=__version__, **self.agent.status_info())
+        elif kind == "branches":
+            self.ev.emit("branches", **self.agent.branches_info())
+        elif kind == "diff":
+            ref = str(cmd.get("ref") or "")
+            try:
+                info = self.agent.diff_ref(ref)
+            except ValueError as e:
+                self.ev.emit("error", message=str(e))
+                return True
+            self.ev.emit("diff", **info)
+        elif kind == "stop":
+            branch = str(cmd.get("branch") or "")
+            with self.inbox.message():
+                try:
+                    stopped = self.agent.stop_tasks(branch)
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
+                    return True
+            self.ev.emit("stopped", tasks=stopped, target=branch)
+            self.tasks()
+            self._notify()
+        elif kind == "policy":
+            key = str(cmd.get("key") or "").strip()
+            if not key:
+                self.ev.emit("policy", policy=dict(self.agent.policy), changed="")
+                return True
+            raw_val = cmd.get("value")
+            try:
+                val = float(raw_val)
+                updated = self.agent.set_policy(key, val)
+            except (TypeError, ValueError) as e:
+                self.ev.emit("error", message=str(e))
+                return True
+            self.ev.emit("policy", policy=updated, changed=key)
         elif kind == "clear":
             self.clear()
         elif kind == "submit":

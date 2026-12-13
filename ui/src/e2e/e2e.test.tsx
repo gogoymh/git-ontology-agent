@@ -382,3 +382,47 @@ test('/clear resets a real conversation to R1 and keeps the old one in /resume',
 		rmSync(dir, {recursive: true, force: true});
 	}
 });
+
+test('power commands (/state, /status, /branches, /diff, /policy) work end-to-end against the real Python engine', {timeout: 60_000}, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'goa-ui-power-'));
+	process.env['GOA_CONFIG'] = join(dir, 'config');
+	const repo = join(dir, 'conv');
+	const ui = render(
+		<App
+			boot={{llm: 'offline', decision: 'local', lang: 'en'}}
+			deps={{
+				listConnections,
+				saveDefault,
+				start: (l, d, r) => spawnEngine(['--llm', l, '--decision', d, '--lang', 'en', '--repo', r ?? repo], dir),
+			}}
+		/>,
+	);
+	try {
+		await frameWith(ui.lastFrame, 'Git Ontology Agent', 20_000);
+		await type(ui.stdin, 'Plan my Busan business trip next week', KEY.enter);
+		await frameWith(ui.lastFrame, 'Here is your plan', 20_000);
+
+		await type(ui.stdin, '/state', KEY.enter);
+		let f = await frameWith(ui.lastFrame, '◆ Ontology State', 20_000);
+		assert.match(f, /plan\.hotel/);
+
+		await type(ui.stdin, '/status', KEY.enter);
+		f = await frameWith(ui.lastFrame, '◆ Agent Cockpit', 20_000);
+		assert.match(f, /offline/);
+
+		await type(ui.stdin, '/branches', KEY.enter);
+		f = await frameWith(ui.lastFrame, '◆ Branches', 20_000);
+		assert.match(f, /● main/);
+
+		await type(ui.stdin, '/diff', KEY.enter);
+		f = await frameWith(ui.lastFrame, '◆ Claim Diff', 20_000);
+		assert.match(f, /\+ plan\.hotel/);
+
+		await type(ui.stdin, '/policy relation_confidence 0.75', KEY.enter);
+		await frameWith(ui.lastFrame, 'Policy updated: relation_confidence = 0.75', 20_000);
+	} finally {
+		ui.unmount();
+		await new Promise(r => setTimeout(r, 300));
+		rmSync(dir, {recursive: true, force: true});
+	}
+});

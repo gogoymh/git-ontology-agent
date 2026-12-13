@@ -28,7 +28,7 @@ from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
-from .skills import Skill, UnownedSkill, default_skills, workspace
+from .skills import Skill, UnownedSkill, default_skills, find_agents_md, workspace
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
@@ -194,6 +194,192 @@ class Agent:
             self.clock = 0
             _log.info("cleared conversation %s%s", self.repo.path, f" (archived to {archived})" if archived else "")
             return archived
+
+    def stop_tasks(self, target: str = "") -> List[Dict[str, Any]]:
+        """Cancel one open task (latest by default, or named `req/<n>` / `<n>`) or `all` open tasks.
+
+        Cancelled branches move to `cancelled/req/<n>` without merging into `main`, preserving history.
+        """
+        with self.lock:
+            open_ = self.open_tasks()
+            if not open_:
+                return []
+            want = target.strip()
+            if not want:
+                chosen = [open_[-1]]
+            elif want.lower() == "all":
+                chosen = list(open_)
+            else:
+                norm = f"req/{want}" if want.isdigit() else want
+                chosen = [t for t in open_ if t.branch == norm]
+                if not chosen:
+                    raise ValueError(f"no open task for {want!r}")
+            stopped: List[Dict[str, Any]] = []
+            for task in chosen:
+                state = self.repo.read_state(task.branch)
+                kept = [c.label or c.id for c in state if c.type in (FINDING, DECISION) and c.status == CONFIRMED]
+                trailers = {"Request": task.req, "Relation": "k4 cancel (command)", "Branch": task.branch,
+                            "Base": self.repo.short(task.base), "Decision-Model": self.decision.name}
+                self.repo.commit_state(task.branch, state, f"{task.req}: cancel", trailers)
+                cancelled_ref = f"cancelled/{task.branch}"
+                self.repo.close(task.branch, cancelled_ref)
+                task.status = "cancelled"
+                self._cancel_inflight(task.branch, "stop command")
+                self._discard_worktree(task)
+                if self.pending and self.pending.get("target") is task:
+                    self.pending = None
+                self._say("interim", {"kind": "cancel", "stopped": self._name(task), "kept": _uniq(kept)},
+                          task, task.req, "k4", 1.0, source_ref=cancelled_ref)
+                stopped.append({"n": task.n, "branch": task.branch, "title": task.title,
+                                "cancelled_ref": cancelled_ref})
+                _log.info("stopped task %s -> %s", task.branch, cancelled_ref)
+            return stopped
+
+    def set_policy(self, key: str, value: float) -> Dict[str, float]:
+        """Update a decision threshold in policy.yaml and commit it to `main`."""
+        valid = ("relation_confidence", "intent_change")
+        if key not in valid:
+            raise ValueError(f"unknown policy key {key!r}; expected one of {', '.join(valid)}")
+        if value != value or value < 0.0 or value > 1.0:
+            raise ValueError(f"policy value for {key} must be between 0.0 and 1.0")
+        rounded = round(float(value), 4)
+        with self.lock:
+            self.policy[key] = rounded
+            self.repo.policy = (
+                "# thresholds are policy: versioned in git with the conversation\n"
+                f"relation_confidence: {self.policy['relation_confidence']}\n"
+                f"intent_change: {self.policy['intent_change']}\n"
+            )
+            state = self.repo.read_state("main")
+            self.repo.commit_state("main", state, f"policy: set {key} to {rounded}",
+                                   {"Policy": f"{key}={rounded}"})
+            _log.info("policy updated: %s=%.4f", key, rounded)
+            return dict(self.policy)
+
+    def diff_ref(self, ref: str = "") -> Dict[str, Any]:
+        """Structured claim diff for a branch against its base (or `main` against its previous commit)."""
+        with self.lock:
+            want = ref.strip()
+            if not want:
+                open_ = self.open_tasks()
+                want = open_[-1].branch if open_ else "main"
+            if want.startswith("-"):
+                raise ValueError(f"invalid ref {want!r}")
+            try:
+                head = self.repo.git("rev-parse", "-q", "--verify", f"{self.repo._ref(want)}^{{commit}}")
+            except RuntimeError:
+                raise ValueError(f"unknown ref {want!r}")
+            base = ""
+            if want.startswith("req/") or want.startswith("cancelled/req/"):
+                base = self.repo.merge_base("main", head) or ""
+                if base == head:
+                    try:
+                        base = self.repo.git("rev-parse", "-q", "--verify", f"{head}^1")
+                    except RuntimeError:
+                        base = ""
+            else:
+                try:
+                    base = self.repo.git("rev-parse", "-q", "--verify", f"{head}^1")
+                except RuntimeError:
+                    base = ""
+            base_state = self.repo.read_state(base) if base else State()
+            head_state = self.repo.read_state(head)
+            added: List[Dict[str, Any]] = []
+            changed: List[Dict[str, Any]] = []
+            removed: List[Dict[str, Any]] = []
+            for c in head_state:
+                if c.type == PROGRESS:
+                    continue
+                old = base_state.get(c.id)
+                if old is None:
+                    added.append({"id": c.id, "type": c.type, "value": c.value,
+                                  "label": c.label, "status": c.status, "from": c.from_})
+                elif old.value != c.value or old.status != c.status or old.check != c.check:
+                    changed.append({"id": c.id, "type": c.type, "label": c.label,
+                                    "old_value": old.value, "new_value": c.value,
+                                    "old_status": old.status, "new_status": c.status, "from": c.from_})
+            for old in base_state:
+                if old.type == PROGRESS:
+                    continue
+                if head_state.get(old.id) is None:
+                    removed.append({"id": old.id, "type": old.type, "value": old.value, "label": old.label})
+            subject = (self.repo.message(head) or "").splitlines()[0] if head else ""
+            return {
+                "ref": want,
+                "base": self.repo.short(base) if base else "",
+                "head": self.repo.short(head),
+                "subject": subject,
+                "added": added,
+                "changed": changed,
+                "removed": removed,
+            }
+
+    def status_info(self) -> Dict[str, Any]:
+        """Runtime diagnostics for `/status`: provider, workspace, branches, claim counts, policy, skills."""
+        with self.lock:
+            main_state = self.repo.read_state("main")
+            non_meta = [c for c in main_state if c.type not in (REQUEST, PROGRESS)]
+            counts = {
+                "total": len(non_meta),
+                "confirmed": sum(1 for c in non_meta if c.status == CONFIRMED),
+                "in_progress": sum(1 for c in non_meta if c.status == IN_PROGRESS),
+                "conflict": sum(1 for c in non_meta if c.status == CONFLICT),
+                "invalid": sum(1 for c in non_meta if c.status == INVALID),
+                "superseded": sum(1 for c in non_meta if c.status == "superseded"),
+            }
+            agents_files = find_agents_md(self.workspace_dir) if self.workspace_dir else []
+            agents_rel = [os.path.relpath(p, self.workspace_dir) if self.workspace_dir else p for p in agents_files]
+            open_list = [
+                {"n": t.n, "title": t.title, "branch": t.branch,
+                 "requests": list(t.requests), "check_blocked": t.check_blocked is not None}
+                for t in self.open_tasks()
+            ]
+            return {
+                "llm": self.llm.name,
+                "model": getattr(self.llm, "model", "") or "",
+                "effort": getattr(self.llm, "effort", "") or "",
+                "decision": self.decision.name,
+                "lang": self.lang,
+                "repo": self.repo.path,
+                "workspace": self.workspace_dir,
+                "writes": oauth.writes(),
+                "agents_md": agents_rel,
+                "skills": [s.name for s in self.skills],
+                "requests": self.n,
+                "claims": counts,
+                "open": open_list,
+                "cancelled": sorted(self.repo.branches("cancelled/")),
+                "pending": {"n": self.pending["n"], "question": self.pending.get("question", "")} if self.pending else None,
+                "policy": dict(self.policy),
+                "head": self.repo.short(self.repo.rev("main") or ""),
+            }
+
+    def branches_info(self) -> Dict[str, Any]:
+        """Overview of `main`, open `req/*`, and `cancelled/*` branches with head commit subjects."""
+        with self.lock:
+            main_sha = self.repo.rev("main") or ""
+            main_sub = (self.repo.message(main_sha) or "").splitlines()[0] if main_sha else ""
+            main_claims = sum(1 for c in self.repo.read_state("main") if c.type not in (REQUEST, PROGRESS))
+            open_items = []
+            for t in self.open_tasks():
+                sha = self.repo.rev(t.branch) or ""
+                sub = (self.repo.message(sha) or "").splitlines()[0] if sha else ""
+                cnt = sum(1 for c in self.repo.read_state(t.branch) if c.type not in (REQUEST, PROGRESS))
+                open_items.append({
+                    "n": t.n, "branch": t.branch, "title": t.title,
+                    "sha": self.repo.short(sha), "subject": sub, "claims": cnt,
+                    "check_blocked": t.check_blocked is not None,
+                })
+            cancelled_items = []
+            for b in sorted(self.repo.branches("cancelled/")):
+                sha = self.repo.rev(b) or ""
+                sub = (self.repo.message(sha) or "").splitlines()[0] if sha else ""
+                cancelled_items.append({"branch": b, "sha": self.repo.short(sha), "subject": sub})
+            return {
+                "main": {"sha": self.repo.short(main_sha), "subject": main_sub, "claims": main_claims},
+                "open": open_items,
+                "cancelled": cancelled_items,
+            }
 
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
