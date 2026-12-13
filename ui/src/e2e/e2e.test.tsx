@@ -418,6 +418,11 @@ test('power commands (/state, /status, /branches, /diff, /policy) work end-to-en
 		f = await frameWith(ui.lastFrame, '◆ Claim Diff', 20_000);
 		assert.match(f, /\+ plan\.hotel/);
 
+		await type(ui.stdin, '/theme light', KEY.enter);
+		await frameWith(ui.lastFrame, '✓ Theme set to light', 20_000);
+		await type(ui.stdin, '/status', KEY.enter);
+		await frameWith(ui.lastFrame, 'Theme: light (white mode)', 20_000);
+
 		await type(ui.stdin, '/policy relation_confidence 0.75', KEY.enter);
 		await frameWith(ui.lastFrame, 'Policy updated: relation_confidence = 0.75', 20_000);
 	} finally {

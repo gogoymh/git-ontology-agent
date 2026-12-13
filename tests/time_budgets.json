@@ -73,6 +73,7 @@
   "tests.test_supplement_split": 2.0,
   "tests.test_tell_request": 4.0,
   "tests.test_tell_swap": 3.0,
+  "tests.test_theme": 2.0,
   "tests.test_tools_mcp": 3.0,
   "tests.test_trip_question": 3.0,
   "tests.test_unlabelled_supplement": 2.0,

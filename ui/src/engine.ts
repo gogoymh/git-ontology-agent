@@ -20,6 +20,8 @@ export type Ready = {
 	repo: string;
 	/** The folder GOA's work steps read (GOA_WORKSPACE, else the folder holding `.goa`); empty when there is none. */
 	workspace?: string;
+	/** Persisted UI theme preference (`auto` | `dark` | `light`). */
+	theme?: string;
 	pending?: Pending | null;
 };
 export type AnswerEvent = {
@@ -79,6 +81,7 @@ export type StatusEvent = {
 	effort: string;
 	decision: string;
 	lang: string;
+	theme?: string;
 	repo: string;
 	workspace: string;
 	writes: boolean;
@@ -134,6 +137,14 @@ export type PolicyEvent = {
 	policy: Record<string, number>;
 	changed: string;
 };
+export type ThemeEvent = {
+	type: 'theme';
+	mode: string;
+	resolved: string;
+	modes: string[];
+	changed: boolean;
+	error: string;
+};
 export type EngineEvent =
 	| Ready
 	| HistoryEvent
@@ -143,6 +154,7 @@ export type EngineEvent =
 	| {type: 'progress'; branch: string; text: string}
 	| {type: 'tasks'; open: OpenTask[]; pending?: Pending | null}
 	| TuneEvent
+	| ThemeEvent
 	| StateEvent
 	| StatusEvent
 	| ToolsEvent
@@ -163,6 +175,7 @@ export type Tune = {type: 'tune'; model: string} | {type: 'tune'; effort: string
 export type Command =
 	| {type: 'submit'; text: string}
 	| Tune
+	| {type: 'theme'; mode: string}
 	| {type: 'state'; ref?: string}
 	| {type: 'status'}
 	| {type: 'tools'}

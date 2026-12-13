@@ -17,11 +17,12 @@ import {
 	Spinner,
 	StateCard,
 	StatusCard,
+	ThemePicker,
 	ToolsCard,
 	TraceNote,
 	TunePicker,
 	UserLine,
-	theme,
+	type NoteTone,
 } from './components.js';
 import type {
 	AnswerEvent,
@@ -44,6 +45,16 @@ import type {
 } from './engine.js';
 import {detectLang, strings} from './i18n.js';
 import {log} from './log.js';
+import {
+	PALETTES,
+	ThemeProvider,
+	detectEnvTheme,
+	normalizeThemeMode,
+	resolveTheme,
+	useTheme,
+	type ResolvedTheme,
+	type ThemeMode,
+} from './theme.js';
 
 export type Deps = {
 	listConnections(): Promise<AuthInfo>;
@@ -54,8 +65,10 @@ export type Deps = {
 	listConversations?(exclude: string): Promise<Conversation[]>;
 	copyText?(text: string): Promise<void>;
 	writeExport?(filePath: string, content: string): string;
+	/** Subscribe to live terminal color-scheme changes (DEC 2031 / OSC 11). */
+	subscribeTerminalTheme?(fn: (scheme: ResolvedTheme) => void): () => void;
 };
-export type Boot = {llm?: string; decision?: string; lang?: string};
+export type Boot = {llm?: string; decision?: string; lang?: string; theme?: ThemeMode; terminalTheme?: ResolvedTheme | null};
 
 type Item =
 	| {id: number; kind: 'header'; ready: Ready; first: boolean}
@@ -68,9 +81,9 @@ type Item =
 	| {id: number; kind: 'diff'; diff: DiffEvent}
 	| {id: number; kind: 'policy'; policy: PolicyEvent}
 	| {id: number; kind: 'trace'; branch: string; text: string}
-	| {id: number; kind: 'note'; text: string; color?: string};
+	| {id: number; kind: 'note'; text: string; color?: string; tone?: NoteTone};
 type NewItem = Item extends infer I ? (I extends {id: number} ? Omit<I, 'id'> : never) : never;
-type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'palette' | 'logging-out' | 'starting' | 'ready' | 'stopped';
+type Phase = 'checking' | 'pick' | 'finding' | 'resume' | 'tune' | 'theme' | 'palette' | 'logging-out' | 'starting' | 'ready' | 'stopped';
 type TunePick = {what: 'model' | 'effort'; llm: string; choices: string[]; current: string};
 
 export function App({boot, deps}: {boot: Boot; deps: Deps}) {
@@ -106,26 +119,56 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const repo = useRef<string | undefined>(undefined); // the conversation /resume opened; /connect keeps it
 	const model = useRef({llm: boot.llm ?? 'auto', decision: boot.decision ?? 'auto'}); // what the engine runs on
 	const [recall, setRecall] = useState<string[]>([]); // prompt ↑↓, newest first
+	const initialExplicitTheme = normalizeThemeMode(boot.theme) ?? normalizeThemeMode(process.env['GOA_THEME']);
+	const explicitThemeRef = useRef<boolean>(initialExplicitTheme !== null);
+	const [themeMode, setThemeMode] = useState<ThemeMode>(() => initialExplicitTheme ?? 'auto');
+	const [terminalTheme, setTerminalTheme] = useState<ResolvedTheme | null>(() =>
+		boot.terminalTheme !== undefined ? boot.terminalTheme : detectEnvTheme(),
+	);
+	const resolvedTheme = resolveTheme(themeMode, terminalTheme);
+	const colors = PALETTES[resolvedTheme];
+	const prevResolvedTheme = useRef<ResolvedTheme>(resolvedTheme);
 	const t = strings(ready?.lang ?? sessionLang ?? detectLang(boot.lang));
 	// The engine's events reach `handle` through the listener set at launch, a closure of that render: it reads the
 	// strings of the language the engine said in `ready` through this ref, not the `t` of before `ready`.
 	const strs = useRef(t);
 	strs.current = t;
 
+	useEffect(() => {
+		if (!deps.subscribeTerminalTheme) return;
+		return deps.subscribeTerminalTheme(scheme => {
+			setTerminalTheme(scheme);
+		});
+	}, [deps.subscribeTerminalTheme]);
+
+	useEffect(() => {
+		if (prevResolvedTheme.current === resolvedTheme) return;
+		const prev = prevResolvedTheme.current;
+		prevResolvedTheme.current = resolvedTheme;
+		log(`theme switched ${prev} -> ${resolvedTheme} (mode=${themeMode})`);
+		if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
+		setClearSeq(n => n + 1);
+	}, [resolvedTheme, themeMode]);
+
 	const add = (...items: NewItem[]) =>
 		setItems(xs => [...xs, ...items.map(i => ({...i, id: ids.current++}) as Item)]);
 
 	const handle = (e: EngineEvent) => {
 		switch (e.type) {
-			case 'ready':
+			case 'ready': {
 				readyRef.current = e;
 				setReady(e);
 				setSessionLang(e.lang);
 				setPending(e.pending ?? null); // asked before a restart: git still waits for the reply
 				setTuned({model: e.model ?? '', effort: e.effort ?? ''});
+				if (!explicitThemeRef.current && e.theme) {
+					const saved = normalizeThemeMode(e.theme);
+					if (saved) setThemeMode(saved);
+				}
 				add({kind: 'header', ready: e, first: headers.current++ === 0});
 				setPhase('ready');
 				break;
+			}
 			case 'history': {
 				// a user turn is drawn with the answer after it, so both are skipped when that answer is on screen
 				const fresh: NewItem[] = [];
@@ -191,6 +234,14 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			case 'tune':
 				tune(e);
 				break;
+			case 'theme':
+				if (e.error) {
+					add({kind: 'note', text: `✕ ${e.error}`, tone: 'error'});
+				} else {
+					const norm = normalizeThemeMode(e.mode);
+					if (norm) setThemeMode(norm);
+				}
+				break;
 			case 'state':
 				add({kind: 'state', state: e});
 				break;
@@ -208,7 +259,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				break;
 			case 'policy':
 				if (e.changed) {
-					add({kind: 'note', text: `✓ ${strs.current.policyUpdated(e.changed, e.policy[e.changed]!)}`, color: theme.accent});
+					add({kind: 'note', text: `✓ ${strs.current.policyUpdated(e.changed, e.policy[e.changed]!)}`, tone: 'accent'});
 				} else {
 					add({kind: 'policy', policy: e});
 				}
@@ -218,9 +269,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 					add({kind: 'note', text: strs.current.stopNone});
 				} else if (e.tasks.length === 1) {
 					const one = e.tasks[0]!;
-					add({kind: 'note', text: `✓ ${strs.current.stoppedOne(one.branch, one.cancelled_ref)}`, color: theme.accent});
+					add({kind: 'note', text: `✓ ${strs.current.stoppedOne(one.branch, one.cancelled_ref)}`, tone: 'accent'});
 				} else {
-					add({kind: 'note', text: `✓ ${strs.current.stoppedMany(e.tasks.length)}`, color: theme.accent});
+					add({kind: 'note', text: `✓ ${strs.current.stoppedMany(e.tasks.length)}`, tone: 'accent'});
 				}
 				break;
 			case 'cleared': {
@@ -238,7 +289,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				setClearSeq(n => n + 1);
 				const fresh: Item[] = [];
 				if (readyRef.current) fresh.push({id: ids.current++, kind: 'header', ready: readyRef.current, first: true});
-				fresh.push({id: ids.current++, kind: 'note', text: `✓ ${strs.current.cleared(!!e.archived)}`, color: theme.accent});
+				fresh.push({id: ids.current++, kind: 'note', text: `✓ ${strs.current.cleared(!!e.archived)}`, tone: 'accent'});
 				setItems(fresh);
 				break;
 			}
@@ -250,13 +301,13 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				add({kind: 'note', text: e.text});
 				break;
 			case 'error':
-				add({kind: 'note', text: `✕ ${e.message}`, color: theme.error});
+				add({kind: 'note', text: `✕ ${e.message}`, tone: 'error'});
 				setReading(0);
 				setReadingNote('');
 				break;
 			case 'exit': {
 				const tail = e.stderr.trim().split('\n').slice(-3).join('\n');
-				add({kind: 'note', text: [strings(detectLang(boot.lang)).exited(e.code), tail].filter(Boolean).join('\n'), color: theme.error});
+				add({kind: 'note', text: [strings(detectLang(boot.lang)).exited(e.code), tail].filter(Boolean).join('\n'), tone: 'error'});
 				setPhase('stopped');
 				setTunePick(null);
 				setTasks([]);
@@ -282,12 +333,12 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		if (e.error) {
 			log(`${what} refused: ${e.error}`);
 			const usage = what === 'model' ? t.modelUsage(choices) : t.effortUsage(choices);
-			add({kind: 'note', text: choices.length ? usage : `✕ ${e.error}`, color: theme.error});
+			add({kind: 'note', text: choices.length ? usage : `✕ ${e.error}`, tone: 'error'});
 		} else if (e.changed) {
 			log(`${what} changed to ${current} on ${e.llm}`);
-			add({kind: 'note', text: `✓ ${engineLine(e.llm, e.model, e.effort, t)}  ${t.fromNext}`, color: theme.accent});
+			add({kind: 'note', text: `✓ ${engineLine(e.llm, e.model, e.effort, t)}  ${t.fromNext}`, tone: 'accent'});
 		} else if (!choices.length) {
-			add({kind: 'note', text: what === 'model' ? t.noModel(e.llm) : t.noEffort(e.llm), color: theme.error});
+			add({kind: 'note', text: what === 'model' ? t.noModel(e.llm) : t.noEffort(e.llm), tone: 'error'});
 		} else {
 			log(`${what} picker opened for ${e.llm} (${choices.length} choices, current=${current || 'default'})`);
 			setTunePick({what, llm: e.llm, choices, current});
@@ -339,7 +390,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			info = await deps.listConnections();
 		} catch (err) {
 			log(`listing connections failed: ${(err as Error).message}`);
-			add({kind: 'note', text: `✕ ${(err as Error).message}`, color: theme.error});
+			add({kind: 'note', text: `✕ ${(err as Error).message}`, tone: 'error'});
 			if (!always) connect('auto', boot.decision ?? 'auto');
 			else setPhase(back);
 			return;
@@ -371,7 +422,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		const back = phase;
 		const n = arg === undefined ? 0 : Number(arg);
 		if (arg !== undefined && !(Number.isInteger(n) && n > 0)) {
-			add({kind: 'note', text: t.resumeUsage(Math.max(1, earlier.length)), color: theme.error});
+			add({kind: 'note', text: t.resumeUsage(Math.max(1, earlier.length)), tone: 'error'});
 			return;
 		}
 		if (!deps.listConversations) return;
@@ -381,7 +432,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			list = await deps.listConversations(ready?.repo ?? '');
 		} catch (err) {
 			log(`listing conversations failed: ${(err as Error).message}`);
-			add({kind: 'note', text: `✕ ${(err as Error).message}`, color: theme.error});
+			add({kind: 'note', text: `✕ ${(err as Error).message}`, tone: 'error'});
 			setPhase(back);
 			return;
 		}
@@ -390,7 +441,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			add({kind: 'note', text: t.resumeNone});
 			setPhase(back);
 		} else if (n > list.length) {
-			add({kind: 'note', text: t.resumeUsage(list.length), color: theme.error});
+			add({kind: 'note', text: t.resumeUsage(list.length), tone: 'error'});
 			setPhase(back);
 		} else if (n) {
 			reopen(list[n - 1]!);
@@ -403,8 +454,17 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const reopen = (c: Conversation) => {
 		log(`resume ${c.repo}`);
 		repo.current = c.repo;
-		add({kind: 'note', text: `↺ ${t.resuming(c.title || t.untitled)}`, color: theme.accent});
+		add({kind: 'note', text: `↺ ${t.resuming(c.title || t.untitled)}`, tone: 'accent'});
 		connect(model.current.llm, model.current.decision);
+	};
+
+	const applyThemeMode = (next: ThemeMode) => {
+		explicitThemeRef.current = true;
+		setThemeMode(next);
+		engine.current?.send({type: 'theme', mode: next});
+		const nextResolved = resolveTheme(next, terminalTheme);
+		log(`theme set to ${next} (resolved=${nextResolved})`);
+		add({kind: 'note', text: `✓ ${strs.current.themeChanged(next, nextResolved)}`, tone: 'accent'});
 	};
 
 	/** `/logout [claude|codex]`: sign out via the official CLI and open `/connect` if the active engine used it. */
@@ -416,7 +476,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			if (low === 'claude' || low === 'claude-code') tool = 'claude';
 			else if (low === 'codex') tool = 'codex';
 			else {
-				add({kind: 'note', text: t.logoutUsage, color: theme.error});
+				add({kind: 'note', text: t.logoutUsage, tone: 'error'});
 				return;
 			}
 		} else if (activeProvider === 'claude-code') {
@@ -424,7 +484,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		} else if (activeProvider === 'codex') {
 			tool = 'codex';
 		} else {
-			add({kind: 'note', text: t.logoutNotSignIn(activeProvider), color: theme.error});
+			add({kind: 'note', text: t.logoutNotSignIn(activeProvider), tone: 'error'});
 			return;
 		}
 		if (!deps.logoutTool) return;
@@ -436,7 +496,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			log(`logout ${tool} ok (cleared_default=${res.cleared_default})`);
 		} catch (err) {
 			log(`logout ${tool} failed: ${(err as Error).message}`);
-			add({kind: 'note', text: `✕ ${(err as Error).message}`, color: theme.error});
+			add({kind: 'note', text: `✕ ${(err as Error).message}`, tone: 'error'});
 			setPhase(back);
 			return;
 		}
@@ -462,10 +522,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			setSteps({});
 			setReading(0);
 			setReadingNote('');
-			add({kind: 'note', text: `✓ ${strs.current.loggedOut(tool, true)}`, color: theme.accent});
+			add({kind: 'note', text: `✓ ${strs.current.loggedOut(tool, true)}`, tone: 'accent'});
 			void choose(true);
 		} else {
-			add({kind: 'note', text: `✓ ${strs.current.loggedOut(tool, false)}`, color: theme.accent});
+			add({kind: 'note', text: `✓ ${strs.current.loggedOut(tool, false)}`, tone: 'accent'});
 			setPhase(back);
 		}
 	};
@@ -480,10 +540,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		try {
 			await copier(text);
 			log(`copied last answer (${text.length} chars)`);
-			add({kind: 'note', text: `✓ ${strs.current.copied(text.length)}`, color: theme.accent});
+			add({kind: 'note', text: `✓ ${strs.current.copied(text.length)}`, tone: 'accent'});
 		} catch (err) {
 			log(`copy failed: ${(err as Error).message}`);
-			add({kind: 'note', text: `✕ ${strs.current.copyFailed((err as Error).message)}`, color: theme.error});
+			add({kind: 'note', text: `✕ ${strs.current.copyFailed((err as Error).message)}`, tone: 'error'});
 		}
 	};
 
@@ -498,10 +558,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		try {
 			const saved = writer(target, md);
 			log(`exported ${transcript.current.length} entries to ${saved}`);
-			add({kind: 'note', text: `✓ ${strs.current.exported(saved, transcript.current.length)}`, color: theme.accent});
+			add({kind: 'note', text: `✓ ${strs.current.exported(saved, transcript.current.length)}`, tone: 'accent'});
 		} catch (err) {
 			log(`export failed: ${(err as Error).message}`);
-			add({kind: 'note', text: `✕ ${strs.current.exportFailed((err as Error).message)}`, color: theme.error});
+			add({kind: 'note', text: `✕ ${strs.current.exportFailed((err as Error).message)}`, tone: 'error'});
 		}
 	};
 
@@ -531,7 +591,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				const parts = rest.split(/\s+/);
 				const val = Number(parts[1]);
 				if (parts.length !== 2 || !Number.isFinite(val)) {
-					add({kind: 'note', text: strs.current.policyUsage, color: theme.error});
+					add({kind: 'note', text: strs.current.policyUsage, tone: 'error'});
 				} else {
 					engine.current?.send({type: 'policy', key: parts[0]!, value: val});
 				}
@@ -543,24 +603,32 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		} else if (cmd === '/verbose') {
 			const next = !verboseRef.current;
 			setVerbose(next);
-			add({kind: 'note', text: `✓ ${next ? strs.current.verboseOn : strs.current.verboseOff}`, color: theme.accent});
+			add({kind: 'note', text: `✓ ${next ? strs.current.verboseOn : strs.current.verboseOff}`, tone: 'accent'});
 		} else if (cmd === '/palette') {
 			setPhase('palette');
+		} else if (cmd === '/theme') {
+			if (!rest) {
+				setPhase('theme');
+			} else {
+				const next = normalizeThemeMode(rest);
+				if (!next) add({kind: 'note', text: strs.current.themeUsage, tone: 'error'});
+				else applyThemeMode(next);
+			}
 		} else if (cmd === '/history') {
 			const n = arg === undefined ? 50 : Number(arg);
 			if (Number.isInteger(n) && n > 0) engine.current?.send({type: 'history', limit: n});
-			else add({kind: 'note', text: strs.current.historyUsage, color: theme.error});
+			else add({kind: 'note', text: strs.current.historyUsage, tone: 'error'});
 		} else if (cmd === '/connect') void choose(true);
 		else if (cmd === '/logout') void logout(rest);
 		else if (cmd === '/clear' || cmd === '/new') {
-			if (rest) add({kind: 'note', text: strs.current.clearUsage, color: theme.error});
+			if (rest) add({kind: 'note', text: strs.current.clearUsage, tone: 'error'});
 			else engine.current?.send({type: 'clear'});
 		} else if (cmd === '/resume') void resume(arg);
 		// the whole rest of the line: `/model opus extra` is refused as a whole, never cut to `opus`
 		else if (cmd === '/model') engine.current?.send({type: 'tune', model: rest});
 		else if (cmd === '/effort') engine.current?.send({type: 'tune', effort: rest});
 		else if (cmd === '/quit' || cmd === '/exit') exit();
-		else add({kind: 'note', text: strs.current.unknown(cmd), color: theme.error});
+		else add({kind: 'note', text: strs.current.unknown(cmd), tone: 'error'});
 	};
 
 	const submit = (raw: string) => {
@@ -574,10 +642,10 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		engine.current?.send({type: 'submit', text});
 	};
 
-	const overlayOpen = phase === 'pick' || phase === 'resume' || phase === 'tune' || phase === 'palette';
+	const overlayOpen = phase === 'pick' || phase === 'resume' || phase === 'tune' || phase === 'theme' || phase === 'palette';
 
 	return (
-		<>
+		<ThemeProvider mode={themeMode} resolved={resolvedTheme}>
 			{/* Ink's Static uses position: absolute; width 100% keeps wrapped rows inside the terminal width. */}
 			<Static key={clearSeq} items={items} style={{width: '100%'}}>
 				{item => {
@@ -603,7 +671,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						case 'trace':
 							return <TraceNote key={item.id} branch={item.branch} text={item.text} />;
 						default:
-							return <Note key={item.id} text={item.text} color={item.color} />;
+							return <Note key={item.id} text={item.text} color={item.color} tone={item.tone} />;
 					}
 				}}
 			</Static>
@@ -620,6 +688,18 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						onPick={cmd => {
 							setPhase(ready && engine.current ? 'ready' : 'stopped');
 							runSlash(cmd.name);
+						}}
+						onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')}
+					/>
+				)}
+				{phase === 'theme' && (
+					<ThemePicker
+						current={themeMode}
+						resolved={resolvedTheme}
+						t={t}
+						onPick={picked => {
+							setPhase(ready && engine.current ? 'ready' : 'stopped');
+							applyThemeMode(picked);
 						}}
 						onCancel={() => setPhase(ready && engine.current ? 'ready' : 'stopped')}
 					/>
@@ -658,13 +738,13 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				{tasks.map(task => (
 					<Box key={task.branch} paddingLeft={1} width="100%">
 						<Box flexShrink={0}>
-							<Spinner color={theme.interim} />
-							<Text color={theme.accent}> {task.branch} </Text>
+							<Spinner color={colors.interim} />
+							<Text color={colors.accent}> {task.branch} </Text>
 						</Box>
 						<Box flexShrink={1} minWidth={0}>
 							<Text wrap="truncate-end">
 								{oneLine(task.title)}
-								<Text color={theme.muted}>{steps[task.branch] ? ` · ${oneLine(steps[task.branch]!)}` : ''}</Text>
+								<Text color={colors.muted}>{steps[task.branch] ? ` · ${oneLine(steps[task.branch]!)}` : ''}</Text>
 							</Text>
 						</Box>
 						{taskStarted[task.branch] ? (
@@ -688,12 +768,12 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				)}
 				<Box paddingX={1} justifyContent="space-between" width="100%" overflowX="hidden">
 					<Box flexShrink={1} minWidth={0} marginRight={2}>
-						<Text color={theme.muted} wrap="truncate-end">
+						<Text color={colors.muted} wrap="truncate-end">
 							{t.hints}
 						</Text>
 					</Box>
 					<Box flexShrink={0}>
-						<Text color={theme.muted} wrap="truncate-end">
+						<Text color={colors.muted} wrap="truncate-end">
 							{verbose ? `[${t.verboseBadge}] · ` : ''}
 							{ready ? `${engineLine(ready.llm, tuned.model, tuned.effort, t)} · ` : ''}
 							{tasks.length ? t.open(tasks.length) : t.idle}
@@ -701,7 +781,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 					</Box>
 				</Box>
 			</Box>
-		</>
+		</ThemeProvider>
 	);
 }
 
@@ -717,6 +797,7 @@ const uniq = (xs: string[]) => [...new Set(xs)].slice(0, RECALL);
 const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ').trim();
 
 function Busy({text}: {text: string}) {
+	const colors = useTheme();
 	return (
 		<Box paddingLeft={1} width="100%">
 			<Box flexShrink={0}>
@@ -724,7 +805,7 @@ function Busy({text}: {text: string}) {
 				<Text> </Text>
 			</Box>
 			<Box flexShrink={1} minWidth={0}>
-				<Text color={theme.muted} wrap="truncate-end">
+				<Text color={colors.muted} wrap="truncate-end">
 					{oneLine(text)}
 				</Text>
 			</Box>

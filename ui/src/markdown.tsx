@@ -3,15 +3,16 @@
 // Zero external dependencies; East Asian wide-character aware so Korean + English never overflow.
 import React from 'react';
 import {Box, Text, Transform, useStdout} from 'ink';
+import {DARK_PALETTE, useTheme} from './theme.js';
 
 export const mdColors = {
-	accent: '#7c5cff',
-	subHeading: '#a78bfa',
-	code: '#38bdf8',
-	link: '#60a5fa',
-	quote: 'gray',
-	done: '#16a34a',
-	muted: 'gray',
+	accent: DARK_PALETTE.accent,
+	subHeading: DARK_PALETTE.subHeading,
+	code: DARK_PALETTE.code,
+	link: DARK_PALETTE.link,
+	quote: DARK_PALETTE.quote,
+	done: DARK_PALETTE.final,
+	muted: DARK_PALETTE.muted,
 };
 
 /** Ink's wrap-ansi runs with trim: false, leaving a leading space on soft-wrapped rows; strip it after any ANSI SGR prefix. */
@@ -247,6 +248,7 @@ export function parseBlocks(text: string): Block[] {
 }
 
 function InlineSpan({text, bold, color, italic}: {text: string; bold?: boolean; color?: string; italic?: boolean}) {
+	const colors = useTheme();
 	const tokens = parseInline(text);
 	return (
 		<Transform transform={stripWrapIndent}>
@@ -255,7 +257,7 @@ function InlineSpan({text, bold, color, italic}: {text: string; bold?: boolean; 
 					switch (tok.kind) {
 						case 'code':
 							return (
-								<Text key={idx} color={mdColors.code}>
+								<Text key={idx} color={colors.code}>
 									{tok.text}
 								</Text>
 							);
@@ -273,17 +275,17 @@ function InlineSpan({text, bold, color, italic}: {text: string; bold?: boolean; 
 							);
 						case 'strike':
 							return (
-								<Text key={idx} strikethrough dimColor>
+								<Text key={idx} strikethrough color={colors.muted}>
 									{tok.text}
 								</Text>
 							);
 						case 'link':
 							return (
 								<Text key={idx}>
-									<Text color={mdColors.link} underline>
+									<Text color={colors.link} underline>
 										{tok.label}
 									</Text>
-									<Text color={mdColors.muted}> ({tok.url})</Text>
+									<Text color={colors.muted}> ({tok.url})</Text>
 								</Text>
 							);
 						default:
@@ -328,25 +330,26 @@ function TableBlock({
 		total--;
 	}
 
+	const colors = useTheme();
 	const sepLine = widths.map(w => '─'.repeat(w)).join('─┼─');
 	return (
 		<Box flexDirection="column" flexShrink={1}>
 			<Text>
 				{plainHeaders.map((h, c) => (
 					<React.Fragment key={c}>
-						{c > 0 && <Text color={mdColors.muted}> │ </Text>}
-						<Text bold color={mdColors.accent}>
+						{c > 0 && <Text color={colors.muted}> │ </Text>}
+						<Text bold color={colors.accent}>
 							{padCell(h, widths[c]!, aligns[c] ?? 'left')}
 						</Text>
 					</React.Fragment>
 				))}
 			</Text>
-			<Text color={mdColors.muted}>{sepLine}</Text>
+			<Text color={colors.muted}>{sepLine}</Text>
 			{plainRows.map((row, rIdx) => (
 				<Text key={rIdx}>
 					{row.map((cell, c) => (
 						<React.Fragment key={c}>
-							{c > 0 && <Text color={mdColors.muted}> │ </Text>}
+							{c > 0 && <Text color={colors.muted}> │ </Text>}
 							<Text>{padCell(cell, widths[c]!, aligns[c] ?? 'left')}</Text>
 						</React.Fragment>
 					))}
@@ -360,6 +363,7 @@ const BULLETS = ['•', '◦', '▪', '‣'];
 
 /** Render Markdown cleanly inside an Ink flex row without overflowing terminal width. */
 export function MarkdownText({text, color, inset = 5}: {text: string; color?: string; inset?: number}) {
+	const colors = useTheme();
 	const {stdout} = useStdout();
 	const cols = (stdout as {columns?: number} | undefined)?.columns || 80;
 	const avail = Math.max(20, cols - inset);
@@ -373,12 +377,12 @@ export function MarkdownText({text, color, inset = 5}: {text: string; color?: st
 						return <Text key={idx}> </Text>;
 					case 'hr':
 						return (
-							<Text key={idx} color={mdColors.muted}>
+							<Text key={idx} color={colors.muted}>
 								{'─'.repeat(Math.min(32, avail))}
 							</Text>
 						);
 					case 'heading': {
-						const headingColor = b.level <= 2 ? mdColors.accent : mdColors.subHeading;
+						const headingColor = b.level <= 2 ? colors.accent : colors.subHeading;
 						return (
 							<Box key={idx} flexDirection="column" flexShrink={1}>
 								<InlineSpan text={b.text} bold color={headingColor} />
@@ -392,18 +396,18 @@ export function MarkdownText({text, color, inset = 5}: {text: string; color?: st
 						const bottomRule = '─'.repeat(Math.min(32, avail));
 						return (
 							<Box key={idx} flexDirection="column" flexShrink={1}>
-								<Text color={mdColors.muted}>{topRule}</Text>
+								<Text color={colors.muted}>{topRule}</Text>
 								{b.lines.map((codeLine, lIdx) => (
 									<Box key={lIdx} flexShrink={1}>
 										<Box flexShrink={0}>
-											<Text color={mdColors.muted}>│ </Text>
+											<Text color={colors.muted}>│ </Text>
 										</Box>
 										<Box flexShrink={1}>
-											<Text color={mdColors.code}>{codeLine || ' '}</Text>
+											<Text color={colors.code}>{codeLine || ' '}</Text>
 										</Box>
 									</Box>
 								))}
-								<Text color={mdColors.muted}>{bottomRule}</Text>
+								<Text color={colors.muted}>{bottomRule}</Text>
 							</Box>
 						);
 					}
@@ -413,10 +417,10 @@ export function MarkdownText({text, color, inset = 5}: {text: string; color?: st
 								{b.lines.map((ql, qIdx) => (
 									<Box key={qIdx} flexShrink={1}>
 										<Box flexShrink={0}>
-											<Text color={mdColors.accent}>┃ </Text>
+											<Text color={colors.accent}>┃ </Text>
 										</Box>
 										<Box flexDirection="column" flexShrink={1}>
-											<InlineSpan text={ql} color={mdColors.quote} italic />
+											<InlineSpan text={ql} color={colors.quote} italic />
 										</Box>
 									</Box>
 								))}
@@ -432,7 +436,7 @@ export function MarkdownText({text, color, inset = 5}: {text: string; color?: st
 								: b.ordered
 									? `${b.marker} `
 									: `${BULLETS[b.depth] ?? '•'} `;
-						const markerColor = b.task === true ? mdColors.done : b.task === false ? mdColors.muted : mdColors.accent;
+						const markerColor = b.task === true ? colors.final : b.task === false ? colors.muted : colors.accent;
 						return (
 							<Box key={idx} flexShrink={1}>
 								<Box flexShrink={0}>

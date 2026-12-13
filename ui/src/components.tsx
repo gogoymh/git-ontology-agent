@@ -4,27 +4,25 @@ import {matchCommands, type MatchedCmd} from './commands.js';
 import type {AnswerEvent, BranchesEvent, Connection, Conversation, DiffEvent, PolicyEvent, Ready, StateEvent, StatusEvent, ToolsEvent} from './engine.js';
 import type {Strings} from './i18n.js';
 import {MarkdownText, stripWrapIndent} from './markdown.js';
+import {DARK_PALETTE, THEME_MODES, type ThemeMode, type ThemePalette, useTheme, useThemeState} from './theme.js';
 
-// Colors chosen to read on both dark and light terminals.
-export const theme = {
-	accent: '#7c5cff', // violet: the brand, branches, the prompt
-	interim: '#d97706', // amber: work in progress
-	final: '#16a34a', // green: merged into main
-	error: '#dc2626',
-	code: '#38bdf8',
-	muted: 'gray',
-};
+// Default dark palette export kept for callers outside ThemeProvider; components read live dark/light colors via useTheme().
+export const theme = DARK_PALETTE;
+
+export type NoteTone = 'accent' | 'error' | 'interim' | 'final' | 'muted';
 
 /** Calm non-rotating 3-dot wave loader (no spinning ring). */
 export const WAVE_FRAMES = ['●··', '·●·', '··●', '·●·'];
 
-export function Spinner({color = theme.accent}: {color?: string}) {
+export function Spinner({color}: {color?: string}) {
+	const colors = useTheme();
 	const {frame} = useAnimation({interval: 180});
-	return <Text color={color}>{WAVE_FRAMES[frame % WAVE_FRAMES.length]}</Text>;
+	return <Text color={color ?? colors.accent}>{WAVE_FRAMES[frame % WAVE_FRAMES.length]}</Text>;
 }
 
 /** Live elapsed seconds badge for an active running task. */
 export function Elapsed({since}: {since: number}) {
+	const colors = useTheme();
 	const [secs, setSecs] = useState(() => Math.max(0, Math.floor((Date.now() - since) / 1000)));
 	useEffect(() => {
 		const timer = setInterval(() => {
@@ -35,7 +33,7 @@ export function Elapsed({since}: {since: number}) {
 	}, [since]);
 	if (secs < 1) return null;
 	const label = secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s`;
-	return <Text color={theme.muted}> ({label})</Text>;
+	return <Text color={colors.muted}> ({label})</Text>;
 }
 
 /** Multi-paragraph text that shrinks inside a flex row, preserves blank lines and paragraph indents, and never starts a wrapped line with a stray space. */
@@ -58,14 +56,15 @@ export function WrappedText({text, bold, color}: {text: string; bold?: boolean; 
 
 /** A fork and a merge shaped like a G: the whole idea in three lines. */
 function Mark() {
+	const colors = useTheme();
 	return (
 		<Box flexDirection="column" marginRight={2} flexShrink={0}>
-			<Text color={theme.accent}>●━━╮</Text>
+			<Text color={colors.accent}>●━━╮</Text>
 			<Text>
-				<Text color={theme.accent}>┃ </Text>
-				<Text color={theme.interim}>━━</Text>
+				<Text color={colors.accent}>┃ </Text>
+				<Text color={colors.interim}>━━</Text>
 			</Text>
-			<Text color={theme.accent}>●━━╯</Text>
+			<Text color={colors.accent}>●━━╯</Text>
 		</Box>
 	);
 }
@@ -78,13 +77,14 @@ export function place(ready: Pick<Ready, 'repo' | 'workspace'>): string {
 }
 
 export function Header({ready, t, first}: {ready: Ready; t: Strings; first: boolean}) {
+	const colors = useTheme();
 	const model = ready.model && ready.model !== ready.llm ? ` · ${ready.model}` : '';
 	if (!first) {
 		return (
 			<Box marginTop={1}>
-				<Text color={theme.accent}>◆ </Text>
+				<Text color={colors.accent}>◆ </Text>
 				<Text bold>{t.connected}</Text>
-				<Text color={theme.muted}>
+				<Text color={colors.muted}>
 					{'  '}
 					{ready.llm}
 					{model} · {t.judge} {ready.decision}
@@ -94,17 +94,17 @@ export function Header({ready, t, first}: {ready: Ready; t: Strings; first: bool
 	}
 	return (
 		<Box>
-			<Box borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+			<Box borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
 				<Mark />
 				<Box flexDirection="column" flexShrink={1}>
 					<Text>
 						<Text bold>Git Ontology Agent</Text>
-						<Text color={theme.muted}> v{ready.version}</Text>
+						<Text color={colors.muted}> v{ready.version}</Text>
 					</Text>
-					<Text color={theme.muted}>{t.tagline}</Text>
+					<Text color={colors.muted}>{t.tagline}</Text>
 					<Text>
-						<Text color={theme.accent}>{ready.llm}</Text>
-						<Text color={theme.muted}>
+						<Text color={colors.accent}>{ready.llm}</Text>
+						<Text color={colors.muted}>
 							{model} · {t.judge} {ready.decision} · {place(ready)}
 						</Text>
 					</Text>
@@ -115,13 +115,14 @@ export function Header({ready, t, first}: {ready: Ready; t: Strings; first: bool
 }
 
 export function UserLine({n, text}: {n: number | null; text: string}) {
+	const colors = useTheme();
 	return (
 		<Box marginTop={1}>
 			<Box flexShrink={0}>
-				<Text color={theme.accent} bold>
+				<Text color={colors.accent} bold>
 					{n ? `R${n}` : '↳'}
 				</Text>
-				<Text color={theme.accent}> › </Text>
+				<Text color={colors.accent}> › </Text>
 			</Box>
 			<WrappedText text={text} bold />
 		</Box>
@@ -129,8 +130,9 @@ export function UserLine({n, text}: {n: number | null; text: string}) {
 }
 
 export function AnswerLine({a, t}: {a: AnswerEvent; t: Strings}) {
+	const colors = useTheme();
 	const final = a.kind === 'final';
-	const color = final ? theme.final : theme.interim;
+	const color = final ? colors.final : colors.interim;
 	const rel = a.relation ? ` · ${a.relation} ${a.relation_name}` : '';
 	return (
 		<Box flexDirection="column" paddingLeft={3}>
@@ -141,7 +143,7 @@ export function AnswerLine({a, t}: {a: AnswerEvent; t: Strings}) {
 				<MarkdownText text={a.text} />
 			</Box>
 			<Box paddingLeft={2}>
-				<Text color={theme.muted}>
+				<Text color={colors.muted}>
 					{final ? t.final : t.interim} · {a.source}
 					{rel}
 				</Text>
@@ -150,18 +152,21 @@ export function AnswerLine({a, t}: {a: AnswerEvent; t: Strings}) {
 	);
 }
 
-export function Note({text, color}: {text: string; color?: string}) {
+export function Note({text, color, tone}: {text: string; color?: string; tone?: NoteTone}) {
+	const colors = useTheme();
+	const resolved = color ?? (tone ? colors[tone] : colors.muted);
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<WrappedText text={text} color={color ?? theme.muted} />
+			<WrappedText text={text} color={resolved} />
 		</Box>
 	);
 }
 
 export function TraceNote({branch, text}: {branch: string; text: string}) {
+	const colors = useTheme();
 	return (
 		<Box paddingLeft={5}>
-			<Text color={theme.muted} wrap="truncate-end">
+			<Text color={colors.muted} wrap="truncate-end">
 				↳ {branch ? `${branch} · ` : ''}
 				{text}
 			</Text>
@@ -169,47 +174,48 @@ export function TraceNote({branch, text}: {branch: string; text: string}) {
 	);
 }
 
-function claimBadge(status: string): {icon: string; color: string} {
+function claimBadge(status: string, colors: ThemePalette): {icon: string; color: string} {
 	switch (status) {
 		case 'confirmed':
-			return {icon: '●', color: theme.final};
+			return {icon: '●', color: colors.final};
 		case 'in_progress':
-			return {icon: '◐', color: theme.interim};
+			return {icon: '◐', color: colors.interim};
 		case 'conflict':
-			return {icon: '⚠', color: theme.error};
+			return {icon: '⚠', color: colors.error};
 		case 'superseded':
-			return {icon: '↺', color: theme.muted};
+			return {icon: '↺', color: colors.muted};
 		default:
-			return {icon: '○', color: theme.muted};
+			return {icon: '○', color: colors.muted};
 	}
 }
 
 /** Structured ontology inspector card rendered for `/state [ref]`. */
 export function StateCard({state, t}: {state: StateEvent; t: Strings}) {
+	const colors = useTheme();
 	const claims = state.claims.filter(c => c.type !== 'Progress');
 	const policyText = Object.entries(state.policy)
 		.map(([k, v]) => `${k}=${v}`)
 		.join(' · ');
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
 				<Text>
-					<Text color={theme.accent} bold>
+					<Text color={colors.accent} bold>
 						◆ {t.stateTitle}
 					</Text>
-					<Text color={theme.muted}>
+					<Text color={colors.muted}>
 						{' '}
 						· {state.ref}@{state.sha.slice(0, 7)}
 					</Text>
 				</Text>
 				{claims.length === 0 ? (
 					<Box marginTop={1}>
-						<Text color={theme.muted}>{t.stateEmpty}</Text>
+						<Text color={colors.muted}>{t.stateEmpty}</Text>
 					</Box>
 				) : (
 					<Box flexDirection="column" marginTop={1}>
 						{claims.map(c => {
-							const badge = claimBadge(c.status);
+							const badge = claimBadge(c.status, colors);
 							const deps = c.depends_on?.length ? ` ← ${c.depends_on.join(', ')}` : '';
 							const val = c.value === undefined || c.value === null ? '' : String(c.value);
 							return (
@@ -220,17 +226,17 @@ export function StateCard({state, t}: {state: StateEvent; t: Strings}) {
 										</Box>
 										<Box flexShrink={1}>
 											<Text>
-												<Text color={theme.code}>{c.id}</Text>
-												<Text color={theme.muted}> [{c.type}]</Text>
+												<Text color={colors.code}>{c.id}</Text>
+												<Text color={colors.muted}> [{c.type}]</Text>
 												{val ? <Text> {val}</Text> : null}
-												{c.from ? <Text color={theme.muted}> ({c.from})</Text> : null}
-												{deps ? <Text color={theme.muted}>{deps}</Text> : null}
+												{c.from ? <Text color={colors.muted}> ({c.from})</Text> : null}
+												{deps ? <Text color={colors.muted}>{deps}</Text> : null}
 											</Text>
 										</Box>
 									</Box>
 									{c.check ? (
 										<Box paddingLeft={2}>
-											<Text color={theme.muted}>check: {c.check}</Text>
+											<Text color={colors.muted}>check: {c.check}</Text>
 										</Box>
 									) : null}
 								</Box>
@@ -239,12 +245,12 @@ export function StateCard({state, t}: {state: StateEvent; t: Strings}) {
 					</Box>
 				)}
 				<Box marginTop={1} flexDirection="column">
-					<Text color={theme.muted}>
+					<Text color={colors.muted}>
 						{t.stateOpen}: {state.open.length ? state.open.join(', ') : t.statusNone} · {t.stateCancelled}:{' '}
 						{state.cancelled.length ? state.cancelled.join(', ') : t.statusNone}
 					</Text>
 					{policyText ? (
-						<Text color={theme.muted}>
+						<Text color={colors.muted}>
 							{t.statePolicy}: {policyText}
 						</Text>
 					) : null}
@@ -256,6 +262,8 @@ export function StateCard({state, t}: {state: StateEvent; t: Strings}) {
 
 /** Live agent cockpit card rendered for `/status`. */
 export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: boolean; t: Strings}) {
+	const themeState = useThemeState();
+	const colors = themeState.palette;
 	const modelPart = status.model && status.model !== status.llm ? ` · ${status.model}` : '';
 	const effortPart = status.effort ? ` · ${t.effort} ${status.effort}` : '';
 	const policyText = Object.entries(status.policy)
@@ -268,14 +276,18 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 		: t.statusReadOnly;
 	const toolList = status.tools ?? [];
 	const mcpList = status.mcp ?? [];
+	const themeLabel =
+		themeState.mode === 'auto'
+			? `${t.themeModeLabel(themeState.resolved)} (${themeState.mode})`
+			: t.themeModeLabel(themeState.mode);
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
 				<Text>
-					<Text color={theme.accent} bold>
+					<Text color={colors.accent} bold>
 						◆ {t.statusTitle}
 					</Text>
-					<Text color={theme.muted}>
+					<Text color={colors.muted}>
 						{' '}
 						v{status.version} · main@{status.head}
 						{verbose ? ` · ${t.verboseBadge}` : ''}
@@ -283,8 +295,8 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 				</Text>
 				<Box flexDirection="column" marginTop={1}>
 					<Text>
-						<Text color={theme.muted}>{t.statusProvider}: </Text>
-						<Text color={theme.accent} bold>
+						<Text color={colors.muted}>{t.statusProvider}: </Text>
+						<Text color={colors.accent} bold>
 							{status.llm}
 						</Text>
 						<Text>
@@ -293,43 +305,47 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 						</Text>
 					</Text>
 					<Text>
-						<Text color={theme.muted}>{t.statusWorkspace}: </Text>
-						<Text color={theme.code}>{status.workspace || status.repo}</Text>
-						<Text color={theme.muted}> ({modeLabel})</Text>
+						<Text color={colors.muted}>{t.statusWorkspace}: </Text>
+						<Text color={colors.code}>{status.workspace || status.repo}</Text>
+						<Text color={colors.muted}> ({modeLabel})</Text>
 					</Text>
 					{toolList.length ? (
 						<Text>
-							<Text color={theme.muted}>{t.statusTools}: </Text>
+							<Text color={colors.muted}>{t.statusTools}: </Text>
 							<Text>{toolList.join(', ')}</Text>
 						</Text>
 					) : null}
 					<Text>
-						<Text color={theme.muted}>{t.statusMcp}: </Text>
+						<Text color={colors.muted}>{t.statusMcp}: </Text>
 						<Text>{mcpList.length ? mcpList.map(m => m.name).join(', ') : t.statusNone}</Text>
 					</Text>
 					<Text>
-						<Text color={theme.muted}>{t.statusRules}: </Text>
+						<Text color={colors.muted}>{t.statusRules}: </Text>
 						<Text>{status.agents_md.length ? status.agents_md.join(', ') : t.statusNone}</Text>
-						<Text color={theme.muted}> · {t.statusSkills}: </Text>
+						<Text color={colors.muted}> · {t.statusSkills}: </Text>
 						<Text>{status.skills.join(', ')}</Text>
 					</Text>
 					<Text>
-						<Text color={theme.muted}>{t.statusClaims}: </Text>
-						<Text color={theme.final}>● {status.claims.confirmed}</Text>
-						<Text color={theme.muted}> · </Text>
-						<Text color={theme.interim}>◐ {status.claims.in_progress}</Text>
-						<Text color={theme.muted}> · </Text>
-						<Text color={status.claims.conflict ? theme.error : theme.muted}>⚠ {status.claims.conflict}</Text>
-						<Text color={theme.muted}> · total {status.claims.total} ({t.requests(status.requests)})</Text>
+						<Text color={colors.muted}>{t.statusClaims}: </Text>
+						<Text color={colors.final}>● {status.claims.confirmed}</Text>
+						<Text color={colors.muted}> · </Text>
+						<Text color={colors.interim}>◐ {status.claims.in_progress}</Text>
+						<Text color={colors.muted}> · </Text>
+						<Text color={status.claims.conflict ? colors.error : colors.muted}>⚠ {status.claims.conflict}</Text>
+						<Text color={colors.muted}> · total {status.claims.total} ({t.requests(status.requests)})</Text>
 					</Text>
 					<Text>
-						<Text color={theme.muted}>{t.statusBranches}: </Text>
+						<Text color={colors.muted}>{t.statusBranches}: </Text>
 						<Text>{status.open.length ? status.open.map(o => o.branch).join(', ') : t.idle}</Text>
-						{status.cancelled.length ? <Text color={theme.muted}> · cancelled {status.cancelled.length}</Text> : null}
+						{status.cancelled.length ? <Text color={colors.muted}> · cancelled {status.cancelled.length}</Text> : null}
 					</Text>
 					<Text>
-						<Text color={theme.muted}>{t.statusPolicy}: </Text>
+						<Text color={colors.muted}>{t.statusPolicy}: </Text>
 						<Text>{policyText}</Text>
+					</Text>
+					<Text>
+						<Text color={colors.muted}>{t.statusTheme}: </Text>
+						<Text>{themeLabel}</Text>
 					</Text>
 				</Box>
 			</Box>
@@ -339,6 +355,7 @@ export function StatusCard({status, verbose, t}: {status: StatusEvent; verbose: 
 
 /** Tools & MCP inspector card rendered for `/tools` and `/mcp`. */
 export function ToolsCard({info, t}: {info: ToolsEvent; t: Strings}) {
+	const colors = useTheme();
 	const modeLabel = info.writes
 		? info.guarded
 			? t.statusReadWriteGuarded
@@ -346,32 +363,32 @@ export function ToolsCard({info, t}: {info: ToolsEvent; t: Strings}) {
 		: t.statusReadOnly;
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
 				<Text>
-					<Text color={theme.accent} bold>
+					<Text color={colors.accent} bold>
 						◆ {t.toolsTitle}
 					</Text>
-					<Text color={theme.muted}>
+					<Text color={colors.muted}>
 						{' '}
 						· {modeLabel} · {t.toolsChecks}: {info.checks ? t.toolsOn : t.toolsOff}
 					</Text>
 				</Text>
 				<Box flexDirection="column" marginTop={1}>
 					<Text>
-						<Text color={theme.muted}>{t.toolsBuiltIn}: </Text>
+						<Text color={colors.muted}>{t.toolsBuiltIn}: </Text>
 						<Text>{info.tools.join(', ')}</Text>
 					</Text>
 					<Text>
-						<Text color={theme.muted}>{t.toolsMcp}: </Text>
-						{info.mcp.length === 0 ? <Text color={theme.muted}>{t.toolsNoMcp}</Text> : null}
+						<Text color={colors.muted}>{t.toolsMcp}: </Text>
+						{info.mcp.length === 0 ? <Text color={colors.muted}>{t.toolsNoMcp}</Text> : null}
 					</Text>
 					{info.mcp.map(m => (
 						<Box key={m.name} paddingLeft={2}>
 							<Text>
-								<Text color={theme.final}>● </Text>
-								<Text color={theme.code}>{m.name}</Text>
-								<Text color={theme.muted}> ({m.transport}) </Text>
-								<Text color={theme.muted}>{m.summary}</Text>
+								<Text color={colors.final}>● </Text>
+								<Text color={colors.code}>{m.name}</Text>
+								<Text color={colors.muted}> ({m.transport}) </Text>
+								<Text color={colors.muted}>{m.summary}</Text>
 							</Text>
 						</Box>
 					))}
@@ -383,43 +400,44 @@ export function ToolsCard({info, t}: {info: ToolsEvent; t: Strings}) {
 
 /** Branches card rendered for `/branches`. */
 export function BranchesCard({branches, t}: {branches: BranchesEvent; t: Strings}) {
+	const colors = useTheme();
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
-				<Text color={theme.accent} bold>
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
+				<Text color={colors.accent} bold>
 					◆ {t.branchesTitle}
 				</Text>
 				<Box flexDirection="column" marginTop={1}>
 					<Text>
-						<Text color={theme.final} bold>
+						<Text color={colors.final} bold>
 							● main
 						</Text>
-						<Text color={theme.muted}>
+						<Text color={colors.muted}>
 							{' '}
 							@{branches.main.sha} · {branches.main.claims} claims · {branches.main.subject}
 						</Text>
 					</Text>
 					<Box marginTop={1} flexDirection="column">
-						<Text color={theme.muted}>{t.branchesOpen}</Text>
+						<Text color={colors.muted}>{t.branchesOpen}</Text>
 						{branches.open.length === 0 ? (
-							<Text color={theme.muted}>  {t.branchesNone}</Text>
+							<Text color={colors.muted}>  {t.branchesNone}</Text>
 						) : (
 							branches.open.map(b => (
 								<Text key={b.branch}>
 									{'  '}
-									<Text color={theme.interim}>◐ {b.branch}</Text>
-									<Text color={theme.muted}> @{b.sha} · </Text>
+									<Text color={colors.interim}>◐ {b.branch}</Text>
+									<Text color={colors.muted}> @{b.sha} · </Text>
 									<Text>{b.title}</Text>
-									{b.check_blocked ? <Text color={theme.error}> [check failed]</Text> : null}
+									{b.check_blocked ? <Text color={colors.error}> [check failed]</Text> : null}
 								</Text>
 							))
 						)}
 					</Box>
 					{branches.cancelled.length > 0 && (
 						<Box marginTop={1} flexDirection="column">
-							<Text color={theme.muted}>{t.branchesCancelled}</Text>
+							<Text color={colors.muted}>{t.branchesCancelled}</Text>
 							{branches.cancelled.map(b => (
-								<Text key={b.branch} color={theme.muted}>
+								<Text key={b.branch} color={colors.muted}>
 									{'  '}✕ {b.branch} @{b.sha} · {b.subject}
 								</Text>
 							))}
@@ -433,52 +451,53 @@ export function BranchesCard({branches, t}: {branches: BranchesEvent; t: Strings
 
 /** Claim diff card rendered for `/diff [ref]`. */
 export function DiffCard({diff, t}: {diff: DiffEvent; t: Strings}) {
+	const colors = useTheme();
 	const empty = diff.added.length === 0 && diff.changed.length === 0 && diff.removed.length === 0;
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
 				<Text>
-					<Text color={theme.accent} bold>
+					<Text color={colors.accent} bold>
 						◆ {t.diffTitle}
 					</Text>
-					<Text color={theme.muted}>
+					<Text color={colors.muted}>
 						{' '}
 						· {diff.ref} ({diff.base ? `${diff.base}..${diff.head}` : diff.head})
 					</Text>
 				</Text>
-				{diff.subject ? <Text color={theme.muted}>{diff.subject}</Text> : null}
+				{diff.subject ? <Text color={colors.muted}>{diff.subject}</Text> : null}
 				<Box flexDirection="column" marginTop={1}>
 					{empty ? (
-						<Text color={theme.muted}>{t.diffEmpty}</Text>
+						<Text color={colors.muted}>{t.diffEmpty}</Text>
 					) : (
 						<>
 							{diff.added.map(c => (
 								<Text key={`+${c.id}`}>
-									<Text color={theme.final} bold>
+									<Text color={colors.final} bold>
 										+{' '}
 									</Text>
-									<Text color={theme.code}>{c.id}</Text>
-									<Text color={theme.muted}> [{c.type}] </Text>
+									<Text color={colors.code}>{c.id}</Text>
+									<Text color={colors.muted}> [{c.type}] </Text>
 									<Text>{String(c.value ?? '')}</Text>
 								</Text>
 							))}
 							{diff.changed.map(c => (
 								<Text key={`~${c.id}`}>
-									<Text color={theme.interim} bold>
+									<Text color={colors.interim} bold>
 										~{' '}
 									</Text>
-									<Text color={theme.code}>{c.id}</Text>
-									<Text color={theme.muted}>: {String(c.old_value ?? '')} → </Text>
+									<Text color={colors.code}>{c.id}</Text>
+									<Text color={colors.muted}>: {String(c.old_value ?? '')} → </Text>
 									<Text>{String(c.new_value ?? '')}</Text>
 								</Text>
 							))}
 							{diff.removed.map(c => (
 								<Text key={`-${c.id}`}>
-									<Text color={theme.error} bold>
+									<Text color={colors.error} bold>
 										-{' '}
 									</Text>
-									<Text color={theme.code}>{c.id}</Text>
-									<Text color={theme.muted}> {String(c.value ?? '')}</Text>
+									<Text color={colors.code}>{c.id}</Text>
+									<Text color={colors.muted}> {String(c.value ?? '')}</Text>
 								</Text>
 							))}
 						</>
@@ -491,25 +510,26 @@ export function DiffCard({diff, t}: {diff: DiffEvent; t: Strings}) {
 
 /** Policy card rendered for `/policy`. */
 export function PolicyCard({policy, t}: {policy: PolicyEvent; t: Strings}) {
+	const colors = useTheme();
 	return (
 		<Box paddingLeft={3} marginTop={1}>
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1}>
-				<Text color={theme.accent} bold>
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1}>
+				<Text color={colors.accent} bold>
 					◆ {t.policyTitle}
 				</Text>
 				<Box flexDirection="column" marginTop={1}>
 					{Object.entries(policy.policy).map(([k, v]) => (
 						<Text key={k}>
-							<Text color={theme.code}>{k}</Text>
-							<Text color={theme.muted}>: </Text>
-							<Text bold color={policy.changed === k ? theme.final : undefined}>
+							<Text color={colors.code}>{k}</Text>
+							<Text color={colors.muted}>: </Text>
+							<Text bold color={policy.changed === k ? colors.final : undefined}>
 								{v}
 							</Text>
 						</Text>
 					))}
 				</Box>
 				<Box marginTop={1}>
-					<Text color={theme.muted}>{t.policyHint}</Text>
+					<Text color={colors.muted}>{t.policyHint}</Text>
 				</Box>
 			</Box>
 		</Box>
@@ -518,10 +538,11 @@ export function PolicyCard({policy, t}: {policy: PolicyEvent; t: Strings}) {
 
 /** The clarifying question still waiting for a reply, pinned right above the prompt that answers it. */
 export function Asked({n, question}: {n: number; question: string}) {
+	const colors = useTheme();
 	return (
 		<Box paddingLeft={1}>
 			<Box flexShrink={0}>
-				<Text color={theme.interim} bold>
+				<Text color={colors.interim} bold>
 					? R{n}{' '}
 				</Text>
 			</Box>
@@ -532,6 +553,7 @@ export function Asked({n, question}: {n: number; question: string}) {
 
 /** Interactive fuzzy command palette (`Ctrl+P` or `/palette`). */
 export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd: MatchedCmd) => void; onCancel: () => void}) {
+	const colors = useTheme();
 	const [query, setQuery] = useState('');
 	const [idx, setIdx] = useState(0);
 	const matches = matchCommands(query, t, 10);
@@ -559,14 +581,14 @@ export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd:
 
 	return (
 		<Box width="100%" overflowX="hidden">
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1} overflowX="hidden">
 			<Text bold wrap="truncate-end">
-				<Text color={theme.accent}>◆ </Text>
+				<Text color={colors.accent}>◆ </Text>
 				{t.paletteTitle}
 			</Text>
 			<Box marginTop={1}>
 				<Box flexShrink={0}>
-					<Text color={theme.accent}>› </Text>
+					<Text color={colors.accent}>› </Text>
 				</Box>
 				<Box flexShrink={1} minWidth={0}>
 					{query ? (
@@ -577,30 +599,30 @@ export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd:
 					) : (
 						<Text wrap="truncate-end">
 							<Text inverse> </Text>
-							<Text color={theme.muted}>{t.palettePlaceholder}</Text>
+							<Text color={colors.muted}>{t.palettePlaceholder}</Text>
 						</Text>
 					)}
 				</Box>
 			</Box>
 			<Box flexDirection="column" marginTop={1}>
 				{matches.length === 0 ? (
-					<Text color={theme.muted}>  {t.paletteEmpty}</Text>
+					<Text color={colors.muted}>  {t.paletteEmpty}</Text>
 				) : (
 					matches.map((c, k) => {
 						const on = k === safeIdx;
 						return (
 							<Box key={c.name}>
 								<Box flexShrink={0}>
-									<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+									<Text color={colors.accent}>{on ? '❯ ' : '  '}</Text>
 								</Box>
 								<Box width={22} flexShrink={0}>
-									<Text bold={on} color={on ? theme.accent : theme.code} wrap="truncate-end">
+									<Text bold={on} color={on ? colors.accent : colors.code} wrap="truncate-end">
 										{c.name}
 										{c.args ? ` ${c.args}` : ''}
 									</Text>
 								</Box>
 								<Box flexShrink={1} minWidth={0}>
-									<Text color={on ? undefined : theme.muted} wrap="truncate-end">
+									<Text color={on ? undefined : colors.muted} wrap="truncate-end">
 										{c.desc}
 										{c.shortcut ? ` (${c.shortcut})` : ''}
 									</Text>
@@ -611,7 +633,7 @@ export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd:
 				)}
 			</Box>
 			<Box marginTop={1}>
-				<Text color={theme.muted} wrap="truncate-end">{t.paletteHint}</Text>
+				<Text color={colors.muted} wrap="truncate-end">{t.paletteHint}</Text>
 			</Box>
 			</Box>
 		</Box>
@@ -636,6 +658,7 @@ export function Prompt({
 	t?: Strings;
 	onShortcut?: (cmd: string) => void;
 }) {
+	const colors = useTheme();
 	const [value, setValue] = useState('');
 	const [cursor, setCursor] = useState(0);
 	const [back, setBack] = useState(-1);
@@ -767,9 +790,9 @@ export function Prompt({
 
 	return (
 		<Box flexDirection="column" width="100%">
-			<Box borderStyle="round" borderColor={!active ? theme.muted : reply ? theme.interim : theme.accent} paddingX={1}>
+			<Box borderStyle="round" borderColor={!active ? colors.muted : reply ? colors.interim : colors.border} paddingX={1}>
 				<Box flexShrink={0}>
-					<Text color={reply ? theme.interim : theme.accent}>{reply ? '↳ › ' : '› '}</Text>
+					<Text color={reply ? colors.interim : colors.accent}>{reply ? '↳ › ' : '› '}</Text>
 				</Box>
 				<Box flexDirection="column" flexShrink={1} minWidth={0}>
 					{value ? (
@@ -787,7 +810,7 @@ export function Prompt({
 					) : (
 						<Text>
 							<Text inverse> </Text>
-							<Text color={theme.muted}>{placeholder}</Text>
+							<Text color={colors.muted}>{placeholder}</Text>
 						</Text>
 					)}
 				</Box>
@@ -799,23 +822,23 @@ export function Prompt({
 						return (
 							<Box key={c.name}>
 								<Box flexShrink={0}>
-									<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+									<Text color={colors.accent}>{on ? '❯ ' : '  '}</Text>
 								</Box>
 								<Box width={20} flexShrink={0}>
-									<Text bold={on} color={on ? theme.accent : theme.code} wrap="truncate-end">
+									<Text bold={on} color={on ? colors.accent : colors.code} wrap="truncate-end">
 										{c.name}
 										{c.args ? ` ${c.args}` : ''}
 									</Text>
 								</Box>
 								<Box flexShrink={1} minWidth={0}>
-									<Text color={on ? undefined : theme.muted} wrap="truncate-end">
+									<Text color={on ? undefined : colors.muted} wrap="truncate-end">
 										{c.desc}
 									</Text>
 								</Box>
 							</Box>
 						);
 					})}
-					<Text color={theme.muted} wrap="truncate-end">  {t.slashHint}</Text>
+					<Text color={colors.muted} wrap="truncate-end">  {t.slashHint}</Text>
 				</Box>
 			)}
 		</Box>
@@ -830,6 +853,7 @@ export function Picker({connections, initial, t, onPick, onCancel}: {
 	onPick: (c: Connection) => void;
 	onCancel?: () => void;
 }) {
+	const colors = useTheme();
 	const ready = connections.filter(c => c.ready);
 	const [i, setI] = useState(Math.max(0, ready.findIndex(c => c.id === initial)));
 	useInput((_input, key) => {
@@ -846,14 +870,14 @@ export function Picker({connections, initial, t, onPick, onCancel}: {
 	const chosen = ready[i]?.id;
 	return (
 		<Box width="100%" overflowX="hidden">
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1} overflowX="hidden">
 			<Text bold wrap="truncate-end">
-				<Text color={theme.accent}>◆ </Text>
+				<Text color={colors.accent}>◆ </Text>
 				{t.pickTitle}
 			</Text>
 			{groups.map(([kind, title]) => (
 				<Box key={kind} flexDirection="column" marginTop={1}>
-					<Text color={theme.muted} wrap="truncate-end">{title}</Text>
+					<Text color={colors.muted} wrap="truncate-end">{title}</Text>
 					{connections
 						.filter(c => c.kind === kind)
 						.map(c => {
@@ -861,16 +885,16 @@ export function Picker({connections, initial, t, onPick, onCancel}: {
 							return (
 								<Box key={c.id}>
 									<Box flexShrink={0}>
-										<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
-										<Text color={c.ready ? theme.final : theme.muted}>{c.ready ? '● ' : '○ '}</Text>
+										<Text color={colors.accent}>{on ? '❯ ' : '  '}</Text>
+										<Text color={c.ready ? colors.final : colors.muted}>{c.ready ? '● ' : '○ '}</Text>
 									</Box>
 									<Box width={12} flexShrink={0}>
-										<Text bold={on} color={c.ready ? undefined : theme.muted} wrap="truncate-end">
+										<Text bold={on} color={c.ready ? undefined : colors.muted} wrap="truncate-end">
 											{c.label}
 										</Text>
 									</Box>
 									<Box flexShrink={1} minWidth={0}>
-										<Text color={theme.muted} wrap="truncate-end">{c.detail}</Text>
+										<Text color={colors.muted} wrap="truncate-end">{c.detail}</Text>
 									</Box>
 								</Box>
 							);
@@ -878,8 +902,8 @@ export function Picker({connections, initial, t, onPick, onCancel}: {
 				</Box>
 			))}
 			<Box marginTop={1} flexDirection="column">
-				<Text color={theme.muted} wrap="truncate-end">{t.signInHelp}</Text>
-				<Text color={theme.muted} wrap="truncate-end">{t.pickHint}</Text>
+				<Text color={colors.muted} wrap="truncate-end">{t.signInHelp}</Text>
+				<Text color={colors.muted} wrap="truncate-end">{t.pickHint}</Text>
 			</Box>
 			</Box>
 		</Box>
@@ -893,6 +917,7 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 	onPick: (c: Conversation) => void;
 	onCancel: () => void;
 }) {
+	const colors = useTheme();
 	const [i, setI] = useState(0);
 	const n = conversations.length;
 	useInput((_input, key) => {
@@ -904,9 +929,9 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 	const now = Date.now() / 1000;
 	return (
 		<Box width="100%" overflowX="hidden">
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1} overflowX="hidden">
 			<Text bold wrap="truncate-end">
-				<Text color={theme.accent}>◆ </Text>
+				<Text color={colors.accent}>◆ </Text>
 				{t.resumeTitle}
 			</Text>
 			<Box flexDirection="column" marginTop={1}>
@@ -915,15 +940,15 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 					return (
 						<Box key={c.repo}>
 							<Box flexShrink={0}>
-								<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+								<Text color={colors.accent}>{on ? '❯ ' : '  '}</Text>
 							</Box>
 							<Box width={4} flexShrink={0}>
-								<Text color={theme.muted}>{k + 1}</Text>
+								<Text color={colors.muted}>{k + 1}</Text>
 							</Box>
 							<Box flexShrink={1} minWidth={0}>
 								<Text wrap="truncate-end" bold={on}>
 									{c.title || t.untitled}
-									<Text color={theme.muted}>
+									<Text color={colors.muted}>
 										{'  '}
 										{t.ago(now - c.updated)} · {t.requests(c.requests)}
 									</Text>
@@ -934,7 +959,7 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 				})}
 			</Box>
 			<Box marginTop={1}>
-				<Text color={theme.muted} wrap="truncate-end">{t.resumeHint}</Text>
+				<Text color={colors.muted} wrap="truncate-end">{t.resumeHint}</Text>
 			</Box>
 			</Box>
 		</Box>
@@ -951,6 +976,7 @@ export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: 
 	onPick: (choice: string) => void;
 	onCancel: () => void;
 }) {
+	const colors = useTheme();
 	const [i, setI] = useState(Math.max(0, choices.indexOf(current)));
 	const n = choices.length;
 	useInput((_input, key) => {
@@ -961,11 +987,11 @@ export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: 
 	});
 	return (
 		<Box width="100%" overflowX="hidden">
-			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1} overflowX="hidden">
 			<Text bold wrap="truncate-end">
-				<Text color={theme.accent}>◆ </Text>
+				<Text color={colors.accent}>◆ </Text>
 				{title}
-				<Text color={theme.muted}> · {llm}</Text>
+				<Text color={colors.muted}> · {llm}</Text>
 			</Text>
 			<Box flexDirection="column" marginTop={1}>
 				{choices.map((c, k) => {
@@ -974,16 +1000,16 @@ export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: 
 					return (
 						<Box key={c}>
 							<Box flexShrink={0}>
-								<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
-								<Text color={active ? theme.final : theme.muted}>{active ? '● ' : '○ '}</Text>
+								<Text color={colors.accent}>{on ? '❯ ' : '  '}</Text>
+								<Text color={active ? colors.final : colors.muted}>{active ? '● ' : '○ '}</Text>
 							</Box>
 							<Box flexShrink={1} minWidth={0}>
 								<Text wrap="truncate-end">
-									<Text bold={on} color={on ? theme.accent : undefined}>
+									<Text bold={on} color={on ? colors.accent : undefined}>
 										{c}
 									</Text>
 									{active && (
-										<Text color={theme.muted}>
+										<Text color={colors.muted}>
 											{'  '}
 											{t.current}
 										</Text>
@@ -995,8 +1021,67 @@ export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: 
 				})}
 			</Box>
 			<Box marginTop={1}>
-				<Text color={theme.muted} wrap="truncate-end">{t.tuneHint}</Text>
+				<Text color={colors.muted} wrap="truncate-end">{t.tuneHint}</Text>
 			</Box>
+			</Box>
+		</Box>
+	);
+}
+
+/** Interactive dark / light (white) / auto theme picker rendered for `/theme`. */
+export function ThemePicker({current, resolved, t, onPick, onCancel}: {
+	current: ThemeMode;
+	resolved: 'dark' | 'light';
+	t: Strings;
+	onPick: (mode: ThemeMode) => void;
+	onCancel: () => void;
+}) {
+	const colors = useTheme();
+	const choices = THEME_MODES;
+	const [i, setI] = useState(Math.max(0, choices.indexOf(current)));
+	const n = choices.length;
+	useInput((_input, key) => {
+		if (key.upArrow || (key.tab && key.shift)) setI(x => (x - 1 + n) % n);
+		else if (key.downArrow || key.tab) setI(x => (x + 1) % n);
+		else if (key.return && choices[i]) onPick(choices[i]!);
+		else if (key.escape) onCancel();
+	});
+	return (
+		<Box width="100%" overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={1} flexShrink={1} overflowX="hidden">
+				<Text bold wrap="truncate-end">
+					<Text color={colors.accent}>◆ </Text>
+					{t.themeTitle}
+					<Text color={colors.muted}> · {t.themeModeLabel(resolved)}</Text>
+				</Text>
+				<Box flexDirection="column" marginTop={1}>
+					{choices.map((mode, k) => {
+						const on = k === i;
+						const active = mode === current;
+						return (
+							<Box key={mode}>
+								<Box flexShrink={0}>
+									<Text color={colors.accent}>{on ? '❯ ' : '  '}</Text>
+									<Text color={active ? colors.final : colors.muted}>{active ? '● ' : '○ '}</Text>
+								</Box>
+								<Box width={8} flexShrink={0}>
+									<Text bold={on} color={on ? colors.accent : undefined} wrap="truncate-end">
+										{mode}
+									</Text>
+								</Box>
+								<Box flexShrink={1} minWidth={0}>
+									<Text color={colors.muted} wrap="truncate-end">
+										{t.themeModeLabel(mode)}
+										{active ? `  ${t.current}` : ''}
+									</Text>
+								</Box>
+							</Box>
+						);
+					})}
+				</Box>
+				<Box marginTop={1}>
+					<Text color={colors.muted} wrap="truncate-end">{t.themeHint}</Text>
+				</Box>
 			</Box>
 		</Box>
 	);

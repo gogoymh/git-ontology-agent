@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, connect, env, i18n, log, mock, oauth, recent, term, tuning
+from . import __version__, connect, env, i18n, log, mock, oauth, recent, term, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
 from .llm import PROVIDERS as LLMS
@@ -53,8 +53,29 @@ def _tty() -> bool:
     return bool(getattr(sys.stdout, "isatty", lambda: False)()) and not os.environ.get("NO_COLOR")
 
 
+_CODE_TO_ROLE = {
+    "2": ("muted", False),
+    "31": ("error", False),
+    "1;31": ("error", True),
+    "32": ("final", False),
+    "1;32": ("final", True),
+    "33": ("interim", False),
+    "1;33": ("interim", True),
+    "35": ("accent", False),
+    "1;35": ("accent", True),
+    "36": ("code", False),
+    "1;36": ("accent", True),
+}
+
+
 def _c(code: str, s: str) -> str:
-    return f"\033[{code}m{s}\033[0m" if _tty() else s
+    if not _tty():
+        return s
+    mapped = _CODE_TO_ROLE.get(code)
+    if mapped is not None:
+        role, bold = mapped
+        return theme.style(s, role, color=True, bold=bold)
+    return f"\033[{code}m{s}\033[0m"
 
 
 def _cols() -> int:
@@ -258,6 +279,7 @@ HELP = (("/clear", "start a fresh conversation (archives the old one for /resume
         ("/tools", "show active built-in tools and connected MCP servers (alias /mcp)"),
         ("/model", "list models · /model <name> switches the next request"),
         ("/effort", "list effort levels · /effort <level> switches the next request"),
+        ("/theme", "switch dark/light/auto color theme (/theme [auto|dark|light])"),
         ("/logout", "sign out of Claude Code or Codex (/logout [claude|codex])"),
         ("/help", "these commands"))
 
@@ -277,15 +299,33 @@ def _choices(title: str, items: List[str], current: str) -> None:
 
 
 def _slash(agent: Agent, line: str) -> bool:
-    """`/model`, `/effort`, `/logout` and `/help` typed into the chat; anything else is a message for the agent.
+    """`/model`, `/effort`, `/theme`, `/logout` and `/help` typed into the chat; anything else is a message for the agent.
     A change lands on the LLM every skill shares, so the next call's argv carries it, and is saved for the next run."""
     word, _, arg = line.strip().partition(" ")
     cmd, arg = word.lower(), arg.strip()
-    if cmd not in ("/model", "/effort", "/logout", "/tools", "/mcp", "/help", "/?"):
+    if cmd not in ("/model", "/effort", "/theme", "/logout", "/tools", "/mcp", "/help", "/?"):
         return False
     _live.clear()
     llm = agent.llm
     _log.info("chat command %s %s (engine %s)", cmd, arg or "-", _engine(llm))
+    if cmd == "/theme":
+        if not arg:
+            info = theme.describe()
+            _choices(f"Theme ({info['resolved']})", list(theme.MODES), str(info["mode"]))
+            return True
+        norm = theme.normalize_mode(arg)
+        if norm is None:
+            _say(f"unknown theme {arg!r}; pick one of {', '.join(theme.MODES)}", ok=False)
+            return True
+        theme.set_session_mode(norm)
+        try:
+            theme.save(norm)
+        except OSError as e:
+            _log.warning("could not save theme %s: %s", norm, e)
+        resolved = theme.resolve(norm)
+        suffix = f" ({resolved})" if norm == "auto" else ""
+        _say(f"theme: {norm}{suffix}")
+        return True
     if cmd in ("/tools", "/mcp"):
         info = agent.tools_info()
         mode = "read-write (guarded)" if info["writes"] and info["guarded"] else ("read-write" if info["writes"] else "read-only")
@@ -667,8 +707,8 @@ def cmd_ui(args, bare: bool = False) -> int:
     for flag in ("llm", "decision"):
         if getattr(args, flag) not in ("", "auto"):
             argv += [f"--{flag}", getattr(args, flag)]
-    for flag in ("lang", "repo"):
-        if getattr(args, flag):
+    for flag in ("lang", "repo", "theme"):
+        if getattr(args, flag, ""):
             argv += [f"--{flag}", getattr(args, flag)]
     if args.mock:
         argv.append("--mock")
@@ -810,7 +850,7 @@ def cmd_resume(args) -> int:
                 return 1
         _log.info("resuming conversation %s", repo)
         return cmd_ui(argparse.Namespace(cmd="resume", llm=args.llm, decision=args.decision, lang=args.lang,
-                                         repo=repo, mock=args.mock), bare=True)
+                                         repo=repo, theme=getattr(args, "theme", ""), mock=args.mock), bare=True)
     if not rows:
         print("No conversation to resume yet.")
         return 0
@@ -852,6 +892,7 @@ def main(argv=None) -> int:
                                 "git branches and an ontology merge every request into one answer. "
                                 "Run `goa` alone for the terminal UI.")
     p.add_argument("--version", action="version", version=f"goa {__version__}")
+    p.add_argument("--theme", default="", help="color theme: auto, dark, or light (default: auto)")
     sub = p.add_subparsers(dest="cmd")
 
     def common(sp, repo_default=None, llm_default="auto", decision_default="auto"):
@@ -861,6 +902,7 @@ def main(argv=None) -> int:
                         help=f"provider[:model] or auto, one of {', '.join(DECISIONS)} (default {decision_default})")
         sp.add_argument("--lang", default="", help="answer language (default: system locale)")
         sp.add_argument("--repo", default=repo_default, help="git repo that stores the conversation")
+        sp.add_argument("--theme", default=argparse.SUPPRESS, help="color theme: auto, dark, or light (env GOA_THEME)")
         sp.add_argument("--mcp-config", default="", metavar="PATH",
                         help="MCP servers JSON file (same format as Claude/Preconquer mcp.json; env GOA_MCP_CONFIG)")
         sp.add_argument("--mock", action="store_true",
@@ -950,13 +992,24 @@ def main(argv=None) -> int:
     tl.add_argument("--json", action="store_true", help="machine-readable JSON")
     tl.set_defaults(fn=cmd_tools)
     args = p.parse_args(argv)
+    raw_theme = getattr(args, "theme", "") or ""
+    if raw_theme:
+        norm_theme = theme.normalize_mode(raw_theme)
+        if norm_theme is None:
+            print(f"goa: unknown theme {raw_theme!r}; pick one of {', '.join(theme.MODES)}", file=sys.stderr)
+            return 2
+        args.theme = norm_theme
+        theme.set_session_mode(norm_theme)
+    else:
+        theme.set_session_mode(None)
     if getattr(args, "mcp_config", ""):
         os.environ["GOA_MCP_CONFIG"] = os.path.abspath(args.mcp_config)
     if args.cmd is None:   # bare `goa`: the terminal UI on a terminal, help otherwise
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             p.print_help()
             return 2
-        return cmd_ui(argparse.Namespace(cmd=None, llm="auto", decision="auto", lang="", repo=".goa", mock=False),
+        return cmd_ui(argparse.Namespace(cmd=None, llm="auto", decision="auto", lang="", repo=".goa",
+                                         theme=raw_theme and args.theme or "", mock=False),
                       bare=True)
     return args.fn(args)
 

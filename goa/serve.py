@@ -13,6 +13,7 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
                                            run (goa-settings.json); without a value it only reports them
+    {"type": "theme", "mode": "auto"|"dark"|"light"|""}  read or persist the UI color theme (goa-settings.json)
     {"type": "clear"}                      start a fresh conversation (archives the old one for /resume)
     {"type": "quit"}                       stop now (end of input instead waits until the work is done)
 Out:
@@ -53,7 +54,7 @@ import sys
 import threading
 from typing import IO, Any, Dict, Iterator, Optional, Set
 
-from . import __version__, log, tuning
+from . import __version__, log, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .skills import workspace
 
@@ -128,7 +129,7 @@ def ready(ev: Events, agent: Agent) -> None:
     ev.emit("ready", version=__version__, llm=agent.llm.name, model=getattr(agent.llm, "model", ""),
             effort=getattr(agent.llm, "effort", "") or "",
             decision=agent.decision.name, lang=agent.lang, repo=agent.repo.path,
-            workspace=workspace(agent.repo.path), pending=waiting)
+            workspace=workspace(agent.repo.path), theme=theme.configured_mode(), pending=waiting)
 
 
 def next_number(agent: Agent, text: str) -> Optional[int]:
@@ -196,6 +197,26 @@ class Server:
         _log.info("tune %s=%s: %s", ask or "-", value if value is not None else "-",
                   f"refused ({error})" if error else "changed" if changed else "reported")
         self.ev.emit("tune", ask=ask, changed=changed, error=error, **tuning.describe(self.agent.llm))
+
+    def theme_cmd(self, cmd: Dict[str, Any]) -> None:
+        """`/theme [auto|dark|light]` from the UI: report or persist the chosen theme mode."""
+        raw = str(cmd.get("mode") or "").strip()
+        changed, error = False, ""
+        if raw:
+            norm = theme.normalize_mode(raw)
+            if norm is None:
+                error = f"unknown theme {raw!r}; pick one of {', '.join(theme.MODES)}"
+            else:
+                try:
+                    theme.set_session_mode(norm)
+                    theme.save(norm)
+                    changed = True
+                except OSError as e:
+                    _log.warning("could not save theme %s: %s", norm, e)
+                    changed = True
+        info = theme.describe()
+        _log.info("theme mode=%s: %s", raw or "-", f"refused ({error})" if error else "changed" if changed else "reported")
+        self.ev.emit("theme", changed=changed, error=error, **info)
 
     def _notify(self, bump: bool = True) -> None:
         """Wake the worker and/or main wait loop after a state transition."""
@@ -292,8 +313,10 @@ class Server:
             self.history(limit=max(1, limit), before=str(before) if before else None)
         elif kind == "tune":
             self.tune(cmd)
+        elif kind == "theme":
+            self.theme_cmd(cmd)
         elif kind == "status":
-            self.ev.emit("status", version=__version__, **self.agent.status_info())
+            self.ev.emit("status", version=__version__, theme=theme.configured_mode(), **self.agent.status_info())
         elif kind == "tools":
             self.ev.emit("tools", **self.agent.tools_info())
         elif kind == "branches":
