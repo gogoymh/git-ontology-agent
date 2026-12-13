@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from goa import Agent, mock, oauth, tuning  # noqa: E402
+from goa import Agent, mock, oauth, recent, tuning  # noqa: E402
 from goa.decision import LocalDecision  # noqa: E402
 from goa.ontology import CONFLICT, INVALID, SUPERSEDED, Claim, State, merge3  # noqa: E402
 from goa.serve import Server  # noqa: E402
@@ -556,8 +556,10 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
     repo_dir = os.path.join(tmp, "repo")
     old_conv = os.environ.get("GOA_CONVERSATIONS")
     old_settings = os.environ.get("GOA_SETTINGS")
+    old_cfg = os.environ.get("GOA_CONFIG")
     os.environ["GOA_CONVERSATIONS"] = os.path.join(tmp, "conversations.json")
     os.environ["GOA_SETTINGS"] = os.path.join(tmp, "goa-settings.json")
+    os.environ["GOA_CONFIG"] = os.path.join(tmp, "config", "env")
     errors: List[str] = []
     try:
         cmds = list(case["commands"]) if "commands" in case else [
@@ -583,7 +585,6 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
                 out,
             )
             rc = server.run()
-        total_ms, total_cpu_ms = total.stop()
 
         if rc != 0:
             errors.append(f"serve exit code {rc}")
@@ -595,18 +596,6 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
             errors.append("missing final done event")
         if "error" in types:
             errors.append(f"serve emitted error event: {[e for e in events if e.get('type') == 'error']}")
-
-        expected_subs = case.get("expected_final_substrings") or []
-        if expected_subs:
-            answers = [e for e in events if e.get("type") == "answer"]
-            final_answers = [e for e in answers if e.get("kind") == "final"]
-            if not final_answers:
-                errors.append("missing final answer event")
-            else:
-                last_text = final_answers[-1].get("text", "")
-                for sub in expected_subs:
-                    if sub not in last_text:
-                        errors.append(f"missing substring in serve final answer: {sub!r}")
 
         if "expected_tunes" in case:
             tune_events = [e for e in events if e.get("type") == "tune"]
@@ -633,6 +622,7 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
                     if saved.get(engine) != exp_entry:
                         errors.append(f"saved settings[{engine}]: expected {exp_entry!r}, got {saved.get(engine)!r}")
 
+        archived_dir = ""
         if "expected_cleared" in case:
             cleared_events = [e for e in events if e.get("type") == "cleared"]
             if len(cleared_events) != case["expected_cleared"]:
@@ -643,6 +633,8 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
                         arch = ev.get("archived", "")
                         if not arch or not os.path.isdir(arch):
                             errors.append(f"cleared[{idx}].archived missing or not a dir: {arch!r}")
+                        else:
+                            archived_dir = arch
                 if "expected_post_clear_user_n" in case and cleared_events:
                     clear_idx = max(i for i, e in enumerate(events) if e.get("type") == "cleared")
                     after_users = [e for e in events[clear_idx + 1:] if e.get("type") == "user"]
@@ -653,13 +645,84 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
                             f"post-clear user.n: expected {case['expected_post_clear_user_n']!r}, got {after_users[0].get('n')!r}"
                         )
 
-        task_events = [e for e in events if e.get("type") == "tasks"]
-        if task_events and task_events[-1].get("open") != []:
-            errors.append("serve did not reach idle tasks state")
-        elif any(c.get("type") == "submit" for c in cmds) and not task_events:
+        if case.get("expect_resumable"):
+            rows = recent.conversations(exclude=repo_dir)
+            if not archived_dir or not any(r.get("repo") == os.path.abspath(archived_dir) for r in rows):
+                errors.append(f"archived repo {archived_dir!r} not registered in recent.conversations(): {rows!r}")
+
+        final_events = events
+        final_server = server
+        final_cmds = cmds
+        if "resume_commands" in case:
+            if not archived_dir or not os.path.isdir(archived_dir):
+                errors.append("cannot run resume_commands without an archived conversation directory")
+            else:
+                resume_cmds = list(case["resume_commands"])
+                resume_lines = "\n".join(json.dumps(c, ensure_ascii=False) for c in resume_cmds) + "\n"
+                out2 = io.StringIO()
+                with ctx:
+                    server2 = Server(
+                        lambda on_answer, on_step: Agent(
+                            archived_dir,
+                            llm=case["llm"],
+                            decision=case["decision"],
+                            lang=case["lang"],
+                            on_answer=on_answer,
+                            on_step=on_step,
+                        ),
+                        io.StringIO(resume_lines),
+                        out2,
+                    )
+                    rc2 = server2.run()
+                if rc2 != 0:
+                    errors.append(f"resumed serve exit code {rc2}")
+                events2 = [json.loads(line) for line in out2.getvalue().splitlines() if line.strip()]
+                types2 = [e.get("type") for e in events2]
+                if not types2 or types2[0] != "ready":
+                    errors.append("resumed serve missing initial ready event")
+                if not types2 or types2[-1] != "done":
+                    errors.append("resumed serve missing final done event")
+                if "error" in types2:
+                    errors.append(f"resumed serve emitted error event: {[e for e in events2 if e.get('type') == 'error']}")
+                if "expected_resume_pending_n" in case and events2:
+                    pend = events2[0].get("pending")
+                    if not isinstance(pend, dict) or pend.get("n") != case["expected_resume_pending_n"] or not pend.get("question"):
+                        errors.append(f"resumed ready.pending: expected n={case['expected_resume_pending_n']!r}, got {pend!r}")
+                if case.get("expect_resume_history"):
+                    hist_events = [e for e in events2 if e.get("type") == "history"]
+                    if not hist_events or not hist_events[0].get("items"):
+                        errors.append(f"resumed serve missing replayed history items: {hist_events!r}")
+                if "expected_resume_relation" in case:
+                    ans2 = [e for e in events2 if e.get("type") == "answer"]
+                    if not any(e.get("relation") == case["expected_resume_relation"] for e in ans2):
+                        errors.append(
+                            f"resumed serve missing answer with relation {case['expected_resume_relation']!r}: {ans2!r}"
+                        )
+                final_events = events2
+                final_server = server2
+                final_cmds = resume_cmds
+
+        total_ms, total_cpu_ms = total.stop()
+
+        expected_subs = case.get("expected_final_substrings") or []
+        if expected_subs:
+            answers = [e for e in final_events if e.get("type") == "answer"]
+            final_answers = [e for e in answers if e.get("kind") == "final"]
+            if not final_answers:
+                errors.append("missing final answer event")
+            else:
+                last_text = final_answers[-1].get("text", "")
+                for sub in expected_subs:
+                    if sub not in last_text:
+                        errors.append(f"missing substring in serve final answer: {sub!r}")
+
+        task_events = [e for e in final_events if e.get("type") == "tasks"]
+        if task_events and (task_events[-1].get("open") != [] or task_events[-1].get("pending") is not None):
+            errors.append(f"serve did not reach idle tasks state: {task_events[-1]!r}")
+        elif any(c.get("type") == "submit" for c in final_cmds) and not task_events:
             errors.append("serve emitted no tasks events after submit")
 
-        merges_raw = server.agent.repo.git("log", "--merges", "--format=%s", "main").splitlines()
+        merges_raw = final_server.agent.repo.git("log", "--merges", "--format=%s", "main").splitlines()
         merges = [m for m in merges_raw if m.strip()]
         if len(merges) != case["expected_merges"]:
             errors.append(f"serve merge commits: expected {case['expected_merges']}, got {len(merges)}")
@@ -674,6 +737,10 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
             os.environ.pop("GOA_SETTINGS", None)
         else:
             os.environ["GOA_SETTINGS"] = old_settings
+        if old_cfg is None:
+            os.environ.pop("GOA_CONFIG", None)
+        else:
+            os.environ["GOA_CONFIG"] = old_cfg
         shutil.rmtree(tmp, ignore_errors=True)
 
 

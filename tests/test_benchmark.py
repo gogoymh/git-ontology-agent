@@ -75,9 +75,13 @@ class TaskSuiteTest(unittest.TestCase):
             "rel_k5_progress_mixed_ko_en",
             "rel_k5_progress_mixed_en_ko",
             "rel_k5_multi_target_trip_en",
+            "rel_k4_multi_target_meeting_ko_on_en",
+            "rel_k4_multi_target_meeting_en_on_ko",
+            "rel_k5_multi_target_meeting_ko_on_en",
+            "rel_k5_multi_target_meeting_en_on_ko",
         }.issubset(rel_ids))
         total_cases = sum(len(self.tasks[s]) for s in ("relation_cases", "invalidation_cases", "merge_cases", "scenario_cases"))
-        self.assertEqual(total_cases, 67)
+        self.assertEqual(total_cases, 72)
 
     def test_invalidation_merge_and_scenario_coverage(self) -> None:
         inv_modes = {c["mode"] for c in self.tasks["invalidation_cases"]}
@@ -94,6 +98,7 @@ class TaskSuiteTest(unittest.TestCase):
         self.assertTrue(any(c["mode"] == "workspace" for c in sc_cases))
         sc_ids = {c["id"] for c in sc_cases}
         self.assertTrue({
+            "e2e_serve_resume_pending_en",
             "e2e_workspace_worktree_conflict_apply_en",
             "e2e_workspace_worktree_conflict_keep_ko",
         }.issubset(sc_ids))
@@ -205,7 +210,7 @@ class HeadlessRunnerTest(unittest.TestCase):
         self.assertGreater(case_rep["cpu_p50_ms"], 0.0)
 
     def test_headless_serve_tune_and_clear_scenarios(self) -> None:
-        for case_id in ("e2e_serve_tune_model_effort", "e2e_serve_clear_offline"):
+        for case_id in ("e2e_serve_tune_model_effort", "e2e_serve_clear_offline", "e2e_serve_resume_pending_en"):
             data = bench.run_benchmark(suites=("scenarios",), iterations=1, case_filter=case_id)
             summary = data["summary"]
             self.assertEqual(summary["scenario_pass_rate"], 1.0, data["suites"]["scenarios"]["cases"])
@@ -240,18 +245,25 @@ class HeadlessRunnerTest(unittest.TestCase):
         self.assertEqual(data["suites"]["relation"]["cases"][0]["id"], "rel_k1_budget_en")
 
     def test_mixed_progress_and_multi_target_relation_cases_pass(self) -> None:
+        expected_targets = {
+            "rel_k5_multi_target_trip_en": "req/1",
+            "rel_k4_multi_target_meeting_ko_on_en": "req/2",
+            "rel_k4_multi_target_meeting_en_on_ko": "req/2",
+            "rel_k5_multi_target_meeting_ko_on_en": "req/2",
+            "rel_k5_multi_target_meeting_en_on_ko": "req/2",
+        }
         for case_id in (
             "rel_k5_progress_mixed_ko_en",
             "rel_k5_progress_mixed_en_ko",
-            "rel_k5_multi_target_trip_en",
+            *expected_targets,
         ):
             with self.subTest(case_id=case_id):
                 data = bench.run_benchmark(suites=("relation",), iterations=1, case_filter=case_id)
                 self.assertEqual(data["summary"]["relation_accuracy"], 1.0, data["suites"]["relation"]["cases"])
                 case_rep = data["suites"]["relation"]["cases"][0]
                 self.assertTrue(case_rep["passed"], case_rep)
-                if case_id == "rel_k5_multi_target_trip_en":
-                    self.assertEqual(case_rep["actual_target_branch"], "req/1")
+                if case_id in expected_targets:
+                    self.assertEqual(case_rep["actual_target_branch"], expected_targets[case_id])
 
     def test_network_is_blocked_inside_isolated_env(self) -> None:
         with bench._isolated_env():

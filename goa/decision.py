@@ -301,6 +301,7 @@ _BILINGUAL_ALIASES: Tuple[frozenset, ...] = (
     frozenset(("출장", "여행", "trip", "travel", "business")),
     frozenset(("일정", "계획", "plan", "itinerary", "schedule")),
     frozenset(("회의", "미팅", "meeting")),
+    frozenset(("내일", "tomorrow")),
     frozenset(("keep", "유지", "보존", "그대로")),
     frozenset(("current", "현재", "기존")),
     frozenset(("workspace", "워크스페이스", "작업폴더", "폴더")),
@@ -309,10 +310,18 @@ _BILINGUAL_ALIASES: Tuple[frozenset, ...] = (
 )
 
 
+_KO_PARTICLE = re.compile(r"(?:은|는|이|가|을|를|도|의)$")
+
+
+def _ko_stem(word: str) -> str:
+    """Strip a trailing Korean particle only when at least two characters remain."""
+    return _KO_PARTICLE.sub("", word) if len(word) >= 3 else word
+
+
 def _expand_aliases(own: Set[str]) -> Set[str]:
     """Expand an open request's words with matching bilingual domain aliases."""
     expanded = set(own)
-    stems = {re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) for w in own}
+    stems = own | {_ko_stem(w) for w in own}
     for group in _BILINGUAL_ALIASES:
         if stems & group:
             expanded.update(group)
@@ -326,7 +335,7 @@ def _as_it(text: str, own: Set[str]) -> str:
 
     def known(word: str) -> bool:
         word = re.sub(r"['’]s$", "", word)
-        return word in known_words or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", word) in known_words
+        return word in known_words or _ko_stem(word) in known_words
 
     def obj(m) -> str:
         words, n = m.group(2).split(), 0
@@ -339,7 +348,7 @@ def _as_it(text: str, own: Set[str]) -> str:
 
     text = re.sub(_STOP_OBJECT, obj, text)
     if re.search(r"그만|취소|중단|멈춰|멈추", text):
-        text = re.sub(r"[^\W_]+", lambda m: "그거" if known(m.group()) else m.group(), text)
+        text = re.sub(r"[^\W_]+(?:['’]s)?", lambda m: "그거" if known(m.group()) else m.group(), text)
     return text
 
 
@@ -387,7 +396,7 @@ def _about_work(text: str, names: Iterable[str]) -> bool:
     if re.search(_ASKS, text):
         return True
     own = _expand_aliases(set(re.findall(r"[^\W_]+", " ".join(names).lower())))
-    return all(w in _ABOUT_WORK or w in own or re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) in own
+    return all(w in _ABOUT_WORK or w in own or _ko_stem(w) in own
                or re.fullmatch(_ABOUT_WORK_KO, w) for w in re.findall(r"[^\W_]+", text))
 
 
@@ -395,7 +404,7 @@ def _content_tokens(text: str) -> Set[str]:
     """Normalized content tokens for matching a message against open request names."""
     words: Set[str] = set()
     for raw in re.findall(r"[^\W_]+", text.lower()):
-        w = re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", raw)
+        w = _ko_stem(raw)
         if (len(w) < 2 or w in _ABOUT_WORK or w in _JOINS
                 or re.fullmatch(_ABOUT_WORK_KO, raw) or re.fullmatch(_ABOUT_WORK_KO, w)):
             continue
@@ -458,8 +467,8 @@ def _names(value: Any, other: Any) -> List[str]:
     ours_words = re.findall(r"[^\W_]+", v)
     theirs_words = set(re.findall(r"[^\W_]+", o))
     theirs = theirs_words | set(re.findall(_MARK, o))
-    ours_stems = {re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) for w in ours_words}
-    theirs_stems = {re.sub(r"(?:은|는|이|가|을|를|도|의)$", "", w) for w in theirs_words}
+    ours_stems = set(ours_words) | {_ko_stem(w) for w in ours_words}
+    theirs_stems = theirs_words | {_ko_stem(w) for w in theirs_words}
     aliases: List[str] = []
     for group in _BILINGUAL_ALIASES:
         if (ours_stems & group) and not (theirs_stems & group):
@@ -553,17 +562,20 @@ class LocalDecision(DecisionModel):
                 else:
                     out[name] = {"choice": keys[-1], "confidence": 0.5}
             elif q["type"] == "choice":
-                # a stop that names one of the open requests is about that one;
-                # a progress check (k5) that uniquely names an open request targets that one too
+                # a stop (k4) that names one of the open requests is about that one;
+                # a progress check (k5) that uniquely names an open request targets that one too;
+                # k1/k2 fall back to _named_target when target_hint is empty.
+                rel = (out.get("relation") or {}).get("choice")
+                hint = st.get("target_hint") or ""
                 idx: Optional[int] = stopped if stopped is not None and 0 <= stopped < len(keys) else None
-                if idx is None and (out.get("relation") or {}).get("choice") == "k5":
+                if idx is None and (rel == "k5" or (rel in ("k1", "k2") and not hint)):
                     nt = _named_target(text, names)
                     if nt is not None and 0 <= nt < len(keys):
                         idx = nt
                 named = keys[idx] if idx is not None else ""
-                choice_key = named or st.get("target_hint") or keys[0]
+                choice_key = named or hint or keys[0]
                 _log.debug("local %s %s: stopped=%s named=%s hint=%s",
-                           name, choice_key, stopped, named or None, st.get("target_hint"))
+                           name, choice_key, stopped, named or None, hint or None)
                 out[name] = {"choice": choice_key, "confidence": 0.85}
             else:
                 out[name] = {"noul": 0.5}

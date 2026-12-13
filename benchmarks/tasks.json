@@ -290,6 +290,54 @@
       "expected_relation": "k5",
       "expected_target_branch": "req/1",
       "tags": ["en", "k5", "progress", "multi_open"]
+    },
+    {
+      "id": "rel_k4_multi_target_meeting_ko_on_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan my Busan business trip next week", "ticks": 1},
+        {"message": "What time is tomorrow's meeting?", "ticks": 0}
+      ],
+      "followup": "내일 회의 취소해줘",
+      "expected_relation": "k4",
+      "expected_target_branch": "req/2",
+      "tags": ["en", "ko", "mixed", "k4", "cancel", "multi_open"]
+    },
+    {
+      "id": "rel_k4_multi_target_meeting_en_on_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 1},
+        {"message": "내일 회의 몇 시였지?", "ticks": 0}
+      ],
+      "followup": "cancel tomorrow's meeting",
+      "expected_relation": "k4",
+      "expected_target_branch": "req/2",
+      "tags": ["ko", "en", "mixed", "k4", "cancel", "multi_open"]
+    },
+    {
+      "id": "rel_k5_multi_target_meeting_ko_on_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan my Busan business trip next week", "ticks": 1},
+        {"message": "What time is tomorrow's meeting?", "ticks": 0}
+      ],
+      "followup": "내일 회의 진행 상황 어때?",
+      "expected_relation": "k5",
+      "expected_target_branch": "req/2",
+      "tags": ["en", "ko", "mixed", "k5", "progress", "multi_open"]
+    },
+    {
+      "id": "rel_k5_multi_target_meeting_en_on_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 1},
+        {"message": "내일 회의 몇 시였지?", "ticks": 0}
+      ],
+      "followup": "tomorrow's meeting status?",
+      "expected_relation": "k5",
+      "expected_target_branch": "req/2",
+      "tags": ["ko", "en", "mixed", "k5", "progress", "multi_open"]
     }
   ],
   "invalidation_cases": [
@@ -856,6 +904,33 @@
       "expected_post_clear_user_n": 1,
       "expected_final_substrings": [
         "2:00 PM"
+      ],
+      "expected_merges": 1
+    },
+    {
+      "id": "e2e_serve_resume_pending_en",
+      "mode": "serve",
+      "lang": "en",
+      "llm": "offline",
+      "decision": "local",
+      "mock": false,
+      "commands": [
+        {"type": "submit", "text": "Plan my Busan business trip next week"},
+        {"type": "submit", "text": "Remember to include dinner near the station"},
+        {"type": "clear"}
+      ],
+      "expected_cleared": 1,
+      "expect_archived": true,
+      "expect_resumable": true,
+      "resume_commands": [
+        {"type": "submit", "text": "yes, apply to this one"}
+      ],
+      "expected_resume_pending_n": 2,
+      "expect_resume_history": true,
+      "expected_resume_relation": "k1",
+      "expected_final_substrings": [
+        "Busan",
+        "dinner near the station"
       ],
       "expected_merges": 1
     },
