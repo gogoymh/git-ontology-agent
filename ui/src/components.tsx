@@ -497,24 +497,29 @@ export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd:
 	});
 
 	return (
-		<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
-			<Text bold>
+		<Box width="100%" overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Text bold wrap="truncate-end">
 				<Text color={theme.accent}>◆ </Text>
 				{t.paletteTitle}
 			</Text>
 			<Box marginTop={1}>
-				<Text color={theme.accent}>› </Text>
-				{query ? (
-					<Text>
-						{query}
-						<Text inverse> </Text>
-					</Text>
-				) : (
-					<Text>
-						<Text inverse> </Text>
-						<Text color={theme.muted}>{t.palettePlaceholder}</Text>
-					</Text>
-				)}
+				<Box flexShrink={0}>
+					<Text color={theme.accent}>› </Text>
+				</Box>
+				<Box flexShrink={1} minWidth={0}>
+					{query ? (
+						<Text wrap="truncate-end">
+							{query}
+							<Text inverse> </Text>
+						</Text>
+					) : (
+						<Text wrap="truncate-end">
+							<Text inverse> </Text>
+							<Text color={theme.muted}>{t.palettePlaceholder}</Text>
+						</Text>
+					)}
+				</Box>
 			</Box>
 			<Box flexDirection="column" marginTop={1}>
 				{matches.length === 0 ? (
@@ -524,14 +529,16 @@ export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd:
 						const on = k === safeIdx;
 						return (
 							<Box key={c.name}>
-								<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+								<Box flexShrink={0}>
+									<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+								</Box>
 								<Box width={22} flexShrink={0}>
-									<Text bold={on} color={on ? theme.accent : theme.code}>
+									<Text bold={on} color={on ? theme.accent : theme.code} wrap="truncate-end">
 										{c.name}
 										{c.args ? ` ${c.args}` : ''}
 									</Text>
 								</Box>
-								<Box flexShrink={1}>
+								<Box flexShrink={1} minWidth={0}>
 									<Text color={on ? undefined : theme.muted} wrap="truncate-end">
 										{c.desc}
 										{c.shortcut ? ` (${c.shortcut})` : ''}
@@ -543,7 +550,8 @@ export function CommandPalette({t, onPick, onCancel}: {t: Strings; onPick: (cmd:
 				)}
 			</Box>
 			<Box marginTop={1}>
-				<Text color={theme.muted}>{t.paletteHint}</Text>
+				<Text color={theme.muted} wrap="truncate-end">{t.paletteHint}</Text>
+			</Box>
 			</Box>
 		</Box>
 	);
@@ -697,12 +705,12 @@ export function Prompt({
 	}
 
 	return (
-		<Box flexDirection="column">
+		<Box flexDirection="column" width="100%">
 			<Box borderStyle="round" borderColor={!active ? theme.muted : reply ? theme.interim : theme.accent} paddingX={1}>
 				<Box flexShrink={0}>
 					<Text color={reply ? theme.interim : theme.accent}>{reply ? '↳ › ' : '› '}</Text>
 				</Box>
-				<Box flexDirection="column" flexShrink={1}>
+				<Box flexDirection="column" flexShrink={1} minWidth={0}>
 					{value ? (
 						lines.map((line, lIdx) => {
 							if (lIdx !== curLine) return <Text key={lIdx}>{line || ' '}</Text>;
@@ -724,19 +732,21 @@ export function Prompt({
 				</Box>
 			</Box>
 			{suggestions.length > 0 && t && (
-				<Box flexDirection="column" paddingLeft={2} marginBottom={0}>
+				<Box flexDirection="column" paddingLeft={2} marginBottom={0} width="100%" overflowX="hidden">
 					{suggestions.map((c, k) => {
 						const on = k === safeSlashIdx;
 						return (
 							<Box key={c.name}>
-								<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+								<Box flexShrink={0}>
+									<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+								</Box>
 								<Box width={20} flexShrink={0}>
-									<Text bold={on} color={on ? theme.accent : theme.code}>
+									<Text bold={on} color={on ? theme.accent : theme.code} wrap="truncate-end">
 										{c.name}
 										{c.args ? ` ${c.args}` : ''}
 									</Text>
 								</Box>
-								<Box flexShrink={1}>
+								<Box flexShrink={1} minWidth={0}>
 									<Text color={on ? undefined : theme.muted} wrap="truncate-end">
 										{c.desc}
 									</Text>
@@ -744,7 +754,7 @@ export function Prompt({
 							</Box>
 						);
 					})}
-					<Text color={theme.muted}>  {t.slashHint}</Text>
+					<Text color={theme.muted} wrap="truncate-end">  {t.slashHint}</Text>
 				</Box>
 			)}
 		</Box>
@@ -774,36 +784,42 @@ export function Picker({connections, initial, t, onPick, onCancel}: {
 	];
 	const chosen = ready[i]?.id;
 	return (
-		<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
-			<Text bold>
+		<Box width="100%" overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Text bold wrap="truncate-end">
 				<Text color={theme.accent}>◆ </Text>
 				{t.pickTitle}
 			</Text>
 			{groups.map(([kind, title]) => (
 				<Box key={kind} flexDirection="column" marginTop={1}>
-					<Text color={theme.muted}>{title}</Text>
+					<Text color={theme.muted} wrap="truncate-end">{title}</Text>
 					{connections
 						.filter(c => c.kind === kind)
 						.map(c => {
 							const on = c.id === chosen;
 							return (
 								<Box key={c.id}>
-									<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
-									<Text color={c.ready ? theme.final : theme.muted}>{c.ready ? '● ' : '○ '}</Text>
-									<Box width={12}>
-										<Text bold={on} color={c.ready ? undefined : theme.muted}>
+									<Box flexShrink={0}>
+										<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+										<Text color={c.ready ? theme.final : theme.muted}>{c.ready ? '● ' : '○ '}</Text>
+									</Box>
+									<Box width={12} flexShrink={0}>
+										<Text bold={on} color={c.ready ? undefined : theme.muted} wrap="truncate-end">
 											{c.label}
 										</Text>
 									</Box>
-									<Text color={theme.muted}>{c.detail}</Text>
+									<Box flexShrink={1} minWidth={0}>
+										<Text color={theme.muted} wrap="truncate-end">{c.detail}</Text>
+									</Box>
 								</Box>
 							);
 						})}
 				</Box>
 			))}
 			<Box marginTop={1} flexDirection="column">
-				<Text color={theme.muted}>{t.signInHelp}</Text>
-				<Text color={theme.muted}>{t.pickHint}</Text>
+				<Text color={theme.muted} wrap="truncate-end">{t.signInHelp}</Text>
+				<Text color={theme.muted} wrap="truncate-end">{t.pickHint}</Text>
+			</Box>
 			</Box>
 		</Box>
 	);
@@ -826,8 +842,9 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 	});
 	const now = Date.now() / 1000;
 	return (
-		<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
-			<Text bold>
+		<Box width="100%" overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Text bold wrap="truncate-end">
 				<Text color={theme.accent}>◆ </Text>
 				{t.resumeTitle}
 			</Text>
@@ -836,11 +853,13 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 					const on = k === i;
 					return (
 						<Box key={c.repo}>
-							<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+							<Box flexShrink={0}>
+								<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+							</Box>
 							<Box width={4} flexShrink={0}>
 								<Text color={theme.muted}>{k + 1}</Text>
 							</Box>
-							<Box flexShrink={1}>
+							<Box flexShrink={1} minWidth={0}>
 								<Text wrap="truncate-end" bold={on}>
 									{c.title || t.untitled}
 									<Text color={theme.muted}>
@@ -854,7 +873,8 @@ export function ResumePicker({conversations, t, onPick, onCancel}: {
 				})}
 			</Box>
 			<Box marginTop={1}>
-				<Text color={theme.muted}>{t.resumeHint}</Text>
+				<Text color={theme.muted} wrap="truncate-end">{t.resumeHint}</Text>
+			</Box>
 			</Box>
 		</Box>
 	);
@@ -879,8 +899,9 @@ export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: 
 		else if (key.escape) onCancel();
 	});
 	return (
-		<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} alignSelf="flex-start">
-			<Text bold>
+		<Box width="100%" overflowX="hidden">
+			<Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={1} overflowX="hidden">
+			<Text bold wrap="truncate-end">
 				<Text color={theme.accent}>◆ </Text>
 				{title}
 				<Text color={theme.muted}> · {llm}</Text>
@@ -891,23 +912,30 @@ export function TunePicker({title, llm, choices, current, t, onPick, onCancel}: 
 					const active = c === current;
 					return (
 						<Box key={c}>
-							<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
-							<Text color={active ? theme.final : theme.muted}>{active ? '● ' : '○ '}</Text>
-							<Text bold={on} color={on ? theme.accent : undefined}>
-								{c}
-							</Text>
-							{active && (
-								<Text color={theme.muted}>
-									{'  '}
-									{t.current}
+							<Box flexShrink={0}>
+								<Text color={theme.accent}>{on ? '❯ ' : '  '}</Text>
+								<Text color={active ? theme.final : theme.muted}>{active ? '● ' : '○ '}</Text>
+							</Box>
+							<Box flexShrink={1} minWidth={0}>
+								<Text wrap="truncate-end">
+									<Text bold={on} color={on ? theme.accent : undefined}>
+										{c}
+									</Text>
+									{active && (
+										<Text color={theme.muted}>
+											{'  '}
+											{t.current}
+										</Text>
+									)}
 								</Text>
-							)}
+							</Box>
 						</Box>
 					);
 				})}
 			</Box>
 			<Box marginTop={1}>
-				<Text color={theme.muted}>{t.tuneHint}</Text>
+				<Text color={theme.muted} wrap="truncate-end">{t.tuneHint}</Text>
+			</Box>
 			</Box>
 		</Box>
 	);

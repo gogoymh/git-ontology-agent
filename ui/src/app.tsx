@@ -597,7 +597,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 					}
 				}}
 			</Static>
-			<Box flexDirection="column" marginTop={1}>
+			<Box flexDirection="column" marginTop={1} width="100%" overflowX="hidden">
 				{phase === 'checking' && <Busy text={t.checking} />}
 				{phase === 'finding' && <Busy text={t.resumeLoading} />}
 				{phase === 'logging-out' && <Busy text={t.loggingOut(logoutTarget)} />}
@@ -646,16 +646,22 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				)}
 				{reading > 0 && <Busy text={readingNote ? `${t.reading} · ${readingNote}` : t.reading} />}
 				{tasks.map(task => (
-					<Box key={task.branch} paddingLeft={1}>
-						<Spinner color={theme.interim} />
-						<Text color={theme.accent}> {task.branch} </Text>
-						<Box flexShrink={1}>
+					<Box key={task.branch} paddingLeft={1} width="100%">
+						<Box flexShrink={0}>
+							<Spinner color={theme.interim} />
+							<Text color={theme.accent}> {task.branch} </Text>
+						</Box>
+						<Box flexShrink={1} minWidth={0}>
 							<Text wrap="truncate-end">
-								{task.title}
-								<Text color={theme.muted}>{steps[task.branch] ? ` · ${steps[task.branch]}` : ''}</Text>
-								{taskStarted[task.branch] ? <Elapsed since={taskStarted[task.branch]!} /> : null}
+								{oneLine(task.title)}
+								<Text color={theme.muted}>{steps[task.branch] ? ` · ${oneLine(steps[task.branch]!)}` : ''}</Text>
 							</Text>
 						</Box>
+						{taskStarted[task.branch] ? (
+							<Box flexShrink={0}>
+								<Elapsed since={taskStarted[task.branch]!} />
+							</Box>
+						) : null}
 					</Box>
 				))}
 				{!overlayOpen && pending && <Asked n={pending.n} question={pending.question} />}
@@ -670,8 +676,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 						onShortcut={runSlash}
 					/>
 				)}
-				<Box paddingX={1} justifyContent="space-between">
-					<Box flexShrink={1} marginRight={2}>
+				<Box paddingX={1} justifyContent="space-between" width="100%" overflowX="hidden">
+					<Box flexShrink={1} minWidth={0} marginRight={2}>
 						<Text color={theme.muted} wrap="truncate-end">
 							{t.hints}
 						</Text>
@@ -697,11 +703,21 @@ function engineLine(llm: string, model: string, effort: string, t: {effort: stri
 const RECALL = 200;
 const uniq = (xs: string[]) => [...new Set(xs)].slice(0, RECALL);
 
+/** Collapse embedded newlines so single-line live rows (tasks, busy) never grow in height or misalign logUpdate erases. */
+const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ').trim();
+
 function Busy({text}: {text: string}) {
 	return (
-		<Box paddingLeft={1}>
-			<Spinner />
-			<Text color={theme.muted}> {text}</Text>
+		<Box paddingLeft={1} width="100%">
+			<Box flexShrink={0}>
+				<Spinner />
+				<Text> </Text>
+			</Box>
+			<Box flexShrink={1} minWidth={0}>
+				<Text color={theme.muted} wrap="truncate-end">
+					{oneLine(text)}
+				</Text>
+			</Box>
 		</Box>
 	);
 }
