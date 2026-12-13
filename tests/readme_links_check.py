@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LINK = re.compile(r"\]\(([^)\s]+)[^)]*\)|\b(?:src|href)=\"([^\"]+)\"")
 WORKFLOW_URL = re.compile(r"github\.com/gogoymh/git-ontology-agent/actions/workflows/([^/?#\"]+)", re.I)
 FENCE = re.compile(r"^```([^\n]*)\n(.*?)^```", re.M | re.S)
-MAX_TUI_BOX_COLS = 76
+MAX_TUI_BOX_COLS = 65
 
 
 def _strip_fences(text):

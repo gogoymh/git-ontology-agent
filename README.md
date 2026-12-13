@@ -321,20 +321,20 @@ The engine is Python 3.9+ with zero dependencies, standard library only. Answers
 ╰───────────────────────────────────────────────────────────────╯
 
 R1 › Plan my Busan business trip next week
-   ◐ Got it, I've started on “Busan trip plan”. I'll keep you posted
-     as it goes.
+   ◐ Got it, I've started on “Busan trip plan”. I'll keep you
+     posted as it goes.
      interim · req/1@5f6e368
 
 R2 › Oh, keep the budget under 500,000 won
-   ◐ KTX is set: Tue 08:00 KTX (Seoul→Busan). Applying your ₩500,000
-     budget, I'm picking the hotel again.
+   ◐ KTX is set: Tue 08:00 KTX (Seoul→Busan). Applying your
+     ₩500,000 budget, I'm picking the hotel again.
      interim · req/1@0cbc2c6 · k1 supplement
 
- ⠼ req/1 Busan trip plan · hotel.candidates: redo (Hotel A, Hotel B)
-╭──────────────────────────────────────────────────────────────────────╮
-│ ›  Talk any time, even while it works                                │
-╰──────────────────────────────────────────────────────────────────────╯
- enter send · /resume · /connect · /help    claude-code · 1 open request
+ ⠼ req/1 Busan trip plan · hotel.candidates: redo (Hotel A, B)
+╭───────────────────────────────────────────────────────────────╮
+│ ›  Talk any time, even while it works                         │
+╰───────────────────────────────────────────────────────────────╯
+ enter send · /resume · /help      claude-code · 1 open request
 ```
 
 - **The prompt never locks.** A message sent mid-task gets in between two work steps, and every open `req/<n>` shows its latest commit live.
