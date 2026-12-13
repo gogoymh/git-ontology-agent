@@ -4,7 +4,6 @@
 
 <p>
   <a href="https://github.com/gogoymh/git-ontology-agent/stargazers"><img src="https://img.shields.io/github/stars/gogoymh/git-ontology-agent?style=social" alt="GitHub stars"></a>
-  <a href="https://github.com/gogoymh/git-ontology-agent/actions/workflows/ci.yml"><img src="https://github.com/gogoymh/git-ontology-agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white" alt="Python 3.9+">
   <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="Zero dependencies">
@@ -322,19 +321,20 @@ The engine is Python 3.9+ with zero dependencies, standard library only. Answers
 ╰───────────────────────────────────────────────────────────────╯
 
 R1 › Plan my Busan business trip next week
-   ◐ Got it, I've started on “Busan trip plan”. I'll keep you posted as it goes.
+   ◐ Got it, I've started on “Busan trip plan”. I'll keep you posted
+     as it goes.
      interim · req/1@5f6e368
 
 R2 › Oh, keep the budget under 500,000 won
-   ◐ KTX is set: Tue 08:00 KTX (Seoul→Busan). Applying your ₩500,000 budget, I'm picking the hotel
-     again.
+   ◐ KTX is set: Tue 08:00 KTX (Seoul→Busan). Applying your ₩500,000
+     budget, I'm picking the hotel again.
      interim · req/1@0cbc2c6 · k1 supplement
 
  ⠼ req/1 Busan trip plan · hotel.candidates: redo (Hotel A, Hotel B)
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ›  Talk any time, even while it works                                                            │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- enter send · /resume · /connect · /help · ctrl+c quit                 claude-code · 1 open request
+╭──────────────────────────────────────────────────────────────────────╮
+│ ›  Talk any time, even while it works                                │
+╰──────────────────────────────────────────────────────────────────────╯
+ enter send · /resume · /connect · /help    claude-code · 1 open request
 ```
 
 - **The prompt never locks.** A message sent mid-task gets in between two work steps, and every open `req/<n>` shows its latest commit live.
