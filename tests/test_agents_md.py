@@ -1,5 +1,6 @@
-"""PRE-2642: GOA reads the project's AGENTS.md by default (from the git root down to the working folder)
-and includes it in online worker prompts for both sign-in CLIs and API providers, unless GOA_AGENTS_MD=0.
+"""PRE-2642 / PRE-3126: GOA reads both user-wide global AGENTS.md (~/.config/goa/AGENTS.md or
+GOA_GLOBAL_AGENTS_MD) and project AGENTS.md (from the git root down to the working folder) by default
+into online worker system prompts for sign-in CLIs and API providers, unless GOA_AGENTS_MD=0.
 Routing and replies stay clean. No binary, no network."""
 import json
 import os
@@ -10,15 +11,26 @@ from unittest import mock as um
 
 from goa import Agent, oauth
 from goa.llm import LLM
-from goa.skills import LLMSkill, agents_md_enabled, find_agents_md, load_agents_md
+from goa.skills import (
+    LLMSkill,
+    agents_md_enabled,
+    find_agents_md,
+    find_all_agents_md,
+    find_global_agents_md,
+    global_agents_md_path,
+    load_agents_md,
+    load_global_agents_md,
+)
 
 
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="goa-agents-md-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.config_dir = os.path.join(self.tmp, "config")
+        os.makedirs(self.config_dir, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
-        env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.tmp, "cfg"),
+        env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.config_dir, "env"),
                    GOA_CLAUDE_BIN="goa-test-claude", GOA_CODEX_BIN="goa-test-codex")
         p = um.patch.dict(os.environ, env, clear=True)
         p.start()
@@ -226,6 +238,129 @@ class AgentsMdGuards(_Base):
         for s in spy.reply_systems:
             self.assertNotIn("WORKER ONLY RULE", s)
             self.assertNotIn("Project instructions from AGENTS.md", s)
+
+
+class GlobalAgentsMd(_Base):
+    def test_reads_global_then_project_agents_md_in_system_prompt(self):
+        global_file = os.path.join(self.config_dir, "AGENTS.md")
+        with open(global_file, "w", encoding="utf-8") as f:
+            f.write("GLOBAL USER MEMORY RULE\n")
+        with open(os.path.join(self.tmp, "AGENTS.md"), "w", encoding="utf-8") as f:
+            f.write("PROJECT SPECIFIC RULE\n")
+        self.assertEqual(global_agents_md_path(), os.path.abspath(global_file))
+        self.assertEqual(find_global_agents_md(), [os.path.abspath(global_file)])
+        self.assertEqual(load_global_agents_md(), ([os.path.abspath(global_file)], "GLOBAL USER MEMORY RULE"))
+
+        spy = _SpyClaude()
+        with um.patch.object(oauth, "runner", spy):
+            agent = Agent(os.path.join(self.tmp, ".goa"), llm="claude-code", decision="local", lang="en")
+            agent.submit("check combined rules")
+            answers = agent.run()
+        self.assertEqual(answers[-1].kind, "final")
+        self.assertTrue(spy.work_systems)
+        self.assertTrue(spy.interpret_systems)
+        for s in spy.work_systems + spy.interpret_systems:
+            self.assertIn("Global instructions from AGENTS.md", s)
+            self.assertIn("GLOBAL USER MEMORY RULE", s)
+            self.assertIn("Project instructions from AGENTS.md", s)
+            self.assertIn("PROJECT SPECIFIC RULE", s)
+            self.assertLess(s.index("GLOBAL USER MEMORY RULE"), s.index("PROJECT SPECIFIC RULE"))
+        for s in spy.reply_systems:
+            self.assertNotIn("GLOBAL USER MEMORY RULE", s)
+            self.assertNotIn("PROJECT SPECIFIC RULE", s)
+
+    def test_reads_global_agents_md_without_workspace_and_with_explicit_override(self):
+        override = os.path.join(self.tmp, "custom-global.md")
+        with open(override, "w", encoding="utf-8") as f:
+            f.write("EXPLICIT GLOBAL RULE\n")
+        os.environ["GOA_GLOBAL_AGENTS_MD"] = override
+        self.assertEqual(global_agents_md_path(), os.path.abspath(override))
+
+        # Standalone repo path not named `.goa` -> workspace_dir == "".
+        standalone = os.path.join(self.tmp, "standalone-conv")
+        spy = _SpyClaude()
+        with um.patch.object(oauth, "runner", spy):
+            agent = Agent(standalone, llm="claude-code", decision="local", lang="en")
+            self.assertEqual(agent.workspace_dir, "")
+            agent.submit("answer with global rules only")
+            agent.run()
+        self.assertTrue(spy.work_systems)
+        for s in spy.work_systems + spy.interpret_systems:
+            self.assertIn("Global instructions from AGENTS.md", s)
+            self.assertIn("EXPLICIT GLOBAL RULE", s)
+            self.assertNotIn("Project instructions from AGENTS.md", s)
+
+    def test_reloads_global_agents_md_mid_session_and_respects_disable(self):
+        global_file = os.path.join(self.config_dir, "AGENTS.md")
+        with open(global_file, "w", encoding="utf-8") as f:
+            f.write("GLOBAL V1\n")
+        spy = _SpyClaude()
+        with um.patch.object(oauth, "runner", spy):
+            agent = Agent(os.path.join(self.tmp, ".goa"), llm="claude-code", decision="local", lang="en")
+            agent.submit("first turn")
+            agent.run()
+            self.assertIn("GLOBAL V1", spy.work_systems[-1])
+
+            with open(global_file, "w", encoding="utf-8") as f:
+                f.write("GLOBAL V2 UPDATED\n")
+            agent.submit("second turn")
+            agent.run()
+            self.assertIn("GLOBAL V2 UPDATED", spy.work_systems[-1])
+            self.assertNotIn("GLOBAL V1", spy.work_systems[-1])
+
+            os.environ["GOA_AGENTS_MD"] = "0"
+            agent.submit("third turn disabled")
+            agent.run()
+            self.assertNotIn("GLOBAL V2 UPDATED", spy.work_systems[-1])
+            self.assertNotIn("Global instructions from AGENTS.md", spy.work_systems[-1])
+
+    def test_deduplicates_when_global_and_project_point_to_same_file(self):
+        project_file = os.path.join(self.tmp, "AGENTS.md")
+        with open(project_file, "w", encoding="utf-8") as f:
+            f.write("SHARED RULE\n")
+        os.environ["GOA_GLOBAL_AGENTS_MD"] = project_file
+        global_paths, project_paths = find_all_agents_md(self.tmp)
+        self.assertEqual(global_paths, [])
+        self.assertEqual(project_paths, [os.path.abspath(project_file)])
+
+    def test_next_step_reads_worktree_agents_md_when_folder_is_given(self):
+        wt = os.path.join(self.tmp, "worktree")
+        os.makedirs(wt)
+        with open(os.path.join(self.tmp, "AGENTS.md"), "w", encoding="utf-8") as f:
+            f.write("BASE RULE\n")
+        with open(os.path.join(wt, "AGENTS.md"), "w", encoding="utf-8") as f:
+            f.write("WORKTREE RULE\n")
+        skill = LLMSkill(LLM(), lang="en", workspace=self.tmp)
+        self.assertIn("BASE RULE", skill._agents_instructions())
+        wt_block = skill._agents_instructions(wt)
+        self.assertIn("WORKTREE RULE", wt_block)
+        self.assertNotIn("BASE RULE", wt_block)
+
+
+class AgentsMdStatus(_Base):
+    def test_status_lists_global_and_project_agents_md_and_hides_when_disabled(self):
+        global_file = os.path.join(self.config_dir, "AGENTS.md")
+        with open(global_file, "w", encoding="utf-8") as f:
+            f.write("GLOBAL RULE\n")
+        with open(os.path.join(self.tmp, "AGENTS.md"), "w", encoding="utf-8") as f:
+            f.write("PROJECT RULE\n")
+        agent = Agent(os.path.join(self.tmp, ".goa"), llm="offline", decision="local", lang="en")
+        info = agent.status_info()
+        self.assertEqual(len(info["agents_md"]), 2)
+        self.assertTrue(info["agents_md"][0].endswith("AGENTS.md"))
+        self.assertEqual(info["agents_md"][1], "AGENTS.md")
+
+        os.environ["GOA_AGENTS_MD"] = "0"
+        self.assertEqual(agent.status_info()["agents_md"], [])
+
+    def test_status_shows_global_agents_md_even_without_project_agents_md(self):
+        global_file = os.path.join(self.config_dir, "AGENTS.md")
+        with open(global_file, "w", encoding="utf-8") as f:
+            f.write("GLOBAL ONLY\n")
+        agent = Agent(os.path.join(self.tmp, ".goa"), llm="offline", decision="local", lang="en")
+        info = agent.status_info()
+        self.assertEqual(len(info["agents_md"]), 1)
+        self.assertTrue(info["agents_md"][0].endswith("AGENTS.md"))
 
 
 if __name__ == "__main__":

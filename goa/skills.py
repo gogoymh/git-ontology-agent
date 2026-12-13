@@ -12,7 +12,7 @@ import os
 import re
 from typing import Any, Callable, List, Optional, Tuple
 
-from . import i18n, log, oauth
+from . import connect, i18n, log, oauth
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State)
@@ -506,8 +506,24 @@ MAX_AGENTS_MD_CHARS = 32768
 
 
 def agents_md_enabled() -> bool:
-    """Whether project AGENTS.md files are read by default (on unless GOA_AGENTS_MD=0)."""
+    """Whether global and project AGENTS.md files are read by default (on unless GOA_AGENTS_MD=0)."""
     return os.environ.get("GOA_AGENTS_MD", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def global_agents_md_path() -> str:
+    """User-wide AGENTS.md shared across sessions: GOA_GLOBAL_AGENTS_MD, else `AGENTS.md` beside `connect.config_path()`."""
+    explicit = os.environ.get("GOA_GLOBAL_AGENTS_MD", "").strip()
+    if explicit:
+        return os.path.abspath(explicit)
+    return os.path.abspath(os.path.join(os.path.dirname(connect.config_path()) or ".", "AGENTS.md"))
+
+
+def find_global_agents_md() -> List[str]:
+    """The user-wide global AGENTS.md file when enabled and present, else []."""
+    if not agents_md_enabled():
+        return []
+    path = global_agents_md_path()
+    return [path] if os.path.isfile(path) else []
 
 
 def find_agents_md(folder: str) -> List[str]:
@@ -531,6 +547,39 @@ def find_agents_md(folder: str) -> List[str]:
     return [p for p in (os.path.join(x, "AGENTS.md") for x in dirs) if os.path.isfile(p)]
 
 
+def find_all_agents_md(folder: str = "") -> Tuple[List[str], List[str]]:
+    """Active (global_paths, project_paths) when AGENTS.md loading is enabled, deduplicated by real path."""
+    if not agents_md_enabled():
+        return [], []
+    project_paths = find_agents_md(folder) if folder else []
+    project_real = {os.path.realpath(p) for p in project_paths}
+    global_paths = [p for p in find_global_agents_md() if os.path.realpath(p) not in project_real]
+    return global_paths, project_paths
+
+
+def _read_agents_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError as e:
+        _log.warning("could not read %s: %s", path, e)
+        return ""
+
+
+def load_global_agents_md(max_chars: int = MAX_AGENTS_MD_CHARS) -> Tuple[List[str], str]:
+    """Read the user-wide global AGENTS.md file. Returns (loaded_paths, text)."""
+    paths = find_global_agents_md()
+    if not paths:
+        return [], ""
+    text = _read_agents_text(paths[0])
+    if not text:
+        return [], ""
+    if len(text) > max_chars:
+        _log.warning("global AGENTS.md content truncated from %d to %d chars", len(text), max_chars)
+        text = text[:max_chars].rstrip() + "\n[truncated]"
+    return [paths[0]], text
+
+
 def load_agents_md(folder: str, max_chars: int = MAX_AGENTS_MD_CHARS) -> Tuple[List[str], str]:
     """Read project AGENTS.md file(s) for `folder`. Returns (loaded_paths, formatted_text)."""
     if not folder or not agents_md_enabled():
@@ -542,12 +591,7 @@ def load_agents_md(folder: str, max_chars: int = MAX_AGENTS_MD_CHARS) -> Tuple[L
     loaded: List[str] = []
     parts: List[str] = []
     for p in paths:
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                text = f.read().strip()
-        except OSError as e:
-            _log.warning("could not read %s: %s", p, e)
-            continue
+        text = _read_agents_text(p)
         if not text:
             continue
         loaded.append(p)
@@ -599,31 +643,47 @@ class LLMSkill(Skill):
         self.uses_workspace = bool(self.workspace)
         self._agents_cache: Optional[Tuple[Any, str]] = None
 
-    def _agents_instructions(self) -> str:
-        """Project instructions from AGENTS.md in `self.project_dir`, cached by file stat."""
-        if not self.project_dir or not agents_md_enabled():
+    def _agents_instructions(self, folder: str = "") -> str:
+        """Global and project instructions from AGENTS.md, cached by file stat."""
+        if not agents_md_enabled():
             if self._agents_cache is not None and self._agents_cache[0] != ("off",):
-                _log.debug("AGENTS.md loading disabled or no project folder")
+                _log.debug("AGENTS.md loading disabled")
             self._agents_cache = (("off",), "")
             return ""
-        paths = find_agents_md(self.project_dir)
+        target_dir = folder or self.project_dir
+        global_paths, project_paths = find_all_agents_md(target_dir)
         sig = []
-        for p in paths:
-            try:
-                st = os.stat(p)
-                sig.append((p, st.st_mtime_ns, st.st_size))
-            except OSError:
-                sig.append((p, -1, -1))
-        key = tuple(sig)
+        for kind, paths in (("global", global_paths), ("project", project_paths)):
+            for p in paths:
+                try:
+                    st = os.stat(p)
+                    sig.append((kind, p, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    sig.append((kind, p, -1, -1))
+        key = (target_dir, tuple(sig))
         if self._agents_cache is not None and self._agents_cache[0] == key:
             return self._agents_cache[1]
-        loaded, text = load_agents_md(self.project_dir)
-        if text:
-            _log.info("loaded AGENTS.md from %s (%d chars)", ", ".join(loaded), len(text))
-            block = "\n\nProject instructions from AGENTS.md (follow these rules for this project):\n" + text
+        blocks: List[str] = []
+        loaded: List[str] = []
+        if global_paths:
+            g_text = _read_agents_text(global_paths[0])
+            if g_text:
+                if len(g_text) > MAX_AGENTS_MD_CHARS:
+                    _log.warning("global AGENTS.md content truncated from %d to %d chars",
+                                 len(g_text), MAX_AGENTS_MD_CHARS)
+                    g_text = g_text[:MAX_AGENTS_MD_CHARS].rstrip() + "\n[truncated]"
+                loaded.append(global_paths[0])
+                blocks.append("\n\nGlobal instructions from AGENTS.md (follow these rules):\n" + g_text)
+        if project_paths:
+            p_loaded, p_text = load_agents_md(target_dir)
+            if p_text:
+                loaded.extend(p_loaded)
+                blocks.append("\n\nProject instructions from AGENTS.md (follow these rules for this project):\n" + p_text)
+        block = "".join(blocks)
+        if loaded:
+            _log.info("loaded AGENTS.md from %s (%d chars)", ", ".join(loaded), len(block))
         else:
-            _log.debug("no AGENTS.md found for %s", self.project_dir)
-            block = ""
+            _log.debug("no AGENTS.md found for %s", target_dir or "global")
         self._agents_cache = (key, block)
         return block
 
@@ -681,8 +741,8 @@ class LLMSkill(Skill):
                   "when nothing is missing or invalid. Do not add claims that only check or restate others.")
         prompt = _with_context(self.conversation(_req_n(newest.id) if newest else _req_n(req)), prompt)
         system = _SYS.format(lang=self.full_lang)
-        instructions = self._agents_instructions()
         work_dir = folder or self.workspace
+        instructions = self._agents_instructions(folder or self.project_dir)
         mcp_note = _mcp_instructions()
         guard_note = _guard_instructions()
         tools_csv = ", ".join(oauth.work_tools())

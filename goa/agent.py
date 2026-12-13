@@ -28,7 +28,7 @@ from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
-from .skills import Skill, UnownedSkill, default_skills, find_agents_md, workspace
+from .skills import Skill, UnownedSkill, default_skills, find_all_agents_md, workspace
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
@@ -327,8 +327,18 @@ class Agent:
                 "invalid": sum(1 for c in non_meta if c.status == INVALID),
                 "superseded": sum(1 for c in non_meta if c.status == "superseded"),
             }
-            agents_files = find_agents_md(self.workspace_dir) if self.workspace_dir else []
-            agents_rel = [os.path.relpath(p, self.workspace_dir) if self.workspace_dir else p for p in agents_files]
+            global_agents, project_agents = find_all_agents_md(self.workspace_dir)
+            home_dir = os.path.expanduser("~")
+            def _display_agents_path(p: str, is_global: bool) -> str:
+                if not is_global and self.workspace_dir:
+                    return os.path.relpath(p, self.workspace_dir)
+                if home_dir and (p == home_dir or p.startswith(home_dir + os.sep)):
+                    return "~" + p[len(home_dir):]
+                return p
+            agents_rel = (
+                [_display_agents_path(p, True) for p in global_agents]
+                + [_display_agents_path(p, False) for p in project_agents]
+            )
             open_list = [
                 {"n": t.n, "title": t.title, "branch": t.branch,
                  "requests": list(t.requests), "check_blocked": t.check_blocked is not None}
