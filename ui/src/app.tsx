@@ -267,6 +267,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const tune = (e: TuneEvent) => {
 		const t = strs.current;
 		setTuned({model: e.model, effort: e.effort});
+		if (e.changed && readyRef.current) {
+			readyRef.current = {...readyRef.current, model: e.model, effort: e.effort};
+		}
 		const what = e.ask === 'effort' ? 'effort' : 'model';
 		const choices = what === 'model' ? e.models : e.efforts ?? [];
 		const current = what === 'model' ? e.model : e.effort;

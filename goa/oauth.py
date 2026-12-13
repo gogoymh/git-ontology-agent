@@ -496,7 +496,8 @@ class ClaudeCode(LLM):
 
     def __init__(self, model: str = "sonnet"):
         self.model = _validate_model(model)
-        self.effort = _validate_effort(os.environ.get("GOA_CLAUDE_CODE_EFFORT", ""))   # "" = Claude Code's own default; `/effort` sets it
+        raw_effort = os.environ.get("GOA_CLAUDE_CODE_EFFORT") or os.environ.get("GOA_EFFORT") or ""
+        self.effort = _validate_effort(raw_effort.strip().lower() if raw_effort else "")   # "" = Claude Code's own default; `/effort` sets it
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "") -> List[str]:
         model = _validate_model(self.model)
@@ -582,7 +583,11 @@ class Codex(LLM):
     def __init__(self, model: str = ""):
         self._model = _validate_model(model, allow_empty=True)
         self.model = self._model or "default"
-        self.effort = _validate_effort(os.environ.get("GOA_CODEX_EFFORT", "low"))   # model_reasoning_effort; `/effort` sets it
+        raw_effort = os.environ.get("GOA_CODEX_EFFORT")
+        if not raw_effort:
+            generic = (os.environ.get("GOA_EFFORT") or "").strip().lower()
+            raw_effort = "xhigh" if generic == "max" else (generic or "low")
+        self.effort = _validate_effort(raw_effort)   # model_reasoning_effort; `/effort` sets it
 
     def command(self, out_file: str, schema_file: str = "", write: bool = False) -> List[str]:
         model = _validate_model(self._model, allow_empty=True)

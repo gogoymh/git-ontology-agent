@@ -555,7 +555,9 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
     tmp = tempfile.mkdtemp(prefix="goa-bench-serve-")
     repo_dir = os.path.join(tmp, "repo")
     old_conv = os.environ.get("GOA_CONVERSATIONS")
+    old_settings = os.environ.get("GOA_SETTINGS")
     os.environ["GOA_CONVERSATIONS"] = os.path.join(tmp, "conversations.json")
+    os.environ["GOA_SETTINGS"] = os.path.join(tmp, "goa-settings.json")
     errors: List[str] = []
     try:
         cmds = list(case["commands"]) if "commands" in case else [
@@ -668,6 +670,10 @@ def _run_serve_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
             os.environ.pop("GOA_CONVERSATIONS", None)
         else:
             os.environ["GOA_CONVERSATIONS"] = old_conv
+        if old_settings is None:
+            os.environ.pop("GOA_SETTINGS", None)
+        else:
+            os.environ["GOA_SETTINGS"] = old_settings
         shutil.rmtree(tmp, ignore_errors=True)
 
 

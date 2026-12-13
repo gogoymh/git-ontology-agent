@@ -18,6 +18,10 @@ class TuningEngine extends FakeEngine {
 	effort = '';
 	override send(cmd: Command) {
 		super.send(cmd);
+		if (cmd.type === 'clear') {
+			setTimeout(() => this.emit({type: 'cleared', archived: ''}), 0);
+			return;
+		}
 		if (cmd.type !== 'tune') return;
 		const ask = 'model' in cmd ? 'model' : 'effort';
 		const value = 'model' in cmd ? cmd.model : cmd.effort;
@@ -197,5 +201,20 @@ test('/model or /effort with extra words is refused with the usage line, not cut
 	assert.equal(engines[0]!.effort, '');
 	assert.match(f, /claude-code · sonnet · idle/);
 	assert.doesNotMatch(f, /✓/);
+	ui.unmount();
+});
+
+test('/clear after /model and /effort keeps the updated model and effort in header and status line', async () => {
+	const {ui, engines} = setup();
+	engines[0]!.emit(READY);
+	await frameWith(ui.lastFrame, 'Git Ontology Agent');
+	await type(ui.stdin, '/model opus', KEY.enter);
+	await frameWith(ui.lastFrame, 'claude-code · opus · idle');
+	await type(ui.stdin, '/effort high', KEY.enter);
+	await frameWith(ui.lastFrame, 'claude-code · opus · effort high · idle');
+	await type(ui.stdin, '/clear', KEY.enter);
+	const f = await frameWith(ui.lastFrame, 'Conversation cleared');
+	assert.match(f, /claude-code · opus · judge/);
+	assert.match(f, /claude-code · opus · effort high · idle/);
 	ui.unmount();
 });

@@ -23,6 +23,8 @@ ALLOWED_KEYS: FrozenSet[str] = frozenset({
     "GOA_LLM",
     "GOA_DECISION",
     "GOA_LOG",
+    "GOA_MODEL",
+    "GOA_EFFORT",
     "GOA_CLAUDE_CODE_MODEL",
     "GOA_CLAUDE_CODE_EFFORT",
     "GOA_CODEX_MODEL",

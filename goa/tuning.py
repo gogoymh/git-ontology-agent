@@ -1,15 +1,18 @@
-"""The model and the effort a chat runs its LLM with, changed by `/model` and `/effort` (PRE-2311).
+"""The model and the effort a chat runs its LLM with, changed by `/model` and `/effort` (PRE-2311, PRE-3120).
 
-A change goes on the LLM object every skill and the responder share, so the next call's argv carries it, and into
-`goa-settings.json` in the conversation repository's git folder (`.goa/.git`), so the next `goa chat` on that
-repository starts with it. The file lives in the git folder, not the worktree: it is never committed."""
+A change goes on the LLM object every skill and the responder share, so the next call's argv carries it, and is saved
+globally (`goa-settings.json` beside `connect.config_path()`, overridable via `GOA_SETTINGS`) as well as in the
+conversation repository's git folder (`.goa/.git/goa-settings.json`), so every new session — even one opening a fresh
+conversation repository — starts with the model and effort the user configured. The repo copy lives in the git folder,
+not the worktree: it is never committed."""
 from __future__ import annotations
 
 import json
 import os
+import tempfile
 from typing import Dict, List, Optional
 
-from . import log
+from . import connect, log
 from .llm import DEFAULT_MODELS
 
 _log = log.get("tuning")
@@ -122,7 +125,7 @@ def change(repo, llm, what: str, value: str) -> str:
         _log.info("%s %r refused: %s", what, value, err)
         return err
     try:
-        save(repo, llm)
+        save(repo, llm, changed=what)
     except OSError as e:
         _log.warning("could not save chat settings: %s", e)
     return ""
@@ -132,6 +135,28 @@ def path(repo) -> str:
     """Where a repository keeps the chat's settings: its git folder, so nothing there is ever committed."""
     gitdir = os.path.join(repo.path, ".git")
     return os.path.join(gitdir if os.path.isdir(gitdir) else repo.path, FILE)
+
+
+def global_path() -> str:
+    """User-wide settings shared across sessions: GOA_SETTINGS, else `goa-settings.json` beside `connect.config_path()`."""
+    explicit = os.environ.get("GOA_SETTINGS", "").strip()
+    if explicit:
+        return explicit
+    return os.path.join(os.path.dirname(connect.config_path()) or ".", FILE)
+
+
+def _env_model(name: str) -> str:
+    if not name:
+        return ""
+    specific = f"GOA_{name.upper().replace('-', '_')}_MODEL"
+    return (os.environ.get(specific) or os.environ.get("GOA_MODEL") or "").strip()
+
+
+def _env_effort(name: str) -> str:
+    if not name:
+        return ""
+    specific = f"GOA_{name.upper().replace('-', '_')}_EFFORT"
+    return (os.environ.get(specific) or os.environ.get("GOA_EFFORT") or "").strip()
 
 
 def _read(file: str) -> Dict[str, Dict[str, str]]:
@@ -146,31 +171,78 @@ def _read(file: str) -> Dict[str, Dict[str, str]]:
         return {}
 
 
-def save(repo, llm) -> None:
-    """Keep this engine's model and effort for the next run; other engines' entries stay."""
-    file, name = path(repo), getattr(llm, "name", "")
+def _write(file: str, name: str, entry: Dict[str, str], *, changed: str = "") -> None:
+    parent = os.path.dirname(file) or "."
+    os.makedirs(parent, exist_ok=True)
     data = _read(file)
-    entry = {"model": current_model(llm)}
+    prev = data.get(name) if isinstance(data.get(name), dict) else {}
+    if changed == "model":
+        merged = {**prev, "model": entry["model"]}
+        if "effort" in entry and "effort" not in merged:
+            merged["effort"] = entry["effort"]
+    elif changed == "effort":
+        merged = {**prev}
+        if "model" not in merged and entry.get("model"):
+            merged["model"] = entry["model"]
+        if "effort" in entry:
+            merged["effort"] = entry["effort"]
+    else:
+        merged = entry
+    data[name] = merged
+    fd, tmp = tempfile.mkstemp(prefix=".goa-settings-", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, sort_keys=True)
+        os.replace(tmp, file)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save(repo, llm, *, changed: str = "") -> None:
+    """Keep this engine's model and effort across sessions (user-wide and per-repo); other engines' entries stay."""
+    name = getattr(llm, "name", "")
+    entry: Dict[str, str] = {"model": current_model(llm)}
     if getattr(llm, "effort", ""):
         entry["effort"] = llm.effort
-    data[name] = entry
-    tmp = file + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, sort_keys=True)
-    os.replace(tmp, file)
-    _log.info("saved %s settings %s to %s", name, entry, file)
+    targets = [global_path()]
+    if repo is not None:
+        repo_file = path(repo)
+        if os.path.abspath(repo_file) != os.path.abspath(targets[0]):
+            targets.append(repo_file)
+    saved_to: List[str] = []
+    last_err: Optional[OSError] = None
+    for target in targets:
+        try:
+            _write(target, name, entry, changed=changed)
+            saved_to.append(target)
+        except OSError as e:
+            last_err = e
+            _log.warning("could not save %s settings to %s: %s", name, target, e)
+    if not saved_to and last_err is not None:
+        raise last_err
+    _log.info("saved %s settings %s to %s", name, entry, ", ".join(saved_to))
 
 
 def restore(repo, llm, explicit_model: bool = False) -> Dict[str, str]:
-    """Put what the last chat on this repository picked back on the engine. A model named on the command line
-    (`--llm claude-code:opus`) wins over the saved one. Returns what was applied."""
+    """Put saved model and effort back on the engine (global user settings, falling back to a repo's legacy
+    `goa-settings.json`). Explicit CLI `--llm provider:model` and environment overrides (`GOA_*_MODEL`, `GOA_MODEL`,
+    `GOA_*_EFFORT`, `GOA_EFFORT`) win over saved settings. Returns what was applied."""
     name = getattr(llm, "name", "")
-    entry = _read(path(repo)).get(name) or {}
+    gfile = global_path()
+    global_entry = _read(gfile).get(name) or {}
+    rfile = path(repo) if repo is not None else ""
+    repo_entry = (_read(rfile).get(name) or {}) if rfile else {}
+    entry = {**repo_entry, **global_entry}
     applied: Dict[str, str] = {}
-    if entry.get("model") and not explicit_model and not set_model(llm, str(entry["model"])):
+    if entry.get("model") and not explicit_model and not _env_model(name) and not set_model(llm, str(entry["model"])):
         applied["model"] = str(entry["model"])
-    if entry.get("effort") and efforts(llm) is not None and not set_effort(llm, str(entry["effort"])):
+    if entry.get("effort") and not _env_effort(name) and efforts(llm) is not None and not set_effort(llm, str(entry["effort"])):
         applied["effort"] = str(entry["effort"])
     if applied:
-        _log.info("restored %s settings %s from %s", name, applied, path(repo))
+        src = gfile if global_entry else rfile
+        _log.info("restored %s settings %s from %s", name, applied, src)
     return applied

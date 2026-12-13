@@ -21,13 +21,19 @@ class TestAgentAndServeClear(unittest.TestCase):
         self.dir = self._tmp.name
         self.repo = os.path.join(self.dir, "conv")
         self._old_conv = os.environ.get("GOA_CONVERSATIONS")
+        self._old_cfg = os.environ.get("GOA_CONFIG")
         os.environ["GOA_CONVERSATIONS"] = os.path.join(self.dir, "conversations.json")
+        os.environ["GOA_CONFIG"] = os.path.join(self.dir, "config", "env")
 
     def tearDown(self) -> None:
         if self._old_conv is None:
             os.environ.pop("GOA_CONVERSATIONS", None)
         else:
             os.environ["GOA_CONVERSATIONS"] = self._old_conv
+        if self._old_cfg is None:
+            os.environ.pop("GOA_CONFIG", None)
+        else:
+            os.environ["GOA_CONFIG"] = self._old_cfg
         self._tmp.cleanup()
 
     def test_agent_clear_resets_state_and_archives_for_resume(self) -> None:
@@ -126,13 +132,19 @@ class TestChatClear(unittest.TestCase):
         self.dir = self._tmp.name
         self.repo = os.path.join(self.dir, "conv")
         self._old_conv = os.environ.get("GOA_CONVERSATIONS")
+        self._old_cfg = os.environ.get("GOA_CONFIG")
         os.environ["GOA_CONVERSATIONS"] = os.path.join(self.dir, "conversations.json")
+        os.environ["GOA_CONFIG"] = os.path.join(self.dir, "config", "env")
 
     def tearDown(self) -> None:
         if self._old_conv is None:
             os.environ.pop("GOA_CONVERSATIONS", None)
         else:
             os.environ["GOA_CONVERSATIONS"] = self._old_conv
+        if self._old_cfg is None:
+            os.environ.pop("GOA_CONFIG", None)
+        else:
+            os.environ["GOA_CONFIG"] = self._old_cfg
         self._tmp.cleanup()
 
     def test_chat_clear_help_refuses_extra_and_resets(self) -> None:

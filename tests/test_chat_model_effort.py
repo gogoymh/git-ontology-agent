@@ -218,5 +218,134 @@ class Serve(ChatCase):
         self.assertIn("offline has no effort setting", t["error"])
 
 
+class CrossSessionPersistence(ChatCase):
+    """PRE-3120: model and effort set via /model and /effort persist across brand-new sessions (different `.goa` repos)."""
+
+    def serve_in(self, repo, llm, *cmds):
+        out = io.StringIO()
+        lines = "".join(json.dumps(c) + "\n" for c in cmds)
+        with um.patch.object(sys, "stdin", io.StringIO(lines)), um.patch.object(sys, "stdout", out):
+            self.assertEqual(cli.main(["serve", "--llm", llm, "--decision", "local", "--repo", repo,
+                                       "--lang", "en"]), 0)
+        return [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+
+    def chat_in(self, repo, llm, *lines):
+        out = io.StringIO()
+        with um.patch.object(sys, "stdin", io.StringIO("".join(l + "\n" for l in lines))), \
+                um.patch.object(sys, "stdout", out), um.patch.object(cli, "_TTY", False):
+            self.assertEqual(cli.main(["chat", "--llm", llm, "--decision", "local", "--repo", repo,
+                                       "--lang", "en"]), 0)
+        return out.getvalue()
+
+    def test_serve_model_and_effort_persist_into_new_session_repo(self):
+        repo1 = os.path.join(self.tmp, "session-1", "goa", ".goa")
+        repo2 = os.path.join(self.tmp, "session-2", "goa", ".goa")
+        repo3 = os.path.join(self.tmp, "session-3", "goa", ".goa")
+
+        self.serve_in(repo1, "claude-code", {"type": "tune", "model": "opus"}, {"type": "tune", "effort": "high"})
+        self.assertTrue(os.path.isfile(tuning.global_path()))
+
+        # Brand-new session folder (no per-repo goa-settings.json): starts on opus + high.
+        events = self.serve_in(repo2, "claude-code")
+        ready = [e for e in events if e["type"] == "ready"][0]
+        self.assertEqual((ready["model"], ready["effort"]), ("opus", "high"))
+
+        # Updating model and effort in session 2 updates subsequent new sessions AND reopening session 1.
+        self.serve_in(repo2, "claude-code", {"type": "tune", "model": "haiku"}, {"type": "tune", "effort": "max"})
+        ready3 = [e for e in self.serve_in(repo3, "claude-code") if e["type"] == "ready"][0]
+        self.assertEqual((ready3["model"], ready3["effort"]), ("haiku", "max"))
+        ready1 = [e for e in self.serve_in(repo1, "claude-code") if e["type"] == "ready"][0]
+        self.assertEqual((ready1["model"], ready1["effort"]), ("haiku", "max"))
+
+    def test_chat_ask_and_mcp_all_restore_saved_model_and_effort_in_fresh_repo(self):
+        repo1 = os.path.join(self.tmp, "s1")
+        repo2 = os.path.join(self.tmp, "s2")
+        repo3 = os.path.join(self.tmp, "s3")
+
+        self.chat_in(repo1, "claude-code", "/model opus", "/effort xhigh")
+
+        # Fresh `goa chat` banner shows restored model and effort.
+        out = self.chat_in(repo2, "claude-code")
+        self.assertIn("claude-code · opus · effort xhigh", out)
+
+        # Fresh `goa ask --json` ready event carries restored model and effort.
+        ask_out = io.StringIO()
+        with um.patch.object(sys, "stdout", ask_out), um.patch.object(cli, "_TTY", False):
+            # Capture ready event via --json with offline-like local decision; fake oauth runner answers LLM calls.
+            code = cli.main(["ask", "--json", "--llm", "claude-code", "--decision", "local",
+                             "--repo", repo3, "--lang", "en", "Plan my Busan business trip next week"])
+        self.assertEqual(code, 0)
+        ask_events = [json.loads(l) for l in ask_out.getvalue().splitlines() if l.strip()]
+        ask_ready = [e for e in ask_events if e["type"] == "ready"][0]
+        self.assertEqual((ask_ready["model"], ask_ready["effort"]), ("opus", "xhigh"))
+        self.assertTrue(self.calls)
+        self.assertEqual(self.calls[0][self.calls[0].index("--model") + 1], "opus")
+        self.assertEqual(self.calls[0][self.calls[0].index("--effort") + 1], "xhigh")
+
+        # `goa mcp` also tunes its created agent from global settings.
+        import argparse
+        from goa import mcp as mcp_mod
+        created = []
+        def fake_serve_mcp(factory, inp, outp):
+            created.append(factory())
+            return 0
+        with um.patch.object(mcp_mod, "serve_mcp", fake_serve_mcp):
+            self.assertEqual(cli.cmd_mcp(argparse.Namespace(
+                cmd="mcp", llm="claude-code", decision="local", lang="en",
+                repo=os.path.join(self.tmp, "s4"), mock=False)), 0)
+        self.assertEqual((created[0].llm.model, created[0].llm.effort), ("opus", "xhigh"))
+
+    def test_providers_keep_independent_global_settings(self):
+        repo1 = os.path.join(self.tmp, "p1")
+        repo2 = os.path.join(self.tmp, "p2")
+        self.serve_in(repo1, "claude-code", {"type": "tune", "model": "opus"}, {"type": "tune", "effort": "high"})
+        self.serve_in(repo1, "codex", {"type": "tune", "model": "gpt-5.4"}, {"type": "tune", "effort": "xhigh"})
+
+        c_ready = [e for e in self.serve_in(repo2, "claude-code") if e["type"] == "ready"][0]
+        x_ready = [e for e in self.serve_in(repo2, "codex") if e["type"] == "ready"][0]
+        self.assertEqual((c_ready["model"], c_ready["effort"]), ("opus", "high"))
+        self.assertEqual((x_ready["model"], x_ready["effort"]), ("gpt-5.4", "xhigh"))
+
+    def test_legacy_repo_only_settings_still_restore_without_global_file(self):
+        legacy_repo = os.path.join(self.tmp, "legacy")
+        agent = Agent(legacy_repo, llm="offline", decision="local", lang="en")
+        with open(tuning.path(agent.repo), "w", encoding="utf-8") as f:
+            json.dump({"claude-code": {"model": "haiku", "effort": "medium"}}, f)
+        self.assertFalse(os.path.exists(tuning.global_path()))
+        ready = [e for e in self.serve_in(legacy_repo, "claude-code") if e["type"] == "ready"][0]
+        self.assertEqual((ready["model"], ready["effort"]), ("haiku", "medium"))
+
+    def test_explicit_cli_and_env_overrides_win_over_saved_settings(self):
+        repo1 = os.path.join(self.tmp, "e1")
+        repo2 = os.path.join(self.tmp, "e2")
+        self.serve_in(repo1, "claude-code", {"type": "tune", "model": "opus"}, {"type": "tune", "effort": "high"})
+
+        # Explicit CLI `--llm claude-code:haiku` overrides model while keeping saved effort.
+        ready_cli = [e for e in self.serve_in(repo2, "claude-code:haiku") if e["type"] == "ready"][0]
+        self.assertEqual((ready_cli["model"], ready_cli["effort"]), ("haiku", "high"))
+
+        # Generic GOA_MODEL / GOA_EFFORT env vars (used by Preconquer project defaults) win over saved settings.
+        with um.patch.dict(os.environ, {"GOA_MODEL": "sonnet", "GOA_EFFORT": "low"}):
+            ready_env = [e for e in self.serve_in(repo2, "claude-code") if e["type"] == "ready"][0]
+            self.assertEqual((ready_env["model"], ready_env["effort"]), ("sonnet", "low"))
+
+        # GOA_EFFORT=max caps safely to xhigh for Codex.
+        with um.patch.dict(os.environ, {"GOA_MODEL": "gpt-5.4", "GOA_EFFORT": "max"}):
+            ready_codex = [e for e in self.serve_in(repo2, "codex") if e["type"] == "ready"][0]
+            self.assertEqual((ready_codex["model"], ready_codex["effort"]), ("gpt-5.4", "xhigh"))
+
+        # Saved global settings themselves were not overwritten by the temporary env override.
+        ready_after = [e for e in self.serve_in(repo2, "claude-code") if e["type"] == "ready"][0]
+        self.assertEqual((ready_after["model"], ready_after["effort"]), ("opus", "high"))
+
+    def test_concurrent_sessions_changing_model_and_effort_do_not_clobber_each_other(self):
+        a = Agent(os.path.join(self.tmp, "c1"), llm="claude-code", decision="local", lang="en")
+        b = Agent(os.path.join(self.tmp, "c2"), llm="claude-code", decision="local", lang="en")
+        self.assertEqual(tuning.change(a.repo, a.llm, "model", "opus"), "")
+        self.assertEqual(tuning.change(b.repo, b.llm, "effort", "high"), "")
+        ready = [e for e in self.serve_in(os.path.join(self.tmp, "c3"), "claude-code") if e["type"] == "ready"][0]
+        self.assertEqual((ready["model"], ready["effort"]), ("opus", "high"))
+
+
 if __name__ == "__main__":
     unittest.main()

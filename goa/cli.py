@@ -157,9 +157,12 @@ def _engine(llm) -> str:
 
 
 def _tuned(agent: Agent, args) -> Agent:
-    """The model and effort the last chat on this repository picked (`/model`, `/effort`), back on its LLM."""
+    """Restore saved model and effort (user-wide across sessions, falling back to repo settings) onto its LLM."""
     try:
-        tuning.restore(agent.repo, agent.llm, explicit_model=":" in (args.llm or ""))
+        explicit = getattr(args, "_explicit_model", None)
+        if explicit is None:
+            explicit = ":" in (args.llm or "")
+        tuning.restore(agent.repo, agent.llm, explicit_model=explicit)
     except Exception as e:  # a settings file must never stop a session
         _log.warning("could not restore chat settings: %s", e)
     _live.tail = _engine(agent.llm)
@@ -237,6 +240,9 @@ def cmd_demo(args) -> int:
 
 def _resolve(args) -> None:
     """`auto` -> the specs it stands for (GOA_LLM, a ready sign-in, an API key, or offline)."""
+    raw_llm = args.llm or ""
+    env_llm = os.environ.get("GOA_LLM", "").strip()
+    args._explicit_model = ":" in raw_llm or (raw_llm in ("", "auto") and ":" in env_llm)
     args.llm, args.decision = connect.resolve(args.llm, args.decision)
     _log.info("%s with llm %s, decision %s", args.cmd or "goa", args.llm, args.decision)
 
@@ -521,7 +527,7 @@ def cmd_mcp(args) -> int:
     _resolve(args)
     repo_dir = contextlib.nullcontext(args.repo) if args.repo else tempfile.TemporaryDirectory(prefix="goa-mcp-")
     with repo_dir as repo, _mock(args):
-        return serve_mcp(lambda: Agent(repo, llm=args.llm, decision=args.decision, lang=args.lang),
+        return serve_mcp(lambda: _tuned(Agent(repo, llm=args.llm, decision=args.decision, lang=args.lang), args),
                          sys.stdin.buffer, sys.stdout.buffer)
 
 

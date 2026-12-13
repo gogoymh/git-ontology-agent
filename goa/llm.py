@@ -268,12 +268,13 @@ def make_llm(spec: str = "offline") -> LLM:
         return Offline()
     if provider in SIGN_INS:
         from . import oauth  # sign-in providers run the official CLI; they import LLM from here
-        model = model or os.environ.get(f"GOA_{provider.upper().replace('-', '_')}_MODEL") or SIGN_INS[provider]
+        model = (model or os.environ.get(f"GOA_{provider.upper().replace('-', '_')}_MODEL")
+                 or os.environ.get("GOA_MODEL") or SIGN_INS[provider])
         _log.info("LLM sign-in %s model %s", provider, model or "default")
         return oauth.ClaudeCode(model) if provider == "claude-code" else oauth.Codex(model)
     if provider not in DEFAULT_MODELS:
         raise ValueError(f"unknown LLM provider {provider!r}; pick one of {', '.join(PROVIDERS)}")
-    model = model or os.environ.get(f"GOA_{provider.upper()}_MODEL") or DEFAULT_MODELS[provider]
+    model = model or os.environ.get(f"GOA_{provider.upper()}_MODEL") or os.environ.get("GOA_MODEL") or DEFAULT_MODELS[provider]
     _log.info("LLM provider %s model %s", provider, model)
     if provider == "openai":
         base = os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
