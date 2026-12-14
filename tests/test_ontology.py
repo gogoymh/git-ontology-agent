@@ -85,6 +85,38 @@ class DependencyGraph(unittest.TestCase):
         self.assertEqual(State.from_yaml(s.to_yaml()).to_yaml(), s.to_yaml())
         self.assertTrue(s.to_yaml().splitlines()[1].startswith('- {"id": "req.1"'))
 
+    def test_claim_to_dict_omits_empty_fields_and_copies_mutables(self):
+        minimal = Claim("c.min", FINDING, value=None, from_="", depends_on=[], label="", at=0,
+                        corrects="", prev=None, alternatives=[], noted=False, check="")
+        self.assertEqual(minimal.to_dict(), {"id": "c.min", "type": FINDING, "status": "confirmed"})
+        for empty in (None, "", [], 0, False):
+            self.assertNotIn("value", Claim("c.e", FINDING, value=empty).to_dict())
+        self.assertEqual(Claim("c.dict", FINDING, value={}).to_dict()["value"], {})
+
+        rich = Claim(
+            "c.rich", DECISION,
+            value={"nested": [1, 2]}, from_="req.2", status=CONFLICT,
+            depends_on=["a", "b"], label="choice", at=3, corrects="req.1",
+            prev=["old"], alternatives=[{"k": "v"}, ["x"]], noted=True, check="true",
+        )
+        d = rich.to_dict()
+        self.assertEqual(list(d.keys()), [
+            "id", "type", "value", "status", "depends_on", "label", "at",
+            "corrects", "prev", "alternatives", "noted", "check", "from",
+        ])
+        self.assertEqual(d["from"], "req.2")
+        # mutating the returned dict must not mutate the Claim
+        d["value"]["nested"].append(99)
+        d["depends_on"].append("c")
+        d["prev"].append("mut")
+        d["alternatives"][0]["k"] = "changed"
+        d["alternatives"][1].append("y")
+        self.assertEqual(rich.value, {"nested": [1, 2]})
+        self.assertEqual(rich.depends_on, ["a", "b"])
+        self.assertEqual(rich.prev, ["old"])
+        self.assertEqual(rich.alternatives, [{"k": "v"}, ["x"]])
+        self.assertEqual(Claim.from_dict(rich.to_dict()).to_dict(), rich.to_dict())
+
 
 def three(cid, typ, base, ours, theirs, **kw):
     mk = lambda v, frm, at: State([Claim(cid, typ, v, frm, at=at, **kw)]) if v is not None else State()  # noqa

@@ -5,8 +5,9 @@ and how to merge it.
 """
 from __future__ import annotations
 
+import copy
 import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import log
@@ -24,6 +25,19 @@ CONFIRMED, IN_PROGRESS, INVALID, SUPERSEDED, CONFLICT = (
 STATUSES = (CONFIRMED, IN_PROGRESS, INVALID, SUPERSEDED, CONFLICT)
 
 STATE_FILE = "state.yaml"
+
+
+_IMMUTABLE = (str, int, float, bool, type(None))
+
+
+def _copy_val(v: object) -> object:
+    if type(v) in _IMMUTABLE:
+        return v
+    if type(v) is list:
+        return [_copy_val(x) for x in v]
+    if type(v) is dict:
+        return {k: _copy_val(val) for k, val in v.items()}
+    return copy.deepcopy(v)
 
 
 @dataclass
@@ -49,10 +63,32 @@ class Claim:
             raise ValueError(f"unknown claim status {self.status!r}")
 
     def to_dict(self) -> dict:
-        d = asdict(self)
-        d["from"] = d.pop("from_")
-        # keep state.yaml short: drop empty optional fields
-        return {k: v for k, v in d.items() if v not in (None, "", [], 0) or k in ("id", "type", "status")}
+        # keep state.yaml short: drop empty optional fields (None, "", [], 0)
+        d: dict = {"id": self.id, "type": self.type}
+        v = self.value
+        if v is not None and v != "" and v != [] and v != 0:
+            d["value"] = _copy_val(v)
+        d["status"] = self.status
+        if self.depends_on:
+            d["depends_on"] = list(self.depends_on)
+        if self.label:
+            d["label"] = self.label
+        if self.at:
+            d["at"] = self.at
+        if self.corrects:
+            d["corrects"] = self.corrects
+        p = self.prev
+        if p is not None and p != "" and p != [] and p != 0:
+            d["prev"] = _copy_val(p)
+        if self.alternatives:
+            d["alternatives"] = [_copy_val(x) for x in self.alternatives]
+        if self.noted:
+            d["noted"] = self.noted
+        if self.check:
+            d["check"] = self.check
+        if self.from_:
+            d["from"] = self.from_
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "Claim":
@@ -226,6 +262,19 @@ class State:
 
 
 # --- merge ------------------------------------------------------------------
+_IMMUTABLE = (str, int, float, bool, type(None))
+
+
+def _copy_val(v: object) -> object:
+    if type(v) in _IMMUTABLE:
+        return v
+    if type(v) is list:
+        return [_copy_val(x) for x in v]
+    if type(v) is dict:
+        return {k: _copy_val(val) for k, val in v.items()}
+    return copy.deepcopy(v)
+
+
 @dataclass
 class Conflict:
     id: str

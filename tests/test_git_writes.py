@@ -221,6 +221,20 @@ class Locks(Base):
         self.assertEqual(repo.branches(), ["answers", "cancelled/req/1", "main"])
         self.assertEqual(leftovers(self.path), [])
 
+    def test_created_dirs_cache_recovers_after_external_pruning(self):
+        repo = Repo(self.path)
+        sha1 = repo._write_object("blob", b"cache-recovery-1")
+        folder = os.path.join(self.path, ".git", "objects", sha1[:2])
+        self.assertIn(folder, repo._created_dirs)
+        # remove an empty reflog subdir after caching it and verify _log_ref recreates it
+        repo.branch("sub/branch", "main")
+        log_dir = os.path.join(self.path, ".git", "logs", "refs", "heads", "sub")
+        self.assertIn(log_dir, repo._created_dirs)
+        shutil.rmtree(log_dir)
+        repo._log_ref("sub/branch", "0" * 40, repo.rev("main"))
+        self.assertTrue(os.path.isfile(os.path.join(log_dir, "branch")))
+        git(self.path, "fsck", "--strict")
+
 
 if __name__ == "__main__":
     unittest.main()

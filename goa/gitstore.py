@@ -93,6 +93,9 @@ class Repo:
         self._refs: Optional[Dict[str, Optional[str]]] = None  # every branch and its sha, read once a reading() block
         self._depth = 0
         self._written = 0  # loose objects this process wrote since it last looked whether to pack them
+        self._known_objs: set = set()  # object shas already written or verified on disk
+        self._created_dirs: set = set()  # objects/<xx>, refs, and reflog folders already ensured
+        self._tmp_seq = 0  # per-instance counter for tmp_obj_ names without mkstemp RNG overhead
 
     # --- low level ----------------------------------------------------------
     def git(self, *args: str, input: Optional[str] = None) -> str:
@@ -207,21 +210,45 @@ class Repo:
         """Write a loose object as `git hash-object -w` / `git mktree` would, without starting git."""
         raw = b"%s %d\0" % (kind.encode("ascii"), len(data)) + data
         sha = hashlib.sha1(raw).hexdigest()
+        if self._depth and sha in self._known_objs:
+            return sha
         folder = os.path.join(self._gitdir, "objects", sha[:2])
         target = os.path.join(folder, sha[2:])
         if not os.path.exists(target):
-            os.makedirs(folder, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(prefix="tmp_obj_", dir=folder)
+            if folder not in self._created_dirs:
+                os.makedirs(folder, exist_ok=True)
+                self._created_dirs.add(folder)
+            self._tmp_seq += 1
+            tmp = os.path.join(folder, f"tmp_obj_{os.getpid()}_{self._tmp_seq}")
+            needs_chmod = False
             try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(zlib.compress(raw))
-                os.chmod(tmp, 0o444)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
+            except FileNotFoundError:
+                os.makedirs(folder, exist_ok=True)
+                self._created_dirs.add(folder)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
+            except FileExistsError:
+                fd, tmp = tempfile.mkstemp(prefix="tmp_obj_", dir=folder)
+                needs_chmod = True
+            try:
+                buf = memoryview(zlib.compress(raw, 1))
+                while buf:
+                    buf = buf[os.write(fd, buf):]
+                os.close(fd)
+                fd = -1
+                if needs_chmod:
+                    os.chmod(tmp, 0o444)
                 os.replace(tmp, target)
                 self._written += 1
             except BaseException:
+                if fd >= 0:
+                    os.close(fd)
                 if os.path.exists(tmp):
                     os.unlink(tmp)
                 raise
+        if len(self._known_objs) >= 8192:
+            self._known_objs.clear()
+        self._known_objs.add(sha)
         return sha
 
     def pack_loose(self, opening: bool = False) -> int:
@@ -235,14 +262,18 @@ class Repo:
             return 0
         self._written = 0
         try:
-            return packfile.pack_loose(self._gitdir, limit)
+            packed = packfile.pack_loose(self._gitdir, limit)
+            if packed:
+                self._known_objs.clear()
+                self._created_dirs.clear()
+            return packed
         except Exception as e:  # packing only saves files and time: the loose objects are all still there
             _log.warning("packing loose objects of %s failed, they stay loose: %s: %s", self.path,
                          type(e).__name__, e)
             return 0
 
-    def rev(self, ref: str) -> Optional[str]:
-        sha = self._read_ref(ref)
+    def rev(self, ref: str, fresh: bool = False) -> Optional[str]:
+        sha = self._read_ref(ref, fresh=fresh)
         if sha != "":
             return sha
         try:
@@ -297,9 +328,17 @@ class Repo:
         check the old value, write and rename, and append the reflog git would. False hands it back to git."""
         path = os.path.join(self._gitdir, "refs", "heads", *ref.split("/"))
         lock = path + ".lock"
+        ref_dir = os.path.dirname(path)
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            if ref_dir not in self._created_dirs:
+                os.makedirs(ref_dir, exist_ok=True)
+                self._created_dirs.add(ref_dir)
+            try:
+                fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileNotFoundError:
+                os.makedirs(ref_dir, exist_ok=True)
+                self._created_dirs.add(ref_dir)
+                fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except OSError as e:
             _log.debug("loose ref %s left to git: %s", ref, e)
             return False
@@ -307,8 +346,10 @@ class Repo:
             current = self._read_ref(ref, fresh=True)
             if old and current != old:
                 raise RuntimeError(f"git update-ref refs/heads/{ref} failed: is at {current} but expected {old}")
-            with os.fdopen(fd, "w", encoding="ascii") as f:
-                f.write(sha + "\n")
+            buf = memoryview((sha + "\n").encode("ascii"))
+            while buf:
+                buf = buf[os.write(fd, buf):]
+            os.close(fd)
             fd = -1
             self._log_ref(ref, current or "0" * 40, sha)
             os.replace(lock, path)
@@ -325,10 +366,20 @@ class Repo:
             return
         now = time.time()
         off = time.localtime(now).tm_gmtoff // 60
-        os.makedirs(os.path.dirname(logs), exist_ok=True)
-        with open(logs, "a", encoding="utf-8") as f:
-            f.write("%s %s %s <%s> %d %s%02d%02d\t\n" % (old, new, _ENV["GIT_COMMITTER_NAME"], _ENV["GIT_COMMITTER_EMAIL"],
-                                                       int(now), "-" if off < 0 else "+", abs(off) // 60, abs(off) % 60))
+        log_dir = os.path.dirname(logs)
+        if log_dir not in self._created_dirs:
+            os.makedirs(log_dir, exist_ok=True)
+            self._created_dirs.add(log_dir)
+        line = "%s %s %s <%s> %d %s%02d%02d\t\n" % (old, new, _ENV["GIT_COMMITTER_NAME"], _ENV["GIT_COMMITTER_EMAIL"],
+                                                    int(now), "-" if off < 0 else "+", abs(off) // 60, abs(off) % 60)
+        try:
+            with open(logs, "a", encoding="utf-8") as f:
+                f.write(line)
+        except FileNotFoundError:
+            os.makedirs(log_dir, exist_ok=True)
+            self._created_dirs.add(log_dir)
+            with open(logs, "a", encoding="utf-8") as f:
+                f.write(line)
 
     # --- state ----------------------------------------------------------------
     def read_state(self, ref: str) -> State:
@@ -439,6 +490,7 @@ class Repo:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(gone)
             _prune(os.path.dirname(logs), os.path.join(self._gitdir, "logs", "refs", "heads"))
+            self._created_dirs.discard(os.path.dirname(logs))
             _log.debug("deleted %s without git", full)
             return True
         except OSError as e:
@@ -449,6 +501,7 @@ class Repo:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(lock)
             _prune(os.path.dirname(path), heads)
+            self._created_dirs.discard(os.path.dirname(path))
 
     def _ref(self, name: str) -> str:
         return f"refs/heads/{name}" if self.rev(name) is not None else name

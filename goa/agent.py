@@ -413,7 +413,7 @@ class Agent:
 
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
-        with self.lock, oauth.on_progress(lambda p: self._progress("", p)):
+        with self.lock, self.repo.reading(), oauth.on_progress(lambda p: self._progress("", p)):
             text = text.strip()
             if not text:
                 return []
@@ -456,20 +456,21 @@ class Agent:
             if not open_:
                 self.repo.pack_loose()
                 return []
-            main_head = self.repo.rev("main")
-            snapshots: List[Tuple[Task, Optional[str], State, int, str, CancelToken]] = []
-            for task in open_:
-                if self._wt_inflight.get(task.n, 0) > 0:
-                    continue
-                head = self.repo.rev(task.branch)
-                if not recheck and task.check_blocked == (main_head, head):
-                    continue
-                state = self.repo.read_state(task.branch)
-                step_clock = self.clock + 1
-                folder = task.worktree.workdir if task.worktree else ""
-                self._wt_inflight[task.n] = self._wt_inflight.get(task.n, 0) + 1
-                token = self._start_inflight(task.branch, f"{task.branch} step")
-                snapshots.append((task, head, state, step_clock, folder, token))
+            with self.repo.reading():
+                main_head = self.repo.rev("main")
+                snapshots: List[Tuple[Task, Optional[str], State, int, str, CancelToken]] = []
+                for task in open_:
+                    if self._wt_inflight.get(task.n, 0) > 0:
+                        continue
+                    head = self.repo.rev(task.branch)
+                    if not recheck and task.check_blocked == (main_head, head):
+                        continue
+                    state = self.repo.read_state(task.branch)
+                    step_clock = self.clock + 1
+                    folder = task.worktree.workdir if task.worktree else ""
+                    self._wt_inflight[task.n] = self._wt_inflight.get(task.n, 0) + 1
+                    token = self._start_inflight(task.branch, f"{task.branch} step")
+                    snapshots.append((task, head, state, step_clock, folder, token))
 
         if not snapshots:
             return []
@@ -504,7 +505,7 @@ class Agent:
         out: List[Answer] = []
         to_merge: List[Task] = []
         first_err: Optional[BaseException] = None
-        with self.lock:
+        with self.lock, self.repo.reading():
             if self._gen != gen:
                 return out
             for task, snap_head, state, claims, err in results:
@@ -785,7 +786,7 @@ class Agent:
             state.put(Claim(task.req, REQUEST, text, task.req, label=task.title, at=self.clock))
             for c in skill.interpret(text, task.req, state, self.clock):
                 state.put(c)
-            if self.repo.rev(task.branch) != base:  # another goa opened this repo and took the branch for unopened
+            if self.repo.rev(task.branch, fresh=True) != base:  # another goa opened this repo and took the branch for unopened
                 raise RuntimeError(f"{task.branch} was closed while it was being opened")
             if self._should_use_worktree(skill):
                 task.worktree = self.worktrees.create(n)
@@ -1113,7 +1114,7 @@ class Agent:
         return facts
 
     def _merge(self, task: Task, gen: Optional[int] = None, recheck: bool = False) -> List[Answer]:
-        with self.lock:
+        with self.lock, self.repo.reading():
             if gen is None:
                 gen = self._gen
             if self._gen != gen or task.status != "open":
@@ -1186,7 +1187,7 @@ class Agent:
             with self.lock:
                 self._finish_inflight(task.branch, token)
         pending_answers: List[Tuple[str, Dict[str, Any], str, str, float, str, str]] = []
-        with self.lock:
+        with self.lock, self.repo.reading():
             if self._gen != gen:
                 return []
             if task.status != "open":
