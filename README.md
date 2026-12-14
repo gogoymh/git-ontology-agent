@@ -39,11 +39,11 @@ Git lets the agent keep working on one branch while it handles a separate reques
 | | | |
 | --- | --- | --- |
 | **R1** | "Plan my Busan business trip next week" | `req/1` starts: checks the KTX timetable, commits 3 hotel candidates |
-| ↳ | *Started* | "Got it, I've started on “Busan trip plan”. I'll keep you posted as it goes." (instant, before any LLM call) |
+| ↳ | *Started* | "Busan trip plan: checking KTX timetable first." (instant, before any LLM call) |
 | **R2** | "Oh, keep the budget under ₩500,000" | judged **k1 supplement** → commits `constraint.budget` to `req/1` and redoes only the hotel step |
 | ↳ | *Interim ①* | "KTX is set for Tuesday morning. Applying your ₩500,000 budget, I'm picking the hotel again." |
 | **R3** | "By the way, what time is tomorrow's meeting?" | judged **k3 independent** → a separate `req/3` from `main`, merged when done; `req/1` keeps going |
-| ↳ | *Started* | "Got it. I'll check “tomorrow's meeting” separately and keep working on “Busan trip plan”." |
+| ↳ | *Started* | "Checking “tomorrow's meeting” separately (tomorrow's calendar first); keeping “Busan trip plan” running." |
 | ↳ | *Interim ②* | "Tomorrow's meeting is at 2 PM. Still working on the trip plan." |
 | | `req/1` | re-picks the hotel → settles the plan → merges into `main` |
 | ↳ | **Final** | "Here is your plan: Tue 08:00 KTX → Hotel A (2 nights, ₩180,000) → … total ₩460,000, within budget. The budget came from your second request." |
@@ -264,7 +264,7 @@ Real output of `goa demo` (offline, no API key). The same trip request, with the
 
 ```text
 User (R1)          Plan my Busan business trip next week
-  Agent (interim)  Got it, I've started on “Busan trip plan”. I'll keep you posted as it goes.
+  Agent (interim)  Busan trip plan: checking KTX timetable first.
                    ↳ from req/1@3d2aaef
 
 User (R2)          Actually, not Busan but Daegu
@@ -278,7 +278,7 @@ User (R2)          Actually, not Busan but Daegu
 
 ```text
 User (R1)          Plan my Busan business trip next week
-  Agent (interim)  Got it, I've started on “Busan trip plan”. I'll keep you posted as it goes.
+  Agent (interim)  Busan trip plan: checking KTX timetable first.
                    ↳ from req/1@3f1215b
 
 User (R2)          How far along are you?
@@ -321,8 +321,7 @@ The engine is Python 3.9+ with zero dependencies, standard library only. Answers
 ╰───────────────────────────────────────────────────────────────╯
 
 R1 › Plan my Busan business trip next week
-   ◐ Got it, I've started on “Busan trip plan”. I'll keep you
-     posted as it goes.
+   ◐ Busan trip plan: checking KTX timetable first.
      interim · req/1@5f6e368
 
 R2 › Oh, keep the budget under 500,000 won

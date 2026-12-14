@@ -251,7 +251,7 @@ class GenericLLMSkill(unittest.TestCase):
             [i] = a.submit("Use Python please")
             self.assertEqual((i.relation, i.text), ("k1", "LLM answer: supplement"))
             self.assertEqual(a.repo.read_state("req/1").get("plan.outline").status, "invalid")
-            [final] = a.run()
+            final = a.run()[-1]
             self.assertEqual(final.text, "LLM answer: final")
             main = a.repo.read_state("main")
             self.assertEqual(main.get("plan.outline").value, "3 parts in Python")

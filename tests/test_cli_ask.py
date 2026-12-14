@@ -34,7 +34,7 @@ class Ask(unittest.TestCase):
     def test_prints_the_answers_and_exits_zero(self):
         out, _ = self.ask("--llm", "offline", "--decision", "local", "Plan my Busan business trip next week")
         lines = out.splitlines()
-        self.assertTrue(lines[0].startswith("  Agent (interim)  Got it, I've started on “Busan trip plan”"))
+        self.assertTrue(lines[0].startswith("  Agent (interim)  Busan trip plan: checking KTX timetable first."))
         final = next(l for l in lines if "Agent (final)" in l)
         self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", final)
         self.assertTrue(any(l.strip().startswith("↳ from main@") for l in lines))
@@ -54,7 +54,9 @@ class Ask(unittest.TestCase):
         self.assertEqual(events[0]["type"], "ready")
         self.assertEqual(events[1], {"type": "user", "n": 1, "text": "What time is tomorrow's meeting?"})
         answers = [e for e in events if e["type"] == "answer"]
-        self.assertEqual([a["kind"] for a in answers], ["interim", "final"])
+        self.assertEqual(answers[0]["kind"], "interim")
+        self.assertEqual(answers[-1]["kind"], "final")
+        self.assertTrue(all(a["kind"] == "interim" for a in answers[:-1]))
         self.assertEqual(answers[-1]["text"], "Here is what I found: Tomorrow's meeting at 2:00 PM.")
 
     def test_messages_from_stdin_and_conversation_persists(self):

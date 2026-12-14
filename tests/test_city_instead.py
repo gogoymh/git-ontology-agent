@@ -52,7 +52,7 @@ class Reversed(Base):
         agent = self.agent("ko", "다음 주 대구 출장 일정 짜줘")
         [got] = agent.submit("대구 대신 부산으로")
         self.assertEqual(got.relation, "k2")
-        [last] = agent.run()
+        last = agent.run()[-1]
         self.assertTrue(last.text.startswith(KO_PLAN), last.text)
         self.assertEqual(self.held(agent, "main")["trip.city"], "부산")
 
@@ -71,7 +71,7 @@ class Kept(Base):
             with self.subTest(text=text):
                 agent = self.agent(lang)
                 agent.submit(text)
-                [got] = agent.run()
+                got = agent.run()[-1]
                 self.assertTrue(got.text.startswith(KO_PLAN if lang == "ko" else PLAN), got.text)
 
 

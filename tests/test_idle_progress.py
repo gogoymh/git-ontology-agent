@@ -100,7 +100,7 @@ class Online(Base):
     def test_ordinary_request_needs_no_model_call(self):
         agent, judge, got = self.ask("Plan my Busan business trip next week", "k5", 0.99)
         self.assertEqual(judge.calls, [])
-        self.assertIn("started on", got.text)
+        self.assertIn("Busan trip plan", got.text)
         self.assertEqual(agent.repo.branches("req/"), ["req/1"])
 
     def test_model_confirms_the_check(self):
@@ -114,7 +114,7 @@ class Online(Base):
                 shutil.rmtree(self.dir, ignore_errors=True)
                 agent, judge, got = self.ask("how is it going?", choice, confidence)
                 self.assertEqual((len(judge.calls), got.relation), (1, ""))
-                self.assertIn("started on", got.text)
+                self.assertIn("how is it going?", got.text)
                 self.assertEqual(agent.repo.branches("req/"), ["req/1"])
                 self.assertIsNone(agent.pending)
 

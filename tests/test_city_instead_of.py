@@ -51,7 +51,7 @@ class Kept(Base):
             with self.subTest(text=text):
                 agent = self.agent()
                 agent.submit(text)
-                [got] = agent.run()
+                got = agent.run()[-1]
                 self.assertTrue(got.text.startswith(PLAN), got.text)
 
 

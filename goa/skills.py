@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import connect, i18n, log, oauth, verify
 from .llm import LLM
@@ -18,6 +18,66 @@ from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_
                        TYPES, Claim, State)
 
 _log = log.get("skills")
+
+
+_BACKTICK_RE = re.compile(r"`([^`\n]{1,80})`")
+_PATH_RE = re.compile(r"(?<![A-Za-z0-9_/-])(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+(?::\d+)?(?![A-Za-z0-9_/-])")
+_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_-]+\.(?:py|rs|ts|tsx|js|jsx|json|yaml|yml|toml|md|sh|html|css|sql|go|rb|java|c|cpp|h)\b"
+)
+_TICKET_RE = re.compile(r"\b[A-Z]{2,8}-\d+\b")
+
+_INTENT_RULES = (
+    ("fix", re.compile(
+        r"버그|오류|에러|실패|고쳐|고치|수정|안\s*돼|안\s*됨|깨짐|원인"
+        r"|\b(?:fix|debug|bug|error|fail(?:s|ed|ing)?|broken|crash|issue|root\s+cause)\b",
+        re.IGNORECASE,
+    )),
+    ("test", re.compile(
+        r"테스트|검증|벤치마크|돌려|실행"
+        r"|\b(?:test|tests|pytest|unittest|verify|benchmark|run)\b",
+        re.IGNORECASE,
+    )),
+    ("write", re.compile(
+        r"작성|만들어|구현|추가|초안|써\s*줘|써줘|생성"
+        r"|\b(?:write|create|build|implement|add|draft|generate)\b",
+        re.IGNORECASE,
+    )),
+    ("update", re.compile(
+        r"바꿔|변경|리팩터|정리|개선|업데이트|줄여|늘려|옮겨"
+        r"|\b(?:update|change|refactor|clean|improve|rename|move|replace|edit)\b",
+        re.IGNORECASE,
+    )),
+    ("explain", re.compile(
+        r"설명|요약|구조|흐름|차이|비교|어떻게|왜|무엇|알려|확인|찾아|조회|읽고|읽어"
+        r"|\b(?:explain|summarize|summary|how|why|what|compare|describe|read|check|find|inspect|list|show)\b"
+        r"|[?？]\s*$",
+        re.IGNORECASE,
+    )),
+)
+
+
+def _extract_targets(text: str) -> List[str]:
+    """Extract up to two concrete targets (backticked tokens, file paths, filenames, ticket IDs) from `text`."""
+    found: List[str] = []
+    for pattern in (_BACKTICK_RE, _PATH_RE, _FILE_RE, _TICKET_RE):
+        for m in pattern.finditer(text):
+            val = (m.group(1) if pattern is _BACKTICK_RE else m.group(0)).strip()
+            if not val or val in found:
+                continue
+            if any(val in existing and val != existing for existing in found):
+                continue
+            found.append(val)
+            if len(found) >= 2:
+                return found
+    return found
+
+
+def _classify_intent(text: str) -> str:
+    for name, pat in _INTENT_RULES:
+        if pat.search(text):
+            return name
+    return ""
 
 
 class Skill:
@@ -37,6 +97,17 @@ class Skill:
 
     def title(self, text: str) -> str:
         return text[:40]
+
+    def start_facts(self, text: str) -> Dict[str, Any]:
+        """Facts already known at request start (no LLM call): first step, targets, constraints, intent."""
+        out: Dict[str, Any] = {}
+        targets = _extract_targets(text)
+        if targets:
+            out["targets"] = targets
+        intent = _classify_intent(text)
+        if intent:
+            out["intent"] = intent
+        return out
 
     def interpret(self, text: str, req: str, state: State, at: int) -> List[Claim]:
         """Claims a new or follow-up request introduces (constraints, assumptions)."""
@@ -287,6 +358,17 @@ class TripSkill(Skill):
         city = self._city(text.lower()) or "busan"
         return _t(self.lang, f"{CITIES[city]['en']} trip plan", f"{CITIES[city]['ko']} 출장 일정")
 
+    def start_facts(self, text):
+        t = text.lower()
+        out: Dict[str, Any] = {
+            "first_step": _t(self.lang, "KTX timetable", "KTX 시간표"),
+            "intent": "plan",
+        }
+        budget = parse_money(t)
+        if budget:
+            out["constraints"] = [(self.label("constraint.budget"), i18n.money(budget, self.lang))]
+        return out
+
     def _city(self, t: str) -> Optional[str]:
         negated = {g.lower() for m in re.finditer(_NEG, t) for g in m.groups() if g}
         t, left = re.subn(_LEFT, " ", t)
@@ -400,6 +482,12 @@ class CalendarSkill(Skill):
 
     def title(self, text):
         return _t(self.lang, "tomorrow's meeting", "내일 회의")
+
+    def start_facts(self, text):
+        return {
+            "first_step": _t(self.lang, "tomorrow's calendar", "내일 일정"),
+            "intent": "check",
+        }
 
     def _found(self, state: State) -> bool:
         c = state.get("meeting.tomorrow")

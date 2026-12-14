@@ -35,7 +35,7 @@ test('a real engine answers through the UI: started, final plan, independent req
 		await type(ui.stdin, 'Plan my Busan business trip next week', KEY.enter);
 		f = await frameWith(ui.lastFrame, 'Here is your plan', 20_000);
 		assert.match(f, /R1 › Plan my Busan business trip next week/);
-		assert.match(f, /◐ Got it, I've started on “Busan trip plan”/);
+		assert.match(f, /◐ Busan trip plan: checking KTX timetable first\./);
 		assert.match(f, /● Here is your plan: Tue 08:00 KTX \(Seoul→Busan\)/);
 		assert.match(f, /final · main@[0-9a-f]{7}/);
 		await type(ui.stdin, "What time is tomorrow's meeting?", KEY.enter);

@@ -496,25 +496,32 @@ def _run_agent_scenario_once(case: Dict[str, Any]) -> Tuple[bool, List[str], Dic
         with ctx:
             agent = Agent(tmp, llm=case["llm"], decision=case["decision"], lang=case["lang"])
             answers = []
+            rel_answers = []
             for turn in case["turns"]:
                 watch = _Stopwatch()
-                answers += agent.submit(turn["message"])
+                got = agent.submit(turn["message"])
+                answers += got
+                rel_answers += got
                 submit_samples.append(watch.stop())
 
                 ticks = turn.get("ticks")
                 if ticks is None:
                     while agent.open_tasks():
                         watch = _Stopwatch()
-                        answers += agent.tick()
+                        got = agent.tick()
+                        answers += got
+                        rel_answers += [a for a in got if a.kind == "final" or a.relation]
                         tick_samples.append(watch.stop())
                 else:
                     for _ in range(ticks):
                         watch = _Stopwatch()
-                        answers += agent.tick()
+                        got = agent.tick()
+                        answers += got
+                        rel_answers += [a for a in got if a.kind == "final" or a.relation]
                         tick_samples.append(watch.stop())
         total_ms, total_cpu_ms = total.stop()
 
-        actual_rels = [a.relation for a in answers]
+        actual_rels = [a.relation for a in rel_answers]
         if actual_rels != case["expected_relations"]:
             errors.append(f"relations: expected {case['expected_relations']}, got {actual_rels}")
 

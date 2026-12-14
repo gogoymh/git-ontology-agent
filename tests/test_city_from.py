@@ -24,7 +24,7 @@ class Moved(Base):
         [got] = agent.submit(text)
         self.assertEqual((got.relation, got.text), ("k2", said))
         self.assertEqual(agent.open_tasks()[0].title, "대구 출장 일정" if lang == "ko" else "Daegu trip plan")
-        [last] = agent.run()
+        last = agent.run()[-1]
         self.assertEqual(last.kind, "final")
         self.assertTrue(last.text.startswith(plan), last.text)
         self.assertEqual(self.held(agent, "main")["trip.city"], city)
@@ -41,7 +41,7 @@ class Korean(Moved):
     def test_with_nothing_open(self):
         agent = self.agent("ko")
         agent.submit("부산에서 대구로 바꿔줘")
-        [got] = agent.run()
+        got = agent.run()[-1]
         self.assertEqual(got.text, KO_DAEGU)
 
     def test_cli(self):
@@ -94,7 +94,7 @@ class Kept(Base):
     def test_it_is_planned_for_busan(self):
         agent = self.agent("ko")
         agent.submit("부산에서 하는 출장 일정 짜줘")
-        [got] = agent.run()
+        got = agent.run()[-1]
         self.assertIn("서울→부산", got.text)
 
 

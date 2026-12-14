@@ -132,7 +132,7 @@ class Settles(unittest.TestCase):
                 a = self._cities()
                 [ack] = a.submit(reply)
                 self.assertIn("출장지는 대구로 정했습니다.", ack.text)
-                [done] = a.run()
+                done = a.run()[-1]
                 self.assertIn("숙소 B(2박 16만원)", done.text)
                 self._settled(a, "trip.city", "대구")
 
@@ -149,7 +149,7 @@ class Settles(unittest.TestCase):
         a = Agent(self.dir, lang="en", decision=Apart(), skills=[HotelSkill("en")])
         [ack] = a.submit("B로 가자")
         self.assertIn("Going with Hotel B for the hotel.", ack.text)
-        [done] = a.run()
+        done = a.run()[-1]
         main = self._settled(a, "plan.hotel", "Hotel B")
         self.assertEqual(main.get("plan.total").value, "total 100")
 

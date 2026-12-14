@@ -69,7 +69,7 @@ class ClarifySafety(unittest.TestCase):
         [applied] = reopened.submit("yes, apply it")
         self.assertEqual((applied.request, applied.relation), ("req.2", "k1"))
         self.assertIsNone(reopened.pending)
-        [final] = reopened.run()
+        final = reopened.run()[-1]
         self.assertEqual(final.kind, "final")
         self.assertIn("umbrella", final.text.lower())
 
@@ -230,7 +230,7 @@ class ChatAndTrailers(unittest.TestCase):
         for _ in range(8):
             agent.submit("How far along are you?")
         agent.submit(BUDGET)  # req.10 supplements req.1
-        [final] = agent.run()
+        final = agent.run()[-1]
         self.assertEqual(final.kind, "final")
         self.assertEqual(final.request, "req.1, req.10")
         body = agent.repo.message(final.commit)
@@ -244,7 +244,7 @@ class ChatAndTrailers(unittest.TestCase):
         for _ in range(7):
             agent2.submit("How far along are you?")   # req.3 .. req.9
         agent2.submit(BUDGET)                         # req.10
-        [final2] = agent2.run()
+        final2 = agent2.run()[-1]
         self.assertEqual(final2.request, "req.1, req.2, req.10")
         self.assertIn("Request: req.1, req.2, req.10", agent2.repo.message(final2.commit))
 

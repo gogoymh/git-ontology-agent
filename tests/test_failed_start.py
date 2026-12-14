@@ -16,7 +16,7 @@ from goa import Agent, serve
 ROOT = Path(__file__).resolve().parent.parent
 TRIP, TRIP_KO = "Plan my Busan business trip next week", "다음 주 부산 출장 일정 짜줘"
 MEETING = "What time is tomorrow's meeting?"
-STARTED = "Got it, I've started on “Busan trip plan”. I'll keep you posted as it goes."
+STARTED = "Busan trip plan: checking KTX timetable first."
 MISSING = "goa-missing-claude is not installed. Install it: curl -fsSL https://claude.ai/install.sh | bash " \
           "(or: npm i -g @anthropic-ai/claude-code)"
 # A real `goa serve` that stops dead while it reads the first request, after "started" was said: no except, no finally.
@@ -133,7 +133,7 @@ class Closed(Case):
         failed = a.answers[-1]
         self.assertEqual((failed.request, failed.relation), ("req.2", "k3"))
         self.assertTrue(failed.source.startswith("cancelled/req/2@"), failed.source)
-        [final] = a.run()
+        final = a.run()[-1]
         self.assertEqual((final.kind, final.request), ("final", "req.1"))
         self.assertEqual(a.repo.git("log", "--merges", "--format=%s", "main"), "Merge req/1: Busan trip plan")
 
@@ -157,7 +157,7 @@ class Notice(Case):
 
     def test_korean(self):
         _, texts, _ = self.said("ko", TRIP_KO)
-        self.assertEqual(texts, ["‘부산 출장 일정’ 작업을 시작했습니다. 진행되는 대로 알려 드릴게요.",
+        self.assertEqual(texts, ["부산 출장 일정: KTX 시간표부터 확인합니다.",
                                  "‘부산 출장 일정’ 작업을 시작하지 못했습니다. 오류: claude is not installed. "
                                  "바뀐 것은 없으니 다시 보내 주시면 새로 시작합니다."])
 
@@ -180,7 +180,7 @@ class Notice(Case):
             a.submit("Write a tutorial")
         self.assertEqual(len(calls), 1, calls)                                   # reading the request, nothing more
         self.assertEqual([x.text for x in said], [
-            "Got it, I've started on “Write a tutorial”. I'll keep you posted as it goes.",
+            "“Write a tutorial”: outlining the key points first.",
             "I couldn't start “Write a tutorial”: provider is down. Nothing was changed, so send it again to start "
             "over."])
 
@@ -200,8 +200,7 @@ class Restart(Case):
         [history] = [e for e in self.events if e["type"] == "history"]
         self.assertEqual([(i["type"], i["text"]) for i in history["items"]], [
             ("user", TRIP),
-            ("answer", "Got it, I've started on “Plan my Busan business trip next week”. I'll keep you posted as "
-                       "it goes."),
+            ("answer", "“Plan my Busan business trip next week”: checking the requirements and first step."),
             ("answer", f"I couldn't start “Plan my Busan business trip next week”: {MISSING}. Nothing was changed, "
                        "so send it again to start over.")])
         self.assertEqual(history["items"][-1]["source"].split("@")[0], "cancelled/req/1")

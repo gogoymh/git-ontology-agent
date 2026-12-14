@@ -103,7 +103,8 @@ class EndToEnd(unittest.TestCase):
             with self.subTest(text=text):
                 self.asked(agent, text, "Now working on tomorrow's meeting.")
         answers = agent.run()                                         # and the work goes on to the final answer
-        self.assertEqual([(a.kind, a.request) for a in answers], [("interim", "req.2"), ("final", "req.1")])
+        rel_or_final = [a for a in answers if a.relation == "k3" or a.kind == "final"]
+        self.assertEqual([(a.kind, a.request) for a in rel_or_final], [("interim", "req.2"), ("final", "req.1")])
         self.assertEqual(agent.repo.branches("req/"), ["req/1", "req/2"])
         for a in answers:
             self.assertFalse([t for t in asks if t.rstrip("?").lower() in a.text.lower()], a.text)

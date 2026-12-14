@@ -57,7 +57,7 @@ class ClarifyResume(unittest.TestCase):
         [applied] = again.submit("yes, apply it")
         self.assertEqual((applied.request, applied.relation), ("req.2", "k1"))
         self.assertTrue(applied.source.startswith("req/1@"))
-        [final] = again.run()
+        final = again.run()[-1]
         self.assertEqual(final.kind, "final")
         self.assertIn("within the ₩500,000 budget", final.text)
         self.assertIn("came from your second request", final.text)

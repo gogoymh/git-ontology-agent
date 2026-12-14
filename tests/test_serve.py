@@ -81,8 +81,11 @@ class Serve(Case):
         self.assertEqual((ready["llm"], ready["decision"], ready["lang"]), ("offline", "local/heuristic", "en"))
         self.assertEqual([e["n"] for e in events if e["type"] == "user"], [1, 2])
         answers = [e for e in events if e["type"] == "answer"]
-        self.assertEqual([a["kind"] for a in answers], ["interim", "interim", "final"])
-        self.assertEqual((answers[1]["relation"], answers[1]["relation_name"]), ("k1", "supplement"))
+        self.assertEqual(answers[0]["kind"], "interim")
+        self.assertEqual(answers[-1]["kind"], "final")
+        self.assertTrue(all(a["kind"] == "interim" for a in answers[:-1]))
+        k1 = next(a for a in answers if a["relation"] == "k1")
+        self.assertEqual((k1["relation"], k1["relation_name"]), ("k1", "supplement"))
         final = answers[-1]
         self.assertTrue(final["text"].startswith("Here is your plan"))
         self.assertIn("within the ₩500,000 budget", final["text"])
@@ -148,7 +151,9 @@ class Serve(Case):
         events += [json.loads(l) for l in p.stdout]
         self.assertEqual(p.wait(timeout=60), 0)
         answers = [e for e in events if e["type"] == "answer"]
-        self.assertEqual([(a["kind"], a["relation"]) for a in answers], [("interim", ""), ("interim", "k1"), ("final", "")])
+        rel_or_final = [(a["kind"], a["relation"]) for a in answers if a["relation"] or a["kind"] == "final"]
+        self.assertEqual(answers[0]["kind"], "interim")
+        self.assertEqual(rel_or_final, [("interim", "k1"), ("final", "")])
         self.assertIn("The budget (₩500,000) came from your second request.", answers[-1]["text"])
 
     def test_sign_ins_through_serve_with_mock(self):

@@ -68,6 +68,7 @@ class Task:
     picked: List[Tuple[str, Any]] = field(default_factory=list)   # (label, value) the user chose for a conflict
     check_blocked: Optional[Tuple[str, str]] = None               # (main_head, branch_head) held after failed check
     worktree: Optional[Worktree] = None
+    last_interim: str = ""
 
     @property
     def req(self) -> str:
@@ -125,6 +126,8 @@ class Agent:
             self.pending = self._restore_pending(answered)
         self._incoming: Optional[Tuple[str, str]] = None
         self._progressed = False
+        self._start_count = 0
+        self._last_start_text = ""
         self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
         self._answering = 0    # merge answers currently being written outside self.lock
         self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
@@ -188,6 +191,8 @@ class Agent:
             self._turns.clear()
             self._incoming = None
             self._progressed = False
+            self._start_count = 0
+            self._last_start_text = ""
             self._gen += 1
             self.answers.clear()
             self.n = 0
@@ -536,15 +541,35 @@ class Agent:
                 if claims:
                     self.clock += 1
                     redo = [c.id for c in claims if state.get(c.id) is not None and state.get(c.id).status == INVALID]
+                    new_facts: List[Tuple[str, str, Any]] = []
                     for c in claims:
+                        prev = state.get(c.id)
+                        if c.type in (FINDING, DECISION) and c.status == CONFIRMED:
+                            if prev is None or prev.status != CONFIRMED or prev.value != c.value:
+                                new_facts.append((c.type, c.label or c.id, c.value))
                         c.at = self.clock
                         state.put(c)
                     main = next((c for c in claims if c.type != PROGRESS), claims[0])
                     verb = "redo" if main.id in redo else {FINDING: "find", DECISION: "decide"}.get(main.type, "update")
                     subject = f"{main.id}: {verb} ({_short(main.value)})"
-                    self.repo.commit_state(task.branch, state, subject, {
+                    sha = self.repo.commit_state(task.branch, state, subject, {
                         "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base)})
                     self._step(task.branch, subject)
+                    pending_on_task = bool(self.pending and self.pending.get("target") is task)
+                    if new_facts and not pending_on_task:
+                        step_facts = {
+                            "kind": "step",
+                            "findings": [(lbl, val) for typ, lbl, val in new_facts if typ == FINDING],
+                            "decisions": [(lbl, val) for typ, lbl, val in new_facts if typ == DECISION],
+                            "working_on": task.skill.pending(state),
+                            "answer_type": "interim",
+                        }
+                        step_text = self.responder.write(step_facts).strip()
+                        if step_text and step_text != task.last_interim:
+                            task.last_interim = step_text
+                            out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha))
+                        elif step_text:
+                            _log.debug("suppressing duplicate step interim for %s: %s", task.branch, step_text)
                     self._progressed = True
                 elif self.pending and self.pending["target"] is task:
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
@@ -735,8 +760,20 @@ class Agent:
             still = [t.title for t in self.open_tasks()]
             if isinstance(skill, UnownedSkill):
                 _log.info("req.%d: no offline skill owns it", n)
-            ack = self._say("interim", {"kind": "start", "started": task.title, "still_working": still}, task,
-                            task.req, "k3" if independent else "", 1.0)
+            start_facts = skill.start_facts(text)
+            variant = self._start_count
+            self._start_count += 1
+            facts = {
+                "kind": "start",
+                "started": task.title,
+                "still_working": still,
+                "variant": variant,
+                **start_facts,
+            }
+            if self._last_start_text and self.responder.template(facts) == self._last_start_text:
+                facts["variant"] = variant + 1
+            ack = self._say("interim", facts, task, task.req, "k3" if independent else "", 1.0)
+            self._last_start_text = ack.text
             state = self.repo.read_state(task.branch)
             # asked again: the result an earlier request left on main is not this request's answer, so it is redone
             stale = [c.id for c in state if c.id in skill.produces and c.status != INVALID]
@@ -1354,6 +1391,8 @@ class Agent:
             self._incoming = None
         facts = {**facts, "answer_type": kind}
         text = self.responder.write(facts)
+        if kind == "interim" and task is not None:
+            task.last_interim = text.strip()
         return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra)
 
     def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,

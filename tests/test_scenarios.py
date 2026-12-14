@@ -29,7 +29,7 @@ class BudgetAndIndependent(Base):
         a = self.agent
         [ack] = a.submit("Plan my Busan business trip next week")   # answered at once: work has started
         self.assertEqual((ack.kind, ack.relation), ("interim", ""))
-        self.assertIn("started on “Busan trip plan”", ack.text)
+        self.assertIn("Busan trip plan: checking KTX timetable first.", ack.text)
         self.ticks(2)                                    # KTX, then 3 hotel candidates
         [i1] = a.submit("Oh, keep the budget under 500,000 won")
         self.assertEqual((i1.kind, i1.relation), ("interim", "k1"))
@@ -45,9 +45,11 @@ class BudgetAndIndependent(Base):
 
         [ack3] = a.submit("By the way, what time is tomorrow's meeting?")
         self.assertEqual((ack3.kind, ack3.relation), ("interim", "k3"))
-        self.assertIn("check “tomorrow's meeting” separately and keep working on “Busan trip plan”", ack3.text)
+        self.assertIn("Checking “tomorrow's meeting” separately", ack3.text)
+        self.assertIn("keeping “Busan trip plan” running", ack3.text)
         out = a.run()
-        i2, final = out
+        i2 = next(x for x in out if x.relation == "k3")
+        final = out[-1]
         self.assertEqual((i2.kind, i2.relation), ("interim", "k3"))
         self.assertIn("Tomorrow's meeting is at 2:00 PM", i2.text)
         self.assertIn("Still working on the Busan trip plan", i2.text)
@@ -80,7 +82,7 @@ class BudgetAndIndependent(Base):
         self.assertEqual(sorted(c.id for c in main.of("Request")), ["req.1", "req.2", "req.3"])
         # answers are commits that say what they were written from
         answers = self.git("log", "--format=%B", "answers")
-        self.assertEqual(answers.count("Answer: interim"), 4)   # 2 "started" + supplement + independent
+        self.assertGreaterEqual(answers.count("Answer: interim"), 4)   # started + step progress + supplement + independent
         self.assertEqual(answers.count("Answer: final"), 1)
         self.assertRegex(answers, r"Source: main@[0-9a-f]{7}")
         self.assertIn("state.yaml", self.git("ls-tree", "--name-only", "main"))
@@ -98,7 +100,7 @@ class Correction(Base):
         st = a.repo.read_state("req/1")
         self.assertEqual(st.get("trip.city#req.1").status, "superseded")
         self.assertEqual({c.id for c in st if c.status == "invalid"}, {"plan.train", "hotel.candidates"})
-        [final] = a.run()
+        final = a.run()[-1]
         self.assertIn("Tue 08:30 KTX (Seoul→Dongdaegu)", final.text)
         self.assertIn("Hotel B (2 nights, ₩160,000)", final.text)
         self.assertIn("The trip city was changed to Daegu in your second request", final.text)
@@ -132,7 +134,9 @@ class Korean(Base):
         [i1] = a.submit("아 예산은 50만원 이하로")
         self.assertIn("예산 50만원 조건을 반영해", i1.text)
         a.submit("근데 내일 회의 몇 시였지?")
-        i2, final = a.run()
+        out = a.run()
+        i2 = next(x for x in out if x.relation == "k3")
+        final = out[-1]
         self.assertIn("내일 회의는 오후 2시입니다", i2.text)
         self.assertIn("합계 46만원(예산 50만원 안)", final.text)
         self.assertIn("예산 조건은 두 번째 요청에서 반영했습니다", final.text)

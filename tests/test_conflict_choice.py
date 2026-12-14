@@ -83,7 +83,7 @@ class Offline(Base):
                 [ack] = a.submit(reply)
                 self.assertEqual(ack.kind, "interim")
                 self.assertIn(f"Going with {city} for the trip city.", ack.text)
-                [done] = a.run()
+                done = a.run()[-1]
                 self.assertEqual(done.kind, "final")
                 self.assertIn(plan, done.text)
                 self.assertNotIn("disagree", done.text)
@@ -97,7 +97,7 @@ class Offline(Base):
         self.assertIn("출장지가 두 요청에서 다르게 나왔습니다. 부산과 대구 중 어느 쪽으로 할까요?", final.text)
         [ack] = a.submit("대구로 해줘")
         self.assertIn("출장지는 대구로 정했습니다.", ack.text)
-        [done] = a.run()
+        done = a.run()[-1]
         self.assertIn("화 08:30 KTX(서울→동대구) → 숙소 B(2박 16만원) → 합계 39만원", done.text)
         self.settled(a, "대구")
 
@@ -143,7 +143,7 @@ class Recompute(Base):
         opened = a.repo.log(f"{task.base}..refs/heads/{task.branch}", n=10)
         self.assertIn("Invalidates: plan.total\n", opened[0][1] + "\n")
         self.assertIn("Chooses: plan.hotel", opened[0][1])
-        [done] = a.run()
+        done = a.run()[-1]
         commits = a.repo.log(f"{task.base}..refs/heads/{task.branch}", n=10)
         self.assertEqual([body.splitlines()[0] for _, body in commits],
                          ["plan.total: redo (total 100)", "plan.hotel: choose (Hotel B)"])
@@ -177,7 +177,7 @@ class MockOnline(Base):
             seen = len(sim.calls)
             [ack] = a.submit("Daegu")
             self.assertIn("Going with Daegu for the trip city.", ack.text)
-            [done] = a.run()
+            done = a.run()[-1]
             self.assertIn(DAEGU_PLAN, done.text)
             self.settled(a, "Daegu")
             used = {p for p, _, _ in sim.calls[seen:]}
@@ -188,8 +188,8 @@ class NotAChoice(Base):
     def test_a_new_request_leaves_the_conflict(self):
         a, _ = self.clash()
         [ack] = a.submit("What time is tomorrow's meeting?")
-        self.assertIn("tomorrow's meeting", ack.text)
-        [done] = a.run()
+        self.assertIn("tomorrow's meeting", ack.text.lower())
+        done = a.run()[-1]
         self.assertIn("at 2:00 PM", done.text)
         main = a.repo.read_state("main")
         self.assertEqual(main.get("trip.city").status, CONFLICT)
@@ -209,7 +209,7 @@ class Reopened(Base):
         self.clash()
         a = Agent(self.dir, lang="en", decision=Apart())
         a.submit("Daegu")
-        [done] = a.run()
+        done = a.run()[-1]
         self.assertIn(DAEGU_PLAN, done.text)
         self.settled(a, "Daegu")
 
@@ -220,7 +220,7 @@ class Reopened(Base):
         b = Agent(self.dir, lang="en", decision=Apart())
         [task] = b.open_tasks()
         self.assertEqual((task.skill.name, task.picked), ("trip", [("trip city", "Busan")]))
-        [done] = b.run()
+        done = b.run()[-1]
         self.assertIn("Going with Busan for the trip city.", done.text)
         self.assertIn(BUSAN_PLAN, done.text)
         self.settled(b, "Busan")

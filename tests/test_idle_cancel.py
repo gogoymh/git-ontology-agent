@@ -109,7 +109,7 @@ class Online(Base):
     def test_request_with_the_word_needs_no_model_call(self):
         agent, judge, got = self.ask("cancel my hotel booking", "k4", 0.99)
         self.assertEqual(judge.calls, [])
-        self.assertIn("started on", got.text)
+        self.assertIn("cancel my hotel booking", got.text)
         self.assertEqual(agent.repo.branches("req/"), ["req/1"])
 
     def test_model_confirms_the_cancel(self):
@@ -124,7 +124,7 @@ class Online(Base):
                 shutil.rmtree(self.dir, ignore_errors=True)
                 agent, judge, got = self.ask("Never mind, cancel it", choice, confidence)
                 self.assertEqual((len(judge.calls), got.relation), (1, ""))
-                self.assertIn("started on", got.text)
+                self.assertIn("Never mind, cancel it", got.text)
                 self.assertEqual(agent.repo.branches("req/"), ["req/1"])
                 self.assertIsNone(agent.pending)
 

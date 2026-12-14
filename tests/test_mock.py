@@ -78,13 +78,17 @@ class EveryProvider(MockBase):
 
     def test_relations_and_sources_match_offline(self):
         _, answers, _ = self.play("budget", "anthropic", "typesafe")
-        self.assertEqual([(a.kind, a.relation) for a in answers],
-                         [("interim", ""), ("interim", "k1"), ("interim", "k3"), ("interim", "k3"), ("final", "")])
-        answers = [a for a in answers if "started on" not in a.text and "separately" not in a.text]
-        self.assertIn("redoing the hotel candidates. Still working on the hotel and total.", answers[0].text)
-        self.assertIn("Still working on the Busan trip plan", answers[1].text)
-        self.assertTrue(answers[0].source.startswith("req/1@"))
-        self.assertTrue(answers[2].source.startswith("main@"))
+        self.assertEqual(answers[0].kind, "interim")
+        rel_answers = [a for a in answers if a.relation or a.kind == "final"]
+        self.assertEqual([(a.kind, a.relation) for a in rel_answers],
+                         [("interim", "k1"), ("interim", "k3"), ("interim", "k3"), ("final", "")])
+        k1 = rel_answers[0]
+        k3_done = rel_answers[2]
+        final = rel_answers[3]
+        self.assertIn("redoing the hotel candidates. Still working on the hotel and total.", k1.text)
+        self.assertIn("Still working on the Busan trip plan", k3_done.text)
+        self.assertTrue(k1.source.startswith("req/1@"))
+        self.assertTrue(final.source.startswith("main@"))
 
     def test_session_restores_transport_and_keys(self):
         orig = http.transport
@@ -172,7 +176,7 @@ class NotedSupplement(MockBase):
                     [got] = agent.submit(yes)
                     self.assertEqual((got.relation, got.source.split("@")[0]), ("k1", "req/2"))
                     seen.clear()
-                    reply = agent.run()[0]
+                    reply = next(a for a in agent.run() if a.relation == "k3")
                     self.assertEqual((reply.kind, reply.relation), ("interim", "k3"))
                 answers = [(s, json.loads(p)) for s, p in seen if s.startswith("Write a short chat answer")]
                 [(system, facts)] = [(s, f) for s, f in answers if f["kind"] == "independent"]

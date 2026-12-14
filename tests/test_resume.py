@@ -41,9 +41,9 @@ class AgentResume(Base):
         self.assertGreaterEqual(second.clock, 3)
 
         answers = second.run()
-        self.assertEqual([a.kind for a in answers], ["final"])
-        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", answers[0].text)
-        self.assertIn("Hotel C (2 nights, ₩420,000)", answers[0].text)
+        self.assertEqual(answers[-1].kind, "final")
+        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", answers[-1].text)
+        self.assertIn("Hotel C (2 nights, ₩420,000)", answers[-1].text)
         self.assertEqual(self.git(second, "log", "--merges", "--format=%s", "main"),
                          "Merge req/1: Busan trip plan")
         after_log = self.git(second, "log", "--format=%s", "req/1").splitlines()
@@ -71,7 +71,7 @@ class AgentResume(Base):
         self.assertEqual((prog.relation, prog.request), ("k5", "req.3"))
         self.assertIn("KTX is set", prog.text)
 
-        [final] = second.run()
+        final = second.run()[-1]
         self.assertEqual(final.kind, "final")
         self.assertIn("Hotel A (2 nights, ₩180,000)", final.text)
         self.assertIn("total ₩460,000 (within the ₩500,000 budget)", final.text)
@@ -90,7 +90,7 @@ class AgentResume(Base):
         self.assertEqual(task.title, "Daegu trip plan")
         self.assertEqual(task.requests, ["req.1", "req.2"])
 
-        [final] = second.run()
+        final = second.run()[-1]
         self.assertEqual(final.kind, "final")
         self.assertIn("Tue 08:30 KTX (Seoul→Dongdaegu)", final.text)
         self.assertIn("The trip city was changed to Daegu in your second request.", final.text)
@@ -152,11 +152,12 @@ class BranchStates(Base):
         self.assertEqual([(t.n, t.independent) for t in second.open_tasks()], [(1, False), (2, True)])
 
         out = second.run()
-        self.assertEqual([(a.kind, a.relation) for a in out], [("interim", "k3"), ("final", "")])
-        self.assertIn("Tomorrow's meeting is at 2:00 PM", out[0].text)
-        self.assertIn("Still working on the Busan trip plan", out[0].text)
-        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", out[1].text)
-        self.assertNotIn("Tomorrow", out[1].text)
+        rel_or_final = [a for a in out if a.relation == "k3" or a.kind == "final"]
+        self.assertEqual([(a.kind, a.relation) for a in rel_or_final], [("interim", "k3"), ("final", "")])
+        self.assertIn("Tomorrow's meeting is at 2:00 PM", rel_or_final[0].text)
+        self.assertIn("Still working on the Busan trip plan", rel_or_final[0].text)
+        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", rel_or_final[1].text)
+        self.assertNotIn("Tomorrow", rel_or_final[1].text)
 
     def test_resumes_when_root_merged_before_restart_and_independent_remains_open(self):
         first = Agent(self.repo_path, lang="en")
@@ -173,8 +174,9 @@ class BranchStates(Base):
         second = Agent(self.repo_path, lang="en")
         self.assertEqual([t.branch for t in second.open_tasks()], ["req/2"])
         out = second.run()
-        self.assertEqual([(a.kind, a.relation) for a in out], [("interim", "k3"), ("final", "")])
-        self.assertIn("Here is what I found: Tomorrow's meeting at 2:00 PM.", out[1].text)
+        rel_or_final = [a for a in out if a.relation == "k3" or a.kind == "final"]
+        self.assertEqual([(a.kind, a.relation) for a in rel_or_final], [("interim", "k3"), ("final", "")])
+        self.assertIn("Here is what I found: Tomorrow's meeting at 2:00 PM.", rel_or_final[1].text)
 
 
 class ServeResume(Base):
@@ -203,9 +205,9 @@ class ServeResume(Base):
         self.assertEqual(events[1], {"type": "tasks", "open": [{"n": 1, "title": "Busan trip plan", "branch": "req/1"}],
                                      "pending": None})
         answers = [e for e in events if e["type"] == "answer"]
-        self.assertEqual([a["kind"] for a in answers], ["final"])
-        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", answers[0]["text"])
-        self.assertRegex(answers[0]["source"], r"^main@[0-9a-f]{7}$")
+        self.assertEqual(answers[-1]["kind"], "final")
+        self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan)", answers[-1]["text"])
+        self.assertRegex(answers[-1]["source"], r"^main@[0-9a-f]{7}$")
         tasks_events = [e["open"] for e in events if e["type"] == "tasks"]
         self.assertEqual(tasks_events[-1], [])
 

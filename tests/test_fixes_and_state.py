@@ -78,7 +78,7 @@ class ClarificationLifecycle(unittest.TestCase):
         # Once the user confirms, req.2 applies to req/1 and run() produces the final plan with the budget.
         [applied] = a.submit("yes, apply it")
         self.assertEqual(applied.relation, "k1")
-        [final] = a.run()
+        final = a.run()[-1]
         self.assertEqual(final.kind, "final")
         self.assertIn("within the ₩500,000 budget", final.text)
         self.assertIn("came from your second request", final.text)
@@ -186,7 +186,7 @@ class ConflictHandling(unittest.TestCase):
         # Now run a completely unrelated Decision request: the stale `plan.hotel` conflict still on main
         # must NOT leak into the unrelated task's final answer!
         a.submit("write a summary")
-        [final2] = a.run()
+        final2 = a.run()[-1]
         self.assertEqual(final2.kind, "final")
         self.assertIn("all good", final2.text)
         self.assertNotIn("disagree on the hotel", final2.text)

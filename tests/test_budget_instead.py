@@ -19,7 +19,7 @@ class Added(Base):
                 self.assertEqual(got.relation, "k2", got.text)
                 self.assertTrue(got.text.startswith(noted), got.text)
                 self.assertIn("Relation: k2 correction", agent.repo.git("log", "-1", "--format=%B", "req/1"))
-                [last] = agent.run()
+                last = agent.run()[-1]
                 self.assertEqual(last.text, plan)
 
     def test_english_reply_says_the_budget(self):
@@ -36,7 +36,7 @@ class Mixed(Base):
         [got] = agent.submit("Daegu instead, under 500,000 won")
         self.assertEqual((got.relation, got.text), ("k2", f"Changed the trip city to Daegu. {NOTED} Dropping {WORK} "
                                                           "found for Busan and redoing them for Daegu."))
-        [last] = agent.run()
+        last = agent.run()[-1]
         self.assertTrue(last.text.startswith(DAEGU[:-1] + " (within the ₩500,000 budget)."), last.text)
 
     def test_in_korean(self):

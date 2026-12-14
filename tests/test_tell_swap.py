@@ -22,7 +22,7 @@ class Swapped(Base):
                 [got] = agent.submit(text)
                 self.assertEqual(got.relation, "k2", got.text)
                 self.assertEqual(agent.repo.branches("req/"), ["req/1"])
-                [last] = agent.run()
+                last = agent.run()[-1]
                 self.assertTrue(last.text.startswith(KO_DAEGU if lang == "ko" else DAEGU), last.text)
 
 
@@ -44,7 +44,7 @@ class Budget(Base):
                 [got] = agent.submit(text)
                 self.assertEqual(got.relation, "k1", got.text)
                 self.assertEqual(agent.repo.branches("req/"), ["req/1"])
-                [last] = agent.run()
+                last = agent.run()[-1]
                 self.assertEqual(last.text, KO_CAPPED)
 
 

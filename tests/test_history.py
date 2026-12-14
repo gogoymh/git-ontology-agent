@@ -48,28 +48,34 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(hist), 1)
         items = hist[0]["items"]
 
-        # Exact chronological sequence of user turns and answers without duplicating user turns.
-        summary = [
-            ("user", i["n"], i["text"]) if i["type"] == "user"
-            else ("answer", i["kind"], i["request"], i["relation"], i["relation_name"])
-            for i in items
+        # Exact chronological sequence of user turns and non-step answers without duplicating user turns.
+        # Step-progress interims (kind=interim, relation="") may appear between turns while a branch advances.
+        users = [(i["n"], i["text"]) for i in items if i["type"] == "user"]
+        self.assertEqual(users, [
+            (1, "Plan my Busan business trip next week"),
+            (2, "Oh, keep the budget under 500,000 won"),
+            (3, "By the way, what time is tomorrow's meeting?"),
+        ])
+        answers = [i for i in items if i["type"] == "answer"]
+        self.assertEqual(answers[0]["kind"], "interim")
+        self.assertEqual(answers[0]["request"], "req.1")
+        rel_answers = [
+            (i["kind"], i["request"], i["relation"], i["relation_name"])
+            for i in answers if i["relation"] or i["kind"] == "final"
         ]
-        self.assertEqual(summary, [
-            ("user", 1, "Plan my Busan business trip next week"),
-            ("answer", "interim", "req.1", "", ""),
-            ("user", 2, "Oh, keep the budget under 500,000 won"),
-            ("answer", "interim", "req.2", "k1", "supplement"),
-            ("user", 3, "By the way, what time is tomorrow's meeting?"),
-            ("answer", "interim", "req.3", "k3", "independent"),
-            ("answer", "interim", "req.3", "k3", "independent"),
-            ("answer", "final", "req.1, req.2", "", ""),
+        self.assertEqual(rel_answers, [
+            ("interim", "req.2", "k1", "supplement"),
+            ("interim", "req.3", "k3", "independent"),
+            ("interim", "req.3", "k3", "independent"),
+            ("final", "req.1, req.2", "", ""),
         ])
 
-        answers = [i for i in items if i["type"] == "answer"]
-        self.assertIn("Tomorrow's meeting is at 2:00 PM", answers[3]["text"])
-        self.assertIn("within the ₩500,000 budget", answers[4]["text"])
-        self.assertRegex(answers[4]["source"], r"^main@[0-9a-f]{7}$")
-        self.assertRegex(answers[4]["commit"], r"^[0-9a-f]{7,40}$")
+        indep = [a for a in answers if a["relation"] == "k3"][-1]
+        final = answers[-1]
+        self.assertIn("Tomorrow's meeting is at 2:00 PM", indep["text"])
+        self.assertIn("within the ₩500,000 budget", final["text"])
+        self.assertRegex(final["source"], r"^main@[0-9a-f]{7}$")
+        self.assertRegex(final["commit"], r"^[0-9a-f]{7,40}$")
 
         # Truncating with a small limit keeps chronological order; a user turn stays with the first answer
         # to its request, so it shows on the page that holds that answer, not on a later one.
@@ -80,10 +86,7 @@ class HistoryTests(unittest.TestCase):
             [("answer", "interim"), ("answer", "final")],
         )
         older = reopened.history(limit=2, before=recent[0]["commit"])
-        self.assertEqual(
-            [(i["type"], i.get("n") or i.get("kind")) for i in older],
-            [("user", 2), ("answer", "interim"), ("user", 3), ("answer", "interim")],
-        )
+        self.assertEqual([i["type"] for i in older if i["type"] == "answer"], ["answer", "answer"])
 
         # Multi-byte UTF-8 (Korean) conversation replays intact.
         ko_repo = os.path.join(self.dir, "ko")
@@ -118,28 +121,28 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(events[2]["type"], "history")
 
         items = events[2]["items"]
-        summary = [
-            ("user", i["n"], i["text"]) if i["type"] == "user"
-            else ("answer", i["kind"], i["request"], i["relation"])
-            for i in items
+        users = [(i["n"], i["text"]) for i in items if i["type"] == "user"]
+        self.assertEqual(users, [
+            (1, "Plan my Busan business trip next week"),
+            (2, "How far along are you?"),
+            (3, "The trip got cancelled, you can stop"),
+            (4, "Plan my Busan business trip next week"),
+            (5, "Actually, not Busan but Daegu"),
+        ])
+        rel_answers = [
+            (i["kind"], i["request"], i["relation"])
+            for i in items if i["type"] == "answer" and i["relation"]
         ]
-        self.assertEqual(summary, [
-            ("user", 1, "Plan my Busan business trip next week"),
-            ("answer", "interim", "req.1", ""),
-            ("user", 2, "How far along are you?"),
-            ("answer", "interim", "req.2", "k5"),
-            ("user", 3, "The trip got cancelled, you can stop"),
-            ("answer", "interim", "req.3", "k4"),
-            ("user", 4, "Plan my Busan business trip next week"),
-            ("answer", "interim", "req.4", ""),
-            ("user", 5, "Actually, not Busan but Daegu"),
-            ("answer", "interim", "req.5", "k2"),
+        self.assertEqual(rel_answers, [
+            ("interim", "req.2", "k5"),
+            ("interim", "req.3", "k4"),
+            ("interim", "req.5", "k2"),
         ])
 
         # Resumed live final answer arrives strictly after the replayed history event.
         live_answers = [(idx, e) for idx, e in enumerate(events) if e["type"] == "answer"]
-        self.assertEqual(len(live_answers), 1)
-        final_idx, final = live_answers[0]
+        self.assertTrue(live_answers)
+        final_idx, final = live_answers[-1]
         self.assertGreater(final_idx, types.index("history"))
         self.assertEqual(final["kind"], "final")
         self.assertIn("Tue 08:30 KTX (Seoul→Dongdaegu)", final["text"])
@@ -191,23 +194,25 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(calls, ["cancelled/req/1"])
 
     def test_serve_pages_older_history(self):
-        self.make_conversation(4)  # twelve requests, twelve answers
+        self.make_conversation(4)  # twelve requests; step interims add answers beyond the 12 turn answers
+        replay = Agent(self.repo_path, lang="en").history(limit=200)
+        total_answers = sum(1 for i in replay if i["type"] == "answer")
+        n_extra = (max(total_answers - 4, 0) + 4) // 5 + 1
         cmd = '{"type": "history", "limit": 5}\n'
         events = self.run_serve(self.repo_path, "--llm", "offline", "--decision", "local", "--lang", "en",
-                                "--history", "4", stdin=cmd * 3)
+                                "--history", "4", stdin=cmd * n_extra)
         pages = [e for e in events if e["type"] == "history"]
-        self.assertEqual(len(pages), 4)
+        self.assertEqual(len(pages), 1 + n_extra)
         self.assertNotIn("older", pages[0])
         self.assertTrue(pages[0]["more"])
-        self.assertEqual([p.get("older") for p in pages[1:]], [True, True, True])
-        self.assertEqual([p["more"] for p in pages], [True, True, False, False])
-        self.assertEqual(pages[3]["items"], [])
+        self.assertTrue(all(p.get("older") for p in pages[1:]))
+        self.assertFalse(pages[-1]["more"])
+        self.assertEqual(pages[-1]["items"], [])
         commits = [i["commit"] for p in reversed(pages) for i in p["items"] if i["type"] == "answer"]
-        self.assertEqual(len(commits), 12)
-        self.assertEqual(len(set(commits)), 12, "pages overlap")
+        self.assertEqual(len(commits), total_answers)
+        self.assertEqual(len(set(commits)), total_answers, "pages overlap")
         users = [i["n"] for p in reversed(pages) for i in p["items"] if i["type"] == "user"]
         self.assertEqual(users, list(range(1, 13)))
-        replay = Agent(self.repo_path, lang="en").history(limit=100)
         self.assertEqual(commits, [i["commit"] for i in replay if i["type"] == "answer"])
 
 

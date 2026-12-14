@@ -58,7 +58,9 @@ class EndToEnd(unittest.TestCase):
 
     def finish(self, agent):
         """Runs the open work to the end; returns the independent reply and the final answer."""
-        independent, final = agent.run()
+        out = agent.run()
+        independent = next(a for a in out if a.relation == "k3")
+        final = out[-1]
         self.assertEqual((independent.kind, independent.relation, final.kind), ("interim", "k3", "final"))
         return independent.text, final.text
 

@@ -48,8 +48,8 @@ class Base(unittest.TestCase):
 
 class FirstRequest(Base):
     def test_first_request_gets_started_answer(self):
-        for lang, msg, phrase in (("en", "Plan my Busan business trip next week", "started on “Busan trip plan”"),
-                                  ("ko", "다음 주 부산 출장 일정 짜줘", "‘부산 출장 일정’ 작업을 시작했습니다")):
+        for lang, msg, phrase in (("en", "Plan my Busan business trip next week", "Busan trip plan: checking KTX timetable first."),
+                                  ("ko", "다음 주 부산 출장 일정 짜줘", "부산 출장 일정: KTX 시간표부터 확인합니다.")):
             d = tempfile.mkdtemp(prefix="goa-test-")
             try:
                 [ack] = Agent(d, lang=lang).submit(msg)
@@ -72,8 +72,10 @@ class IndependentFollowUp(Base):
         a.submit("Plan my Busan business trip next week"); a.tick(); a.tick()
         [ack] = a.submit("By the way, what time is tomorrow's meeting?")
         self.assertEqual((ack.kind, ack.relation), ("interim", "k3"))
-        self.assertIn("keep working on “Busan trip plan”", ack.text)
-        result, final = a.run()                            # the real answer still arrives on merge
+        self.assertIn("keeping “Busan trip plan” running", ack.text)
+        rest = a.run()                                     # the real answer still arrives on merge
+        result = next(x for x in rest if x.relation == "k3")
+        final = next(x for x in rest if x.kind == "final")
         self.assertIn("Tomorrow's meeting is at 2:00 PM", result.text)
         self.assertEqual(final.kind, "final")
 
@@ -173,9 +175,10 @@ class DemoDelay(unittest.TestCase):
                 self.assertEqual(events[i - 1], ("live", "Agent is typing…"))
 
     def test_env_delay_and_chat_unpaced(self):
-        sleeps, _, _ = self._run(["demo", "--scenario", "cancel"], {"GOA_DEMO_DELAY": "0.6"})
+        sleeps, _, out = self._run(["demo", "--scenario", "cancel"], {"GOA_DEMO_DELAY": "0.6"})
+        answers = out.count("● final") + out.count("◐ interim")
         self.assertEqual(sleeps.count(0.6), 3)
-        self.assertEqual(sleeps.count(0.3), 3)
+        self.assertEqual(sleeps.count(0.3), answers)
         d = tempfile.mkdtemp(prefix="goa-test-")
         self.addCleanup(shutil.rmtree, d, True)
         a = cli._streaming_agent(um.Mock(llm="offline", decision="local"), d, "en")

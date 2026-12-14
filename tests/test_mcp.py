@@ -81,8 +81,10 @@ class MCP(unittest.TestCase):
             "Plan my Busan business trip next week", "Oh, keep the budget under 500,000 won"])])
         data = self.tool_result(reply)
         answers = data["answers"]
-        self.assertEqual([answer["kind"] for answer in answers], ["interim", "interim", "final"])
-        self.assertEqual(answers[1]["relation"], "k1")
+        self.assertEqual(answers[0]["kind"], "interim")
+        self.assertEqual(answers[-1]["kind"], "final")
+        self.assertTrue(all(answer["kind"] == "interim" for answer in answers[:-1]))
+        self.assertTrue(any(answer["relation"] == "k1" for answer in answers))
         self.assertIn("₩500,000", answers[-1]["text"])
         self.assertRegex(answers[-1]["source"], r"^main@[0-9a-f]{7}$")
         self.assertFalse(data["in_progress"])
@@ -95,14 +97,15 @@ class MCP(unittest.TestCase):
 
     def test_history_survives_restart(self):
         _, reply = self.exchange([*handshake(), tool(2, "goa_ask", messages=[MEETING])])
-        started, final = self.tool_result(reply)["answers"]
+        all_answers = self.tool_result(reply)["answers"]
+        started, final = all_answers[0], all_answers[-1]
 
         _, reply = self.exchange([*handshake(), tool(2, "goa_history", limit=1)])
         recent = self.tool_result(reply)
         self.assertEqual([item["commit"] for item in recent["items"]], [final["commit"]])
         self.assertEqual(recent["next_before"], final["commit"])
 
-        _, reply = self.exchange([*handshake(), tool(2, "goa_history", limit=1, before=recent["next_before"])])
+        _, reply = self.exchange([*handshake(), tool(2, "goa_history", limit=len(all_answers), before=recent["next_before"])])
         older = self.tool_result(reply)
         self.assertEqual(older["items"][0], {"type": "user", "n": 1, "text": MEETING})
         self.assertEqual(older["items"][1]["commit"], started["commit"])

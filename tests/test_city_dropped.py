@@ -66,7 +66,7 @@ class Kept(Base):
             with self.subTest(text=text):
                 agent = self.agent(lang)
                 agent.submit(text)
-                [got] = agent.run()
+                got = agent.run()[-1]
                 self.assertTrue(got.text.startswith(plan), got.text)
 
     def test_a_stop_still_cancels_the_trip(self):

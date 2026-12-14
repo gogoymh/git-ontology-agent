@@ -78,9 +78,9 @@ class Responder:
         self.llm, self.lang, self.t = llm, lang, i18n.template_lang(lang)
 
     def write(self, facts: Dict[str, Any]) -> str:
-        # "started", "nothing in progress", "failed", and explicit stop/cancel commands must be instant:
+        # "started", "step", "nothing in progress", "failed", and explicit stop/cancel commands must be instant:
         # templates cover them, so no LLM round trip unless the language needs one
-        instant = (facts.get("kind") in ("start", "idle", "failed") or bool(facts.get("instant"))) and self.t == self.lang
+        instant = (facts.get("kind") in ("start", "step", "idle", "failed") or bool(facts.get("instant"))) and self.t == self.lang
         if not self.llm.offline and not instant:
             try:
                 text = self.llm.complete(RULES.format(lang=self.lang), json.dumps(facts, ensure_ascii=False), None,
@@ -201,14 +201,181 @@ class Responder:
 
     def _start(self, f, ko):
         q = (lambda x: f"‘{x}’") if ko else (lambda x: f"“{x}”")
-        title, still = q(f["started"]), i18n.join(map(q, f.get("still_working") or []), self.t)
-        if ko:
-            if still:
-                return f"{title} 건은 따로 확인할게요. {still} 작업은 계속 진행합니다."
-            return f"{title} 작업을 시작했습니다. 진행되는 대로 알려 드릴게요."
+        raw_title = str(f["started"])
+        title = q(raw_title)
+        still = i18n.join(map(q, f.get("still_working") or []), self.t)
+        first_step = str(f.get("first_step") or "").strip()
+        targets = [str(t).strip() for t in (f.get("targets") or []) if str(t).strip()]
+        constraints = f.get("constraints") or []
+        intent = str(f.get("intent") or "").strip()
+        variant = int(f.get("variant") or 0) % 2
+        target_str = ", ".join(f"`{t}`" for t in targets)
+
         if still:
-            return f"Got it. I'll check {title} separately and keep working on {still}."
-        return f"Got it, I've started on {title}. I'll keep you posted as it goes."
+            if ko:
+                if first_step:
+                    return f"{title} 건은 {first_step}부터 따로 확인합니다. {still} 작업은 이어갑니다."
+                if target_str:
+                    return f"{title} 건은 {target_str}부터 따로 봅니다. {still} 작업은 이어갑니다."
+                return f"{title} 건은 따로 확인합니다. {still} 작업은 이어갑니다."
+            if first_step:
+                return f"Checking {title} separately ({first_step} first); keeping {still} running."
+            if target_str:
+                return f"Checking {title} separately (starting with {target_str}); keeping {still} running."
+            return f"Checking {title} separately while keeping {still} running."
+
+        if first_step:
+            if ko:
+                c_str = f"({', '.join(f'{l} {v}' for l, v in constraints)})" if constraints else ""
+                if variant == 0:
+                    return f"{raw_title}{c_str}: {first_step}부터 확인합니다."
+                return f"{raw_title}{c_str} 처리 중입니다. 먼저 {i18n.josa(first_step, '을/를')} 봅니다."
+            c_str = f" ({', '.join(f'{l} {v}' for l, v in constraints)})" if constraints else ""
+            if variant == 0:
+                return f"{_cap(raw_title)}{c_str}: checking {first_step} first."
+            return f"Starting {raw_title}{c_str}. Looking at {first_step} first."
+
+        if target_str:
+            if ko:
+                by_intent = {
+                    "fix": (
+                        f"{title}: {target_str}에서 원인을 먼저 찾습니다.",
+                        f"{target_str} 코드를 열어 {title} 원인을 확인합니다.",
+                    ),
+                    "test": (
+                        f"{title}: {target_str} 기준으로 테스트를 먼저 확인합니다.",
+                        f"{target_str} 상태를 확인해 {title} 검증을 진행합니다.",
+                    ),
+                    "write": (
+                        f"{title}: {target_str} 주변 구조를 먼저 읽습니다.",
+                        f"{target_str}부터 살펴 {title} 초안을 잡습니다.",
+                    ),
+                    "update": (
+                        f"{title}: {target_str}의 현재 구현부터 읽습니다.",
+                        f"{target_str} 변경 범위를 먼저 확인합니다({title}).",
+                    ),
+                }
+                pair = by_intent.get(intent, (
+                    f"{title}: {target_str}부터 읽어 확인합니다.",
+                    f"{target_str} 내용을 먼저 확인합니다({title}).",
+                ))
+                return pair[variant]
+            by_intent = {
+                "fix": (
+                    f"{title}: inspecting {target_str} for the cause first.",
+                    f"Opening {target_str} to trace {title}.",
+                ),
+                "test": (
+                    f"{title}: checking tests around {target_str} first.",
+                    f"Checking {target_str} to verify {title}.",
+                ),
+                "write": (
+                    f"{title}: reading {target_str} context first.",
+                    f"Reviewing {target_str} before drafting {title}.",
+                ),
+                "update": (
+                    f"{title}: reading current code in {target_str} first.",
+                    f"Checking {target_str} to scope {title}.",
+                ),
+            }
+            pair = by_intent.get(intent, (
+                f"{title}: reading {target_str} first.",
+                f"Inspecting {target_str} for {title}.",
+            ))
+            return pair[variant]
+
+        if ko:
+            by_intent = {
+                "fix": (
+                    f"{title}: 관련 위치와 원인부터 확인합니다.",
+                    f"{title} 원인을 먼저 짚어 봅니다.",
+                ),
+                "test": (
+                    f"{title}: 테스트 실행 조건부터 확인합니다.",
+                    f"{title} 검증을 먼저 돌립니다.",
+                ),
+                "write": (
+                    f"{title}: 필요한 구성과 조건부터 정리합니다.",
+                    f"{title} 초안에 들어갈 항목부터 잡습니다.",
+                ),
+                "update": (
+                    f"{title}: 바꿀 범위와 현재 상태부터 확인합니다.",
+                    f"{title} 대상 상태를 먼저 봅니다.",
+                ),
+                "explain": (
+                    f"{title}: 관련 사실부터 확인합니다.",
+                    f"{title} 내용을 먼저 찾아봅니다.",
+                ),
+            }
+            pair = by_intent.get(intent, (
+                f"{title}: 요청 조건과 첫 단계부터 확인합니다.",
+                f"{title} 처리에 필요한 정보부터 모읍니다.",
+            ))
+            return pair[variant]
+
+        by_intent = {
+            "fix": (
+                f"{title}: tracing the cause first.",
+                f"Checking what triggers {title} first.",
+            ),
+            "test": (
+                f"{title}: checking the test setup first.",
+                f"Preparing to verify {title} first.",
+            ),
+            "write": (
+                f"{title}: outlining the key points first.",
+                f"Drafting the structure for {title} first.",
+            ),
+            "update": (
+                f"{title}: reviewing the current state before changing it.",
+                f"Checking the scope for {title} first.",
+            ),
+            "explain": (
+                f"{title}: looking up the relevant facts first.",
+                f"Checking the details for {title} first.",
+            ),
+        }
+        pair = by_intent.get(intent, (
+            f"{title}: checking the requirements and first step.",
+            f"Reviewing what {title} needs first.",
+        ))
+        return pair[variant]
+
+    def _step(self, f, ko):
+        def _val(v: Any) -> str:
+            s = " ".join(str(v).split())
+            return s if len(s) <= 80 else s[:79] + "…"
+
+        parts: List[str] = []
+        for l, v in (f.get("decisions") or [])[:2]:
+            ls, vs = str(l), _val(v)
+            if ko:
+                if vs.lower().startswith(ls.lower()):
+                    parts.append(f"{_to(vs)} 정했습니다.")
+                else:
+                    parts.append(f"{i18n.josa(ls, '은/는')} {_to(vs)} 정했습니다.")
+            else:
+                if vs.lower().startswith(ls.lower()):
+                    parts.append(f"Set {vs}.")
+                else:
+                    parts.append(f"{_cap(ls)}: {vs}.")
+        for l, v in (f.get("findings") or [])[:2]:
+            ls, vs = str(l), _val(v)
+            if ko:
+                if vs.lower().startswith(ls.lower()):
+                    parts.append(f"{_to(vs)} 확인했습니다.")
+                else:
+                    parts.append(f"{i18n.josa(ls, '은/는')} {_to(vs)} 확인했습니다.")
+            else:
+                if vs.lower().startswith(ls.lower()):
+                    parts.append(f"Found {vs}.")
+                else:
+                    parts.append(f"Found {ls}: {vs}.")
+        work = [str(w) for w in (f.get("working_on") or []) if str(w).strip()]
+        if work and parts:
+            nxt = work[0]
+            parts.append(f"다음은 {i18n.josa(nxt, '을/를')} 확인합니다." if ko else f"Next: {nxt}.")
+        return " ".join(parts).strip()
 
     def _failed(self, f, ko):
         # a request whose start failed: nothing of it was kept, so it is sent again as a new request

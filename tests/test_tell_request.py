@@ -77,7 +77,7 @@ class StillCorrection(Base):
                 [got] = agent.submit(text)
                 self.assertEqual(got.relation, "k2", got.text)
                 self.assertEqual(agent.repo.branches("req/"), ["req/1"])
-                [last] = agent.run()
+                last = agent.run()[-1]
                 self.assertTrue(last.text.startswith(KO_DAEGU if lang == "ko" else DAEGU), last.text)
 
     def test_a_budget_to_keep_is_applied(self):
@@ -86,7 +86,7 @@ class StillCorrection(Base):
                 agent = self.agent(lang, KO_TRIP if lang == "ko" else TRIP)
                 [got] = agent.submit(text)
                 self.assertEqual(got.relation, "k1", got.text)
-                [last] = agent.run()
+                last = agent.run()[-1]
                 self.assertEqual(last.text, KO_CAPPED if lang == "ko" else CAPPED)
 
 
@@ -119,7 +119,7 @@ class Idle(Base):
                 agent = self.agent(lang)
                 [ack] = agent.submit(ask)
                 self.assertIn(ask, ack.text)                               # named by its own words, not as a trip plan
-                [got] = agent.run()
+                got = agent.run()[-1]
                 self.assertEqual((got.kind, got.text), ("final", cannot(lang, ask)))
                 self.assertEqual(self.held(agent, "main"), {})             # no city, no budget, no plan
 
@@ -128,7 +128,7 @@ class Idle(Base):
             with self.subTest(text=text):
                 agent = self.agent(lang)
                 agent.submit(text)
-                [got] = agent.run()
+                got = agent.run()[-1]
                 self.assertEqual((got.kind, got.text), ("final", plan))
 
     def test_cli_prints_no_plan(self):

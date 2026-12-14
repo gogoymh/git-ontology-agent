@@ -210,7 +210,7 @@ class RealCancels(Base):
         self.assertEqual((got.relation, got.text), ("k4", STOPPED))
         self.assertEqual((agent.repo.branches("req/"), agent.repo.branches("cancelled/")),
                          (["req/2"], ["cancelled/req/1"]))
-        [told] = agent.run()                                               # the other request is still answered
+        told = agent.run()[-1]                                               # the other request is still answered
         self.assertEqual(told.text, "I can't handle “How do I treat a nosebleed?” offline.")
 
     def test_cancelled_trip_stays_cancelled_after_a_restart(self):

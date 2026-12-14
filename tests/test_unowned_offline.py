@@ -58,7 +58,7 @@ class Start(Base):
 class Final(Base):
     def final(self, agent, text, said):
         agent.submit(text)
-        [got] = agent.run()
+        got = agent.run()[-1]
         self.assertEqual((got.kind, got.text), ("final", said))
 
     def test_after_a_meeting_was_looked_up(self):
@@ -118,7 +118,7 @@ class Cli(Base):
                             os.path.join(self.dir, "conv"), "--llm", "offline", "--decision", "local", ASK],
                            capture_output=True, text=True, env=env, cwd=self.dir, timeout=120)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn(f"I've started on “{ASK}”", p.stdout)
+        self.assertIn(f"“{ASK}”", p.stdout)
         final = next(line for line in p.stdout.splitlines() if "Agent (final)" in line)
         self.assertIn(SAID, final)
         self.clean(p.stdout)

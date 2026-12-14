@@ -51,7 +51,7 @@ class Kept(Base):
     def test_it_is_planned_for_busan(self):
         agent = self.agent("ko")
         agent.submit("부산 여행 말고 출장 일정 짜줘")
-        [got] = agent.run()
+        got = agent.run()[-1]
         self.assertTrue(got.text.startswith(KO_PLAN), got.text)
 
 

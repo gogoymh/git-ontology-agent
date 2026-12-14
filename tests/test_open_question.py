@@ -29,7 +29,9 @@ class Asked(Base):
         self.assertIn(ask, ack.text)
         self.assertEqual(agent.repo.branches("req/"), ["req/1", "req/2"])
         self.assertEqual(self.held(agent, "req/1"), before)
-        interim, final = agent.run()
+        out = agent.run()
+        interim = next(a for a in out if a.relation == "k3")
+        final = out[-1]
         still = "부산 출장 일정은 계속 짜고 있습니다." if lang == "ko" else "Still working on the Busan trip plan."
         self.assertEqual(interim.text, f"{cannot(lang, ask)} {still}")
         self.assertEqual((final.kind, final.text), ("final", plan))
@@ -93,7 +95,7 @@ class StillCorrection(Base):
                 agent = self.agent(lang, KO_TRIP if lang == "ko" else TRIP)
                 [got] = agent.submit(text)
                 self.assertEqual(got.relation, "k2", got.text)
-                [last] = agent.run()
+                last = agent.run()[-1]
                 self.assertTrue(last.text.startswith(KO_DAEGU if lang == "ko" else DAEGU), last.text)
 
 
