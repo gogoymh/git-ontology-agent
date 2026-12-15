@@ -81,7 +81,7 @@ class TaskSuiteTest(unittest.TestCase):
             "rel_k5_multi_target_meeting_en_on_ko",
         }.issubset(rel_ids))
         total_cases = sum(len(self.tasks[s]) for s in ("relation_cases", "invalidation_cases", "merge_cases", "scenario_cases"))
-        self.assertEqual(total_cases, 72)
+        self.assertEqual(total_cases, 74)
 
     def test_invalidation_merge_and_scenario_coverage(self) -> None:
         inv_modes = {c["mode"] for c in self.tasks["invalidation_cases"]}
@@ -101,6 +101,8 @@ class TaskSuiteTest(unittest.TestCase):
             "e2e_serve_resume_pending_en",
             "e2e_workspace_worktree_conflict_apply_en",
             "e2e_workspace_worktree_conflict_keep_ko",
+            "e2e_compound_cancel_and_new_en",
+            "e2e_compound_supplement_and_independent_ko",
         }.issubset(sc_ids))
         serve_cmds = [
             cmd.get("type")

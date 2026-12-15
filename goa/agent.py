@@ -516,6 +516,27 @@ class Agent:
                 "cancelled": cancelled_items,
             }
 
+    def split_intents(self, text: str) -> List[str]:
+        """Return atomic intent texts when `text` is a clear compound message safe to split, else [text].
+
+        Never splits replies to a pending clarification, conflict choices on `main`, or single-intent messages.
+        """
+        raw = (text or "").strip()
+        if not raw:
+            return []
+        with self.lock, self.repo.reading():
+            if self.pending:
+                return [raw]
+            open_ = self.open_tasks()
+            if not open_ and self.repo.read_state("main").held():
+                return [raw]
+        parts = IntentSplitter().split(raw)
+        if len(parts) <= 1:
+            return [raw]
+        if not any(p.hint in ("cancel", "independent", "progress") for p in parts):
+            return [raw]
+        return [p.text for p in parts]
+
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
         with self.lock, self.repo.reading(), oauth.on_progress(lambda p: self._progress("", p)):
@@ -524,29 +545,41 @@ class Agent:
                 return []
             if self.pending:
                 return self._clarified(text)
-            self.n += 1
-            req = f"req.{self.n}"
-            self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
-            open_ = self.open_tasks()
-            _log.info("submit %s (%d open): %s", req, len(open_), text)
-            if not open_:
-                settled = self._choose(text, self.n)
-                if settled is not None:
-                    return settled
-                rel, conf = self._idle_relation(text)
-                if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
-                    return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
-                                      source_ref="main")]
-                return self._start(text, self.n, independent=False)[1]
-            target, rel, conf, probed = self._judge(text, open_)
-            if conf < self.policy["relation_confidence"]:
-                # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
-                ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
-                                user_text=text, extra={"Clarify": target.branch})
-                # `question` is what a front end shows while the reply is awaited (serve: ready and tasks events)
-                self.pending = {"text": text, "n": self.n, "target": target, "question": ask.text}
-                return [ask]
-            return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
+            clauses = self.split_intents(text)
+            if len(clauses) == 1:
+                return self._submit_one(clauses[0])
+            _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
+            answers: List[Answer] = []
+            for clause in clauses:
+                answers.extend(self._submit_one(clause))
+                if self.pending:
+                    break
+            return answers
+
+    def _submit_one(self, text: str) -> List[Answer]:
+        self.n += 1
+        req = f"req.{self.n}"
+        self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
+        open_ = self.open_tasks()
+        _log.info("submit %s (%d open): %s", req, len(open_), text)
+        if not open_:
+            settled = self._choose(text, self.n)
+            if settled is not None:
+                return settled
+            rel, conf = self._idle_relation(text)
+            if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
+                return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
+                                  source_ref="main")]
+            return self._start(text, self.n, independent=False)[1]
+        target, rel, conf, probed = self._judge(text, open_)
+        if conf < self.policy["relation_confidence"]:
+            # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
+            ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
+                            user_text=text, extra={"Clarify": target.branch})
+            # `question` is what a front end shows while the reply is awaited (serve: ready and tasks events)
+            self.pending = {"text": text, "n": self.n, "target": target, "question": ask.text}
+            return [ask]
+        return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
 
     def tick(self, recheck: bool = False) -> List[Answer]:
         """Run one unit of work on every open request in parallel; merge the ones that are done.

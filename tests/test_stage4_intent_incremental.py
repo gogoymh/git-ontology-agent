@@ -3,6 +3,8 @@ user-edit preservation, CSV regular-only email exclusion with admin CSV & sortin
 decision/impact cause tracing, and evidence-driven scope widening."""
 from __future__ import annotations
 
+import io
+import json
 import os
 import shutil
 import tempfile
@@ -11,6 +13,7 @@ import unittest
 from goa.agent import Agent
 from goa.intent import IntentSplitter, ScopeWidener, UserEditTracker
 from goa.ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, Claim, State
+from goa.serve import Server, next_number
 from goa.skills import Skill
 
 
@@ -76,12 +79,138 @@ class Stage4IntentIncrementalTests(unittest.TestCase):
     def test_multi_intent_splitter_separates_clauses(self):
         sp = IntentSplitter()
         parts = sp.split("Cancel the Busan trip and instead plan Daegu; by the way, what time is tomorrow's meeting?")
-        self.assertGreaterEqual(len(parts), 2)
+        self.assertEqual(len(parts), 3)
         self.assertEqual(parts[0].hint, "cancel")
+        self.assertEqual(parts[0].text, "Cancel the Busan trip")
+        self.assertEqual(parts[1].text, "plan Daegu")
+        self.assertEqual(parts[2].hint, "independent")
+        self.assertEqual(parts[2].text, "what time is tomorrow's meeting?")
+
+        parts_en = sp.split("Cancel the Busan trip and instead plan my Daegu business trip")
+        self.assertEqual(len(parts_en), 2)
+        self.assertEqual(parts_en[0].hint, "cancel")
+        self.assertEqual(parts_en[0].text, "Cancel the Busan trip")
+        self.assertEqual(parts_en[1].text, "plan my Daegu business trip")
 
         parts_ko = sp.split("예산은 50만원 이하로 해줘. 근데 내일 회의 몇 시였지?")
         self.assertEqual(len(parts_ko), 2)
         self.assertEqual(parts_ko[1].hint, "independent")
+
+        parts_ko_comma = sp.split("아 예산은 50만원 이하로 해주고, 근데 내일 회의 몇 시였지?")
+        self.assertEqual(len(parts_ko_comma), 2)
+        self.assertEqual(parts_ko_comma[0].text, "아 예산은 50만원 이하로 해주고")
+        self.assertEqual(parts_ko_comma[1].hint, "independent")
+        self.assertEqual(parts_ko_comma[1].text, "내일 회의 몇 시였지?")
+
+        parts_ko_pivot = sp.split("부산 출장 취소하고 대신 대구 출장 짜줘")
+        self.assertEqual(len(parts_ko_pivot), 2)
+        self.assertEqual(parts_ko_pivot[0].hint, "cancel")
+        self.assertEqual(parts_ko_pivot[1].text, "대구 출장 짜줘")
+
+    def test_single_cancel_sentences_are_not_oversplit(self):
+        sp = IntentSplitter()
+        for text in (
+            "아 출장 취소됐대. 그만해도 돼",
+            "아 출장 취소됐대. 그만해",
+            "아 출장 취소됐대. 잊어버려",
+            "부산 출장 취소해 주세요",
+            "부산 출장 취소하고 그만해",
+            "Oh, the trip is cancelled. You can stop.",
+        ):
+            with self.subTest(text=text):
+                parts = sp.split(text)
+                self.assertEqual(len(parts), 1, parts)
+                self.assertEqual(parts[0].hint, "cancel", parts)
+
+    def test_agent_submit_handles_compound_cancel_and_new_request(self):
+        agent = Agent(self.tmp, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.tick()
+        agent.tick()
+
+        got = agent.submit("Cancel the Busan trip and instead plan my Daegu business trip")
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[0].relation, "k4")
+        self.assertEqual(got[1].relation, "")
+        self.assertEqual(sorted(agent.repo.branches("cancelled/")), ["cancelled/req/1"])
+
+        finals = agent.run(max_ticks=20)
+        self.assertEqual(finals[-1].kind, "final")
+        self.assertIn("Dongdaegu", finals[-1].text)
+        self.assertEqual(agent.repo.read_state("main").get("trip.city").value, "Daegu")
+
+    def test_agent_submit_handles_compound_supplement_and_independent_ko(self):
+        agent = Agent(self.tmp, llm="offline", decision="local", lang="ko")
+        agent.submit("다음 주 부산 출장 일정 짜줘")
+        agent.tick()
+        agent.tick()
+
+        got = agent.submit("아 예산은 50만원 이하로 해주고, 근데 내일 회의 몇 시였지?")
+        self.assertEqual([a.relation for a in got], ["k1", "k3"])
+        self.assertEqual(len(agent.open_tasks()), 2)
+
+        rest = agent.run(max_ticks=20)
+        self.assertEqual(rest[-1].kind, "final")
+        self.assertIn("숙소 A(2박 18만원)", rest[-1].text)
+        main_state = agent.repo.read_state("main")
+        self.assertIsNotNone(main_state.get("meeting.tomorrow"))
+        self.assertIsNotNone(main_state.get("constraint.budget"))
+
+    def test_agent_submit_single_cancel_ko_does_not_open_extra_request(self):
+        agent = Agent(self.tmp, llm="offline", decision="local", lang="ko")
+        agent.submit("다음 주 부산 출장 일정 짜줘")
+        agent.tick()
+        got = agent.submit("아 출장 취소됐대. 그만해도 돼")
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].relation, "k4")
+        self.assertEqual(agent.open_tasks(), [])
+        self.assertEqual(sorted(agent.repo.branches("cancelled/")), ["cancelled/req/1"])
+
+    def test_agent_submit_preserves_pending_clarification_without_splitting(self):
+        agent = Agent(self.tmp, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.submit("Remember to include dinner near the station")
+        self.assertIsNotNone(agent.pending)
+        # Even if a clarification reply contains a semicolon, it must stay a single pending reply.
+        self.assertEqual(
+            agent.split_intents("yes, apply to this one; thanks"),
+            ["yes, apply to this one; thanks"],
+        )
+
+    def test_serve_compound_submit_keeps_user_events_next_number_and_history_consistent(self):
+        repo_dir = os.path.join(self.tmp, "serve-compound")
+        cmds = [
+            {"type": "submit", "text": "다음 주 부산 출장 일정 짜줘"},
+            {"type": "submit", "text": "아 예산은 50만원 이하로 해주고, 근데 내일 회의 몇 시였지?"},
+        ]
+        inp = io.StringIO("\n".join(json.dumps(c, ensure_ascii=False) for c in cmds) + "\n")
+        out = io.StringIO()
+        server = Server(
+            lambda on_answer, on_step: Agent(
+                repo_dir, llm="offline", decision="local", lang="ko",
+                on_answer=on_answer, on_step=on_step,
+            ),
+            inp,
+            out,
+        )
+        rc = server.run()
+        self.assertEqual(rc, 0)
+        events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        user_events = [e for e in events if e.get("type") == "user"]
+        self.assertEqual(
+            [(e["n"], e["text"]) for e in user_events],
+            [
+                (1, "다음 주 부산 출장 일정 짜줘"),
+                (2, "아 예산은 50만원 이하로 해주고"),
+                (3, "내일 회의 몇 시였지?"),
+            ],
+        )
+        self.assertEqual(next_number(server.agent, "다음 요청"), 4)
+        self.assertEqual(sum(1 for e in events if e.get("type") == "submitted"), 2)
+
+        reopened = Agent(repo_dir, llm="offline", decision="local", lang="ko")
+        hist_users = [(item["n"], item["text"]) for item in reopened.history() if item["type"] == "user"]
+        self.assertEqual(hist_users, [(e["n"], e["text"]) for e in user_events])
 
     def test_csv_regular_email_excluded_while_admin_csv_and_sort_preserved(self):
         agent = Agent(self.tmp, llm="offline", decision="local", lang="ko", skills=[_CsvExportSkill("ko")])

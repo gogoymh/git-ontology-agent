@@ -24,18 +24,46 @@ class SplitIntent:
 
 
 _INTENT_BOUNDARY = re.compile(
-    r"(?:\s*;\s*"
-    r"|\s+(?:and also|also,|by the way,|btw,|meanwhile,)\s+"
-    r"|\s*(?:그리고\s*별도로|그리고\s*근데|근데\s+|그와\s*별개로|또\s*하나,?|참고로\s+)\s*"
-    r"|\s*(?:하고\s*대신|취소하고\s*대신|취소하고)\s+)",
+    r"(\s*;\s*(?:(?:by\s+the\s+way|btw|meanwhile|also|and\s+also),?\s+|(?:그리고\s*별도로|그리고\s*근데|근데|그와\s*별개로|또\s*하나,?|참고로)\s+)?"
+    r"|\s*,?\s+(?:and\s+also|also,|by\s+the\s+way,?|btw,?|meanwhile,)\s+"
+    r"|\s*,?\s*(?:그리고\s*별도로|그리고\s*근데|그와\s*별개로|또\s*하나,?)\s+"
+    r"|(?:[,.;]\s*|\s+)(?:근데|참고로)\s+)",
     re.IGNORECASE,
 )
 
-_CANCEL_RE = re.compile(r"\b(?:cancel|stop|abort|drop)\b|취소|중단|멈춰", re.IGNORECASE)
+_INDEP_BOUNDARY_RE = re.compile(
+    r"\b(?:by\s+the\s+way|btw|meanwhile)\b|근데|별도로|별개로|또\s*하나|참고로",
+    re.IGNORECASE,
+)
+
+_EN_CANCEL_PIVOT = re.compile(
+    r"^(.*?\b(?:cancel|stop|abort|drop|never\s*mind|forget)\b.*?)"
+    r"\s*,?\s*\b(?:and\s+instead|but\s+instead|and\s+then|instead)\b,?\s+"
+    r"(.+)$",
+    re.IGNORECASE,
+)
+
+_KO_CANCEL_PIVOT = re.compile(
+    r"^(.*?(?:(?:취소|중단)(?:하고|해\s*주고)|그만(?:하고|두고)|멈추고))(?![가-힣])\s*(?:[,.;]\s*)?대신\s+(.+)$"
+    r"|^(.*?(?:취소|중단|멈춰|멈추|그만)[^\s,.;]*)\s*[,.;]\s*대신\s+(.+)$"
+)
+
+_EN_QUESTION_PREFIX = re.compile(
+    r"^\s*(?:how\s+(?:do|can|should|would|to)|should\s+i|can\s+i|could\s+i|what\s+(?:if|happens|is)|why\s+(?:did|do|does|would))\b",
+    re.IGNORECASE,
+)
+
+_CANCEL_RE = re.compile(
+    r"\b(?:cancel(?:led|ed|ing)?|stop|abort|drop|never\s*mind|forget(?:\s+about)?\s+(?:it|that|this))\b"
+    r"|취소|중단|멈춰|멈추"
+    r"|(?<![가-힣])그만(?:해(?:도\s*(?:돼요?|됩니다)|라|요|줘요?|주세요)?|하(?:자|고|면|세요)?|둬|두|좀|\s|$|[.!?~])"
+    r"|잊어버려|잊어\s*줘|신경\s*쓰지\s*마|필요\s*없",
+    re.IGNORECASE,
+)
 _PRESERVE_RE = re.compile(r"\b(?:keep|preserve|maintain|leave\s+\w+\s+unchanged|don['’]t\s+change)\b|유지|그대로|건드리지", re.IGNORECASE)
 _CORRECT_RE = re.compile(r"\b(?:instead|only|exclude|remove|change|switch|replace|not\s+\w+\s+but)\b|말고|만\s+|제외|바꿔|빼", re.IGNORECASE)
 _PROGRESS_RE = re.compile(r"\b(?:status|progress|how\s+far)\b|어디까지|진행\s*상황", re.IGNORECASE)
-_INDEP_RE = re.compile(r"\b(?:what\s+time|tomorrow['’]s\s+meeting|separately|unrelated|by\s+the\s+way)\b|내일\s*회의|별도로|별개로|근데", re.IGNORECASE)
+_INDEP_RE = re.compile(r"\b(?:what\s+time|tomorrow['’]s\s+meeting|separately|unrelated|by\s+the\s+way|btw|meanwhile)\b|내일\s*회의|별도로|별개로|근데", re.IGNORECASE)
 
 
 class IntentSplitter:
@@ -45,31 +73,68 @@ class IntentSplitter:
         raw = (message or "").strip()
         if not raw:
             return []
-        # Handle "cancel X and instead do Y" / "X 취소하고 Y 해줘"
-        m_cancel = re.match(
-            r"^(.*?(?:\b(?:cancel|stop|drop)\b[^.;,]*|취소(?:하고|해\s*줘)?))\s*(?:[,.;]|\band\b|\binstead\b|대신)?\s*(.+)$",
-            raw,
-            re.IGNORECASE,
-        )
-        if m_cancel and len(m_cancel.group(1).strip()) >= 3 and len(m_cancel.group(2).strip()) >= 3:
-            left, right = m_cancel.group(1).strip(" ,.;"), m_cancel.group(2).strip(" ,.;")
-            if _CANCEL_RE.search(left) and not _CANCEL_RE.search(right):
-                return [SplitIntent(left, "cancel"), SplitIntent(right, self._classify_clause(right))]
 
-        # Split on explicit multi-intent boundaries
-        parts = [p.strip(" ,.;") for p in _INTENT_BOUNDARY.split(raw) if p and p.strip(" ,.;")]
-        if len(parts) <= 1:
-            # Also split when a sentence ends with a question/period and a second independent sentence follows
-            sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", raw) if s.strip()]
-            if len(sents) >= 2 and any(_INDEP_RE.search(s) or _CANCEL_RE.search(s) or _PROGRESS_RE.search(s) for s in sents):
-                parts = sents
-            else:
-                return [SplitIntent(raw, self._classify_clause(raw))]
+        # 1. Split on explicit multi-intent boundaries (semicolons, "by the way", "근데", etc.)
+        tokens = _INTENT_BOUNDARY.split(raw)
+        clauses: List[Tuple[str, str]] = []
+        pending_hint = ""
+        for idx, tok in enumerate(tokens):
+            if idx % 2 == 1:
+                pending_hint = "independent" if tok and _INDEP_BOUNDARY_RE.search(tok) else ""
+                continue
+            part = tok.strip(" ,.;")
+            if part:
+                clauses.append((part, pending_hint))
+            pending_hint = ""
 
-        out: List[SplitIntent] = []
-        for p in parts:
-            out.append(SplitIntent(p, self._classify_clause(p)))
-        return out
+        # 2. Within each clause, split cancel-then-new-request pivots ("Cancel X and instead do Y", "X 취소하고 대신 Y")
+        expanded: List[SplitIntent] = []
+        for clause, boundary_hint in clauses:
+            pivoted = self._split_cancel_pivot(clause)
+            if pivoted is not None:
+                expanded.extend(pivoted)
+                continue
+            hint = self._classify_clause(clause)
+            if not hint and boundary_hint:
+                hint = boundary_hint
+            expanded.append(SplitIntent(clause, hint))
+
+        if len(expanded) > 1:
+            if all(p.hint == "cancel" for p in expanded):
+                return [SplitIntent(raw, "cancel")]
+            return expanded
+
+        # 3. Sentence-level split only when sentences carry distinct actionable intents
+        #    (never split a single-intent multi-sentence cancel like "아 출장 취소됐대. 그만해도 돼",
+        #    and keep two-sentence city corrections like "부산은 취소해줘. 대구로 잡아줘" intact).
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", raw) if s.strip()]
+        if len(sents) >= 2:
+            classified = [SplitIntent(s, self._classify_clause(s)) for s in sents]
+            hints = [c.hint for c in classified]
+            if all(h == "cancel" for h in hints):
+                return [SplitIntent(raw, "cancel")]
+            if any(h in ("independent", "progress") for h in hints) and len(set(hints)) > 1:
+                return classified
+
+        return [SplitIntent(raw, self._classify_clause(raw))]
+
+    def _split_cancel_pivot(self, clause: str) -> Optional[List[SplitIntent]]:
+        if _EN_QUESTION_PREFIX.match(clause):
+            return None
+        m = _EN_CANCEL_PIVOT.match(clause)
+        if m:
+            left, right = m.group(1).strip(" ,.;"), m.group(2).strip(" ,.;")
+        else:
+            m_ko = _KO_CANCEL_PIVOT.match(clause)
+            if not m_ko:
+                return None
+            left = (m_ko.group(1) or m_ko.group(3) or "").strip(" ,.;")
+            right = (m_ko.group(2) or m_ko.group(4) or "").strip(" ,.;")
+        if len(left) < 3 or len(right) < 3:
+            return None
+        if _CANCEL_RE.search(left) and not _CANCEL_RE.search(right):
+            return [SplitIntent(left, "cancel"), SplitIntent(right, self._classify_clause(right))]
+        return None
 
     def _classify_clause(self, clause: str) -> str:
         if _CANCEL_RE.search(clause):

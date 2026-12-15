@@ -366,18 +366,26 @@ class Server:
             self.clear()
         elif kind == "submit":
             text = str(cmd.get("text", ""))
-            if text.strip():
+            clean = text.strip()
+            if clean:
                 with self.inbox.message():
-                    self.ev.emit("user", n=next_number(self.agent, text), text=text.strip())
+                    splitter = getattr(self.agent, "split_intents", None)
+                    clauses = splitter(clean) if callable(splitter) else [clean]
+                    if not clauses:
+                        clauses = [clean]
                     try:
-                        self.agent.submit(text)
+                        for clause in clauses:
+                            self.ev.emit("user", n=next_number(self.agent, clause), text=clause)
+                            self.agent.submit(clause)
+                            if self.agent.pending:
+                                break
                     except Exception as e:
-                        self.unapplied.add(text.strip())
+                        self.unapplied.add(clean)
                         _log.error("submit failed (%d not applied): %s", len(self.unapplied), e)
                         self.ev.emit("error", message=str(e))
                     else:
-                        if text.strip() in self.unapplied:
-                            self.unapplied.discard(text.strip())
+                        if clean in self.unapplied:
+                            self.unapplied.discard(clean)
                             _log.info("a failed message was sent again and applied (%d not applied)",
                                       len(self.unapplied))
                 self.ev.emit("submitted")
