@@ -64,7 +64,7 @@ class Stage2ExecutionTests(unittest.TestCase):
         buggy = os.path.join(self.tmp, "calc.py")
         with open(buggy, "w", encoding="utf-8") as f:
             f.write("def add(a, b):\n    return a - b\n")
-        repro_cmd = f'{sys.executable} -c "import calc; assert calc.add(2, 3) == 5, \'wrong sum\'"'
+        repro_cmd = f'{sys.executable} -B -c "import calc; assert calc.add(2, 3) == 5, \'wrong sum\'"'
 
         def patch_fn(attempt, strategy, diag):
             # Attempts 1 and 2 fail with the same error -> forces strategy pivot!
