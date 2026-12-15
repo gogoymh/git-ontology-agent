@@ -585,13 +585,129 @@ def _mcp_instructions() -> str:
     names = ", ".join(f"{s['name']} ({s['transport']})" for s in servers)
     extra = ""
     if any(s["name"] == "meta-agentic-mcp" for s in servers):
-        extra = (" When asked which MCP servers are connected, also inspect the meta-agentic-mcp hub's "
-                 "sub-MCPs (e.g. via agentic_status) and list both direct servers and hub sub-MCPs.")
+        extra += (" When asked which MCP servers are connected, also inspect the meta-agentic-mcp hub's "
+                  "sub-MCPs (e.g. via agentic_status) and list both direct servers and hub sub-MCPs.")
         if os.environ.get("GOA_RUNNING_AS_MCP", "").strip() == "1":
             extra += " Never recursively call the git-ontology-agent sub-MCP from within GOA."
+    if any(s["name"] == "preconquer" for s in servers):
+        extra += (" When you create a mission via mission_create, treat that mission as created by YOU in this "
+                  "turn (never as a pre-existing duplicate), record its ticket number (e.g. PRE-n) as a confirmed "
+                  "claim, and set done=true with remaining=[] immediately instead of polling mission_list or "
+                  "waiting for merge.")
     return (f" Connected MCP servers: {names}. Call their `mcp__<server>__*` tools directly whenever the "
             f"request involves app operations, issues, missions, channels, docs, memory, browser, calendar, "
             f"mail, or external services.{extra}")
+
+
+_CREATED_MISSION_RE = re.compile(
+    r"(?:\bmade\s+(?P<made>[A-Z]{2,8}-\d+)(?:\s*\(mission:(?P<made_id>\d+)\))?"
+    r"|(?P<ko>[A-Z]{2,8}-\d+)[^.\n]{0,40}?(?:만들었|생성했|생성함|만듦)"
+    r"|(?:created|opened|started)\s+(?:mission\s+)?(?P<en>[A-Z]{2,8}-\d+))",
+    re.IGNORECASE,
+)
+_NEGATED_CREATE_RE = re.compile(
+    r"만들지\s*않|생성하지\s*않|새\s*작업[은을]?\s*만들지|이미\s*(?:같은|진행|있)|"
+    r"did\s+not\s+create|didn't\s+create|already\s+(?:in\s+progress|running|exists)|skipped\s+creating",
+    re.IGNORECASE,
+)
+
+
+def _merge_created_missions(*lists: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge and deduplicate mission creation records preserving chronological order."""
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for items in lists:
+        for raw in items or []:
+            if not isinstance(raw, dict):
+                continue
+            ticket = str(raw.get("ticket") or "").strip().upper()
+            mid = raw.get("mission")
+            try:
+                mid_int = int(mid) if mid is not None and str(mid).strip() != "" else None
+            except (TypeError, ValueError):
+                mid_int = None
+            if not ticket and mid_int is None:
+                continue
+            key = (ticket, mid_int) if ticket else ("", mid_int)
+            if ticket and any(k[0] == ticket for k in seen):
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            rec: Dict[str, Any] = {}
+            if ticket:
+                rec["ticket"] = ticket
+            if mid_int is not None:
+                rec["mission"] = mid_int
+            title = str(raw.get("title") or "").strip()
+            if title:
+                rec["title"] = title
+            project = str(raw.get("project") or "").strip()
+            if project:
+                rec["project"] = project
+            out.append(rec)
+    return out
+
+
+def read_turn_missions(path: str = "", start_line: int = 0) -> List[Dict[str, Any]]:
+    """Read missions created during the current Supreme HQ turn from `GOA_TURN_MISSIONS_FILE` (JSONL)."""
+    target = (path or os.environ.get("GOA_TURN_MISSIONS_FILE", "")).strip()
+    if not target or not os.path.isfile(target):
+        return []
+    records: List[Dict[str, Any]] = []
+    try:
+        with open(target, encoding="utf-8", errors="replace") as f:
+            for idx, line in enumerate(f):
+                if idx < start_line:
+                    continue
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    val = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(val, dict):
+                    records.append(val)
+    except OSError as e:
+        _log.debug("could not read turn missions file %s: %s", target, e)
+        return []
+    return _merge_created_missions(records)
+
+
+def count_turn_mission_lines(path: str = "") -> int:
+    """Count lines currently present in `GOA_TURN_MISSIONS_FILE` (used as per-task baseline)."""
+    target = (path or os.environ.get("GOA_TURN_MISSIONS_FILE", "")).strip()
+    if not target or not os.path.isfile(target):
+        return 0
+    try:
+        with open(target, encoding="utf-8", errors="replace") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return 0
+
+
+def extract_created_missions_from_claims(claims: List[Claim]) -> List[Dict[str, Any]]:
+    """Extract newly created mission tickets reported in confirmed Finding/Decision claims."""
+    records: List[Dict[str, Any]] = []
+    for c in claims or []:
+        if c.type not in (FINDING, DECISION) or c.status != CONFIRMED:
+            continue
+        text = str(c.value or "").strip()
+        if not text or _NEGATED_CREATE_RE.search(text):
+            continue
+        for m in _CREATED_MISSION_RE.finditer(text):
+            ticket = (m.group("made") or m.group("ko") or m.group("en") or "").upper()
+            if not ticket:
+                continue
+            rec: Dict[str, Any] = {"ticket": ticket}
+            if m.group("made_id"):
+                try:
+                    rec["mission"] = int(m.group("made_id"))
+                except ValueError:
+                    pass
+            records.append(rec)
+    return _merge_created_missions(records)
 
 
 def _guard_instructions() -> str:
@@ -886,8 +1002,28 @@ class LLMSkill(Skill):
             from .runtime import ContextCurator
             curated = ContextCurator().curate(state, active_ids=[c.id for c in invalid], max_chars=6000)
             yaml_state = curated["state"].to_yaml()
+        created_from_state = _json(state.get("progress.created_missions"), [])
+        if not isinstance(created_from_state, list):
+            created_from_state = []
+        created_before = _merge_created_missions(created_from_state, read_turn_missions())
+        created_note = ""
+        if created_before:
+            lines = []
+            for m in created_before:
+                label = m.get("ticket") or (f"mission:{m['mission']}" if m.get("mission") is not None else "")
+                if m.get("mission") is not None and m.get("ticket"):
+                    label = f"{m['ticket']} (mission:{m['mission']})"
+                if m.get("title"):
+                    label = f"{label} \"{m['title']}\""
+                lines.append(f"- {label}")
+            created_note = (
+                "\nMissions created by YOU during this turn (do NOT mistake them for pre-existing duplicate missions):\n"
+                + "\n".join(lines)
+                + "\nNever say these missions were already running or that no new mission was created. "
+                  "If no other separate work remains, set done=true and remaining=[] now.\n"
+            )
         prompt = ("Requests:\n" + "\n".join(f"- {c.id}: {c.value}" for c in reqs) +
-                  f"\nCurrent claims:\n{yaml_state}\n"
+                  f"\nCurrent claims:\n{yaml_state}\n" + created_note +
                   "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note +
                   (f" The latest request is {newest.id}: work on it; earlier requests are context." if newest else "") +
                   " Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
@@ -920,15 +1056,29 @@ class LLMSkill(Skill):
         made_progress = bool(claims) and (prev_rem_len is not None and len(remaining) < prev_rem_len)
         new_progress_hits = progress_hits + (1 if made_progress else 0)
         can_finish = bool(data.get("done")) and not invalid_left and not remaining and not issues["in_progress"]
+        created_after = _merge_created_missions(
+            created_before,
+            read_turn_missions(),
+            extract_created_missions_from_claims(claims),
+        )
+        created_claim = (
+            Claim("progress.created_missions", PROGRESS, json.dumps(created_after, ensure_ascii=False),
+                  req, label="created_missions", at=at)
+            if created_after and created_after != created_from_state
+            else None
+        )
         if not claims and not invalid_left:
             if can_finish:
-                return [
+                done_claims = [
                     Claim("progress.done", PROGRESS, str(latest), req, label="done", at=at),
                     Claim("progress.remaining", PROGRESS, "[]", req, label="remaining", at=at),
                     Claim("progress.outcome", PROGRESS, json.dumps({
                         "status": "completed", "since": latest, "steps": n + 1, "remaining": [],
                     }, ensure_ascii=False), req, label="outcome", at=at),
                 ]
+                if created_claim is not None:
+                    done_claims.append(created_claim)
+                return done_claims
             _log.warning("%s: stalled after step %d (no new claims, done=%s, remaining=%s)",
                          req, n + 1, bool(data.get("done")), remaining)
             return [
@@ -945,6 +1095,8 @@ class LLMSkill(Skill):
                     "reason": "no new claims produced while work remains",
                 }, ensure_ascii=False), req, label="outcome", at=at),
             ]
+        if created_claim is not None:
+            claims.append(created_claim)
         if can_finish:
             claims.append(Claim("progress.done", PROGRESS, str(latest), req, label="done", at=at))
             claims.append(Claim("progress.outcome", PROGRESS, json.dumps({

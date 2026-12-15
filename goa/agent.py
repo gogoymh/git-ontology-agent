@@ -34,7 +34,8 @@ from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, Claim, State, merge3)
 from .respond import Responder
-from .skills import Skill, UnownedSkill, default_skills, find_all_agents_md, workspace
+from .skills import (Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines, default_skills,
+                     extract_created_missions_from_claims, find_all_agents_md, read_turn_missions, workspace)
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
@@ -75,6 +76,9 @@ class Task:
     check_blocked: Optional[Tuple[str, str]] = None               # (main_head, branch_head) held after failed check
     worktree: Optional[Worktree] = None
     last_interim: str = ""
+    interims: List[str] = field(default_factory=list)
+    created_missions: List[Dict[str, Any]] = field(default_factory=list)
+    turn_missions_baseline: int = 0
     outcome: str = "open"           # open | completed | stalled | failed | cancelled | budget_exhausted | paused_checks
     conversation_merged: bool = False
     code_applied: str = "none"      # none | clean | noop | conflict | error
@@ -708,8 +712,14 @@ class Agent:
                         "verified_target": task.verified_target,
                     })
                     self._step(task.branch, subject)
+                    self._sync_created_missions(task, state, claims)
+                    outcome_info = _outcome_from_state(state)
+                    step_completed = (
+                        any(c.id == "progress.done" for c in claims)
+                        and outcome_info.get("status") == "completed"
+                    )
                     pending_on_task = bool(self.pending and self.pending.get("target") is task)
-                    if new_facts and not pending_on_task:
+                    if new_facts and not pending_on_task and not step_completed:
                         step_facts: Dict[str, Any] = {
                             "kind": "step",
                             "title": task.title,
@@ -718,15 +728,21 @@ class Agent:
                             "working_on": task.skill.pending(state),
                             "answer_type": "interim",
                         }
+                        if task.created_missions:
+                            step_facts["created_missions"] = list(task.created_missions)
                         if task.last_interim:
                             step_facts["previous_interim"] = task.last_interim
                         step_text = self.responder.write(step_facts).strip()
-                        if step_text and step_text != task.last_interim:
+                        step_norm = _norm_text(step_text)
+                        seen_norms = {_norm_text(t) for t in task.interims}
+                        if task.last_interim:
+                            seen_norms.add(_norm_text(task.last_interim))
+                        if step_text and step_norm not in seen_norms:
                             task.last_interim = step_text
+                            task.interims.append(step_text)
                             out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha))
                         elif step_text:
                             _log.debug("suppressing duplicate step interim for %s: %s", task.branch, step_text)
-                    outcome_info = _outcome_from_state(state)
                     if outcome_info.get("status") in ("stalled", "budget_exhausted", "failed"):
                         out += self._stop_incomplete(task, state, outcome_info, sha)
                     else:
@@ -925,7 +941,8 @@ class Agent:
     def _start(self, text: str, n: int, independent: bool) -> Tuple[Task, List[Answer]]:
         skill = self._route(text)
         base = self.repo.rev("main")
-        task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(text))
+        task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(text),
+                    turn_missions_baseline=count_turn_mission_lines())
         self.repo.branch(task.branch, "main")
         try:
             # say "started" before any slow work (interpret, steps), so the user is never left waiting in silence
@@ -1592,6 +1609,23 @@ class Agent:
         facts = {"kind": "final", "chosen": [p for t in roots for p in t.picked], "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
                  "requests": [t.text for t in roots], "unhandled": _unhandled(roots)}
+        created_lists: List[List[Dict[str, Any]]] = [list(t.created_missions) for t in roots]
+        cm_claim = merged.get("progress.created_missions")
+        if cm_claim is not None:
+            try:
+                parsed_cm = json.loads(cm_claim.value)
+                if isinstance(parsed_cm, list):
+                    created_lists.append(parsed_cm)
+            except (TypeError, ValueError):
+                pass
+        baseline = min((t.turn_missions_baseline for t in roots), default=0)
+        created_lists.append(read_turn_missions(start_line=baseline))
+        created_missions = _merge_created_missions(*created_lists)
+        if created_missions:
+            facts["created_missions"] = created_missions
+        prev_interims = _uniq(text for t in roots for text in t.interims if text.strip())
+        if prev_interims:
+            facts["previous_interims"] = prev_interims
         earlier = self.conversation(min(t.n for t in roots))
         if earlier:
             facts["conversation"] = earlier
@@ -1658,8 +1692,31 @@ class Agent:
         facts = {**facts, "answer_type": kind}
         text = self.responder.write(facts)
         if kind == "interim" and task is not None:
-            task.last_interim = text.strip()
+            stripped = text.strip()
+            task.last_interim = stripped
+            if stripped and _norm_text(stripped) not in {_norm_text(t) for t in task.interims}:
+                task.interims.append(stripped)
         return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra)
+
+    def _sync_created_missions(self, task: Task, state: State, new_claims: Sequence[Claim] = ()) -> List[Dict[str, Any]]:
+        """Sync missions created during `task` from the turn log, state progress claim, and newly committed claims."""
+        from_state: List[Dict[str, Any]] = []
+        cm = state.get("progress.created_missions")
+        if cm is not None:
+            try:
+                parsed = json.loads(cm.value)
+                if isinstance(parsed, list):
+                    from_state = parsed
+            except (TypeError, ValueError):
+                pass
+        merged_cm = _merge_created_missions(
+            task.created_missions,
+            from_state,
+            read_turn_missions(start_line=task.turn_missions_baseline),
+            extract_created_missions_from_claims(list(new_claims)),
+        )
+        task.created_missions = merged_cm
+        return merged_cm
 
     def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
                        ref: str, sha: str, user_text: str = "",
@@ -1961,6 +2018,10 @@ def _clip(text: str, n: int = CONTEXT_CHARS) -> str:
 def _short(v: Any, n: int = 48) -> str:
     s = str(v)
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def _norm_text(text: str) -> str:
+    return " ".join((text or "").split())
 
 
 def _uniq(items) -> List[str]:

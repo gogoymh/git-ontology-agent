@@ -32,6 +32,11 @@ RULES = (
     "and that sending it again starts it over. "
     "For kind stopped_incomplete, state that the task did not complete and was not merged into main, naming the outcome, reason, and remaining items if given. "
     "When previous_interim is given, phrase the new interim update differently and never repeat previous_interim verbatim. "
+    "When previous_interims is given on a final answer, those progress updates were already shown to the user above: "
+    "continue naturally without repeating the same sentences, plan, or waiting boilerplate verbatim. "
+    "When created_missions is given, YOU created those missions while handling this request: state plainly that you "
+    "created them (for example in Korean: '작업 PRE-n을 만들었습니다'), and NEVER say they were already in progress, "
+    "already existed, or that no new mission was created, even if another claim mentions them as running. "
     "Interim answers make clear the work is still going, EXCEPT kind check_failed (which is paused waiting for the user) and kind cancel (which stopped the task). Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
@@ -562,19 +567,44 @@ class Responder:
         out = self._final_body(f, ko)
         return f"{picked} {out}" if picked else out
 
+    def _created_missions_sentence(self, f, ko: bool) -> str:
+        created = f.get("created_missions") or []
+        labels: List[str] = []
+        for item in created:
+            if isinstance(item, dict):
+                lbl = str(item.get("ticket") or "").strip()
+                if not lbl and item.get("mission") is not None:
+                    lbl = f"mission:{item['mission']}"
+            else:
+                lbl = str(item).strip()
+            if lbl and lbl not in labels:
+                labels.append(lbl)
+        if not labels:
+            return ""
+        if ko:
+            joined = ", ".join(labels)
+            return f"작업 {i18n.josa(joined, '을/를')} 만들었습니다."
+        noun = "mission" if len(labels) == 1 else "missions"
+        return f"Created {noun} {', '.join(labels)}."
+
     def _final_body(self, f, ko):
         unapplied, cannot = self._unapplied(f, ko), self._cannot(f, ko)
+        created_line = self._created_missions_sentence(f, ko)
+        if created_line and not f["plan"]:
+            return created_line + (f" {cannot}" if cannot else "") + unapplied + self._disagree(f, ko)
         if cannot and not f["plan"]:
             return cannot + unapplied + self._disagree(f, ko)
         if f.get("lookup") and f["plan"]:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
-            return " ".join(p for p in (out, cannot) if p) + unapplied + self._disagree(f, ko)
+            return " ".join(p for p in (created_line, out, cannot) if p) + unapplied + self._disagree(f, ko)
         plan = " → ".join(", ".join(map(str, v)) if isinstance(v, list) else str(v) for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
         if not ko and f.get("is_plan"):
             out = f"Here is your plan: {plan}."
+        if created_line:
+            out = f"{created_line} {out}" if plan else created_line
         for label, value, nth, how in f.get("provenance") or []:
             if ko:
                 out += (f" {i18n.josa(label, '은/는')} {nth} 요청에서 {_to(value)} 바꿨습니다." if how == "changed"
