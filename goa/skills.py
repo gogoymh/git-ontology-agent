@@ -529,12 +529,16 @@ _CLAIM_SCHEMA = {
     "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES[1:])},
                    "value": {"type": "string"}, "label": {"type": "string"},
                    "depends_on": {"type": "array", "items": {"type": "string"}},
-                   "check": {"type": "string"}}}
+                   "check": {"type": "string"},
+                   "evidence": {"type": "string", "enum": ["inferred", "observed", "verified", "user"]},
+                   "source_ref": {"type": "string"}}}
 _CLAIM_SCHEMA_NO_CHECKS = {
     "type": "object", "required": ["id", "type", "value", "label", "depends_on"],
     "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES[1:])},
                    "value": {"type": "string"}, "label": {"type": "string"},
-                   "depends_on": {"type": "array", "items": {"type": "string"}}}}
+                   "depends_on": {"type": "array", "items": {"type": "string"}},
+                   "evidence": {"type": "string", "enum": ["inferred", "observed", "verified", "user"]},
+                   "source_ref": {"type": "string"}}}
 _STEP_SCHEMA = {"type": "object", "required": ["done", "claims", "remaining"], "properties": {
     "done": {"type": "boolean"}, "claims": {"type": "array", "items": _CLAIM_SCHEMA},
     "remaining": {"type": "array", "items": {"type": "string"}}}}
@@ -602,6 +606,7 @@ def _with_context(conversation: str, prompt: str) -> str:
 
 
 MAX_STEPS = 8
+HARD_MAX_STEPS = 40
 MAX_AGENTS_MD_CHARS = 32768
 
 
@@ -727,20 +732,24 @@ def _json(claim: Optional[Claim], default):
 
 
 def _new(c: Claim, old: Optional[Claim]) -> bool:
-    """A claim worth a commit: unknown, invalid, or with a different value, type, or check."""
+    """A claim worth a commit: unknown, invalid, or with a different value, type, check, depends_on, or evidence."""
     return (old is None or old.status == INVALID or old.type != c.type
-            or str(old.value) != str(c.value) or old.check != c.check)
+            or str(old.value) != str(c.value) or old.check != c.check
+            or list(old.depends_on) != list(c.depends_on)
+            or old.evidence != c.evidence or old.source_ref != c.source_ref
+            or old.verified_at != c.verified_at)
 
 
 class LLMSkill(Skill):
     name = "llm"
 
-    def __init__(self, llm: LLM, lang: str = "en", workspace: str = ""):
+    def __init__(self, llm: LLM, lang: str = "en", workspace: str = "", max_steps: Optional[int] = None):
         super().__init__(lang)
         self.llm, self.full_lang = llm, lang
         self.project_dir = workspace
         self.workspace = workspace if workspace and getattr(llm, "reads", False) else ""
         self.uses_workspace = bool(self.workspace)
+        self._max_steps = max_steps
         self._agents_cache: Optional[Tuple[Any, str]] = None
 
     def _agents_instructions(self, folder: str = "") -> str:
@@ -795,9 +804,14 @@ class LLMSkill(Skill):
         for c in raw or []:
             if c.get("type") not in TYPES[1:]:
                 continue
+            ev = str(c.get("evidence") or "").strip().lower()
+            if ev not in ("", "inferred", "observed", "verified", "user"):
+                ev = ""
             out.append(Claim(str(c["id"]), c["type"], c.get("value"), req, CONFIRMED,
                              list(c.get("depends_on") or []), c.get("label", ""), at,
-                             check=str(c.get("check") or "").strip()))
+                             check=str(c.get("check") or "").strip(),
+                             evidence=ev,
+                             source_ref=str(c.get("source_ref") or "").strip()))
         return out
 
     def title(self, text):
@@ -815,31 +829,71 @@ class LLMSkill(Skill):
                               "properties": {"claims": {"type": "array", "items": claim_schema}}})
         return [c for c in self._claims(data.get("claims"), req, at) if c.type in (CONSTRAINT, ASSUMPTION)]
 
+    def step_budget(self, state: State, steps_meta: Dict[str, Any]) -> int:
+        """Compute step budget dynamically from task scale (subtasks) and real progress, bounded by HARD_MAX_STEPS."""
+        if self._max_steps is not None:
+            return max(1, min(self._max_steps, HARD_MAX_STEPS))
+        env_raw = os.environ.get("GOA_MAX_STEPS", "").strip()
+        if env_raw.isdigit() and int(env_raw) > 0:
+            return min(int(env_raw), HARD_MAX_STEPS)
+        subtasks = _json(state.get("progress.subtasks"), [])
+        scale_budget = max(MAX_STEPS, len(subtasks) * 3) if isinstance(subtasks, list) and subtasks else MAX_STEPS
+        progress_hits = int(steps_meta.get("progress_hits", 0) or 0)
+        return min(scale_budget + progress_hits * 2, HARD_MAX_STEPS)
+
     def run_step(self, state, req, at, folder: str = ""):
         return self.next_step(state, req, at, folder=folder)
 
     def next_step(self, state, req, at, folder: str = ""):
-        """One unit of work. Ends when the model says done (its last claims are kept), when it returns
-        nothing new, or after MAX_STEPS steps since the latest request: real models keep "checking"."""
+        """One unit of work. Explicitly distinguishes completed, stalled, and budget_exhausted outcomes.
+
+        Never silently treats hitting step budget or returning no new claims with remaining work as completed.
+        """
         reqs = [c for c in state if c.type == "Request"]
         latest = max([c.at for c in reqs] + [0])
         invalid = [c for c in state if c.status == INVALID]
+        outcome = _json(state.get("progress.outcome"), {})
+        if outcome.get("since") == latest and outcome.get("status") in ("stalled", "budget_exhausted", "failed"):
+            return None
         done = state.get("progress.done")
-        if done is not None and not invalid and _int(done.value) >= latest:
+        issues = state.unresolved_issues()
+        prev_remaining = _json(state.get("progress.remaining"), [])
+        if not isinstance(prev_remaining, list):
+            prev_remaining = []
+        if (done is not None and not invalid and _int(done.value) >= latest
+                and not prev_remaining and not issues["in_progress"]):
             return None
         steps = _json(state.get("progress.steps"), {})
-        n = steps.get("n", 0) if steps.get("since") == latest else 0
-        if n >= MAX_STEPS:
-            _log.warning("%s: stopping after %d steps since request at %d", req, n, latest)
-            return None
+        same_epoch = steps.get("since") == latest
+        n = int(steps.get("n", 0)) if same_epoch else 0
+        progress_hits = int(steps.get("progress_hits", 0)) if same_epoch else 0
+        prev_rem_len = steps.get("rem_len") if same_epoch else None
+        budget = self.step_budget(state, {"progress_hits": progress_hits})
+        if n >= budget:
+            _log.warning("%s: budget exhausted after %d/%d steps since request at %d", req, n, budget, latest)
+            return [Claim("progress.outcome", PROGRESS, json.dumps({
+                "status": "budget_exhausted",
+                "since": latest,
+                "steps": n,
+                "budget": budget,
+                "remaining": prev_remaining,
+                "reason": f"reached step budget ({n}/{budget})",
+            }, ensure_ascii=False), req, label="outcome", at=at)]
         inv_note = (f" Invalid claims to recompute first: {', '.join(c.id for c in invalid)}." if invalid else "")
         newest = max(reqs, key=lambda c: (c.at, _req_n(c.id)), default=None)
+        yaml_state = state.to_yaml()
+        if len(yaml_state) > 6000:
+            from .runtime import ContextCurator
+            curated = ContextCurator().curate(state, active_ids=[c.id for c in invalid], max_chars=6000)
+            yaml_state = curated["state"].to_yaml()
         prompt = ("Requests:\n" + "\n".join(f"- {c.id}: {c.value}" for c in reqs) +
-                  f"\nCurrent claims:\n{state.to_yaml()}\n"
+                  f"\nCurrent claims:\n{yaml_state}\n"
                   "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note +
                   (f" The latest request is {newest.id}: work on it; earlier requests are context." if newest else "") +
                   " Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
-                  "when nothing is missing or invalid. Do not add claims that only check or restate others.")
+                  "when nothing is missing or invalid. Mark observed/verified facts with evidence='observed' or "
+                  "'verified' and assumptions/deductions with evidence='inferred'. Do not add claims that only "
+                  "check or restate others.")
         prompt = _with_context(self.conversation(_req_n(newest.id) if newest else _req_n(req)), prompt)
         system = _SYS.format(lang=self.full_lang)
         work_dir = folder or self.workspace
@@ -861,16 +915,50 @@ class LLMSkill(Skill):
         else:
             data = self.llm.json(system + instructions, prompt, step_schema, 1500)
         claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]
-        remaining = [str(x) for x in data.get("remaining") or []]
+        remaining = [str(x) for x in data.get("remaining") or [] if str(x).strip()]
         invalid_left = [c for c in invalid if c.id not in {x.id for x in claims}]
+        made_progress = bool(claims) and (prev_rem_len is not None and len(remaining) < prev_rem_len)
+        new_progress_hits = progress_hits + (1 if made_progress else 0)
+        can_finish = bool(data.get("done")) and not invalid_left and not remaining and not issues["in_progress"]
         if not claims and not invalid_left:
-            return None   # said done, or has nothing new to add: either way the work is finished
-        if data.get("done") and not invalid_left:
+            if can_finish:
+                return [
+                    Claim("progress.done", PROGRESS, str(latest), req, label="done", at=at),
+                    Claim("progress.remaining", PROGRESS, "[]", req, label="remaining", at=at),
+                    Claim("progress.outcome", PROGRESS, json.dumps({
+                        "status": "completed", "since": latest, "steps": n + 1, "remaining": [],
+                    }, ensure_ascii=False), req, label="outcome", at=at),
+                ]
+            _log.warning("%s: stalled after step %d (no new claims, done=%s, remaining=%s)",
+                         req, n + 1, bool(data.get("done")), remaining)
+            return [
+                Claim("progress.remaining", PROGRESS, json.dumps(remaining, ensure_ascii=False), req,
+                      label="remaining", at=at),
+                Claim("progress.steps", PROGRESS, json.dumps({
+                    "since": latest, "n": n + 1, "progress_hits": new_progress_hits, "rem_len": len(remaining),
+                }), req, label="steps", at=at),
+                Claim("progress.outcome", PROGRESS, json.dumps({
+                    "status": "stalled",
+                    "since": latest,
+                    "steps": n + 1,
+                    "remaining": remaining,
+                    "reason": "no new claims produced while work remains",
+                }, ensure_ascii=False), req, label="outcome", at=at),
+            ]
+        if can_finish:
             claims.append(Claim("progress.done", PROGRESS, str(latest), req, label="done", at=at))
+            claims.append(Claim("progress.outcome", PROGRESS, json.dumps({
+                "status": "completed", "since": latest, "steps": n + 1, "remaining": [],
+            }, ensure_ascii=False), req, label="outcome", at=at))
+        else:
+            claims.append(Claim("progress.outcome", PROGRESS, json.dumps({
+                "status": "in_progress", "since": latest, "steps": n + 1, "remaining": remaining,
+            }, ensure_ascii=False), req, label="outcome", at=at))
         claims.append(Claim("progress.remaining", PROGRESS, json.dumps(remaining, ensure_ascii=False), req,
                             label="remaining", at=at))
-        claims.append(Claim("progress.steps", PROGRESS, json.dumps({"since": latest, "n": n + 1}), req,
-                            label="steps", at=at))
+        claims.append(Claim("progress.steps", PROGRESS, json.dumps({
+            "since": latest, "n": n + 1, "progress_hits": new_progress_hits, "rem_len": len(remaining),
+        }), req, label="steps", at=at))
         return claims
 
     def pending(self, state):

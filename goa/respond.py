@@ -80,7 +80,7 @@ class Responder:
     def write(self, facts: Dict[str, Any]) -> str:
         # "started", "step", "nothing in progress", "failed", and explicit stop/cancel commands must be instant:
         # templates cover them, so no LLM round trip unless the language needs one
-        instant = (facts.get("kind") in ("start", "step", "idle", "failed") or bool(facts.get("instant"))) and self.t == self.lang
+        instant = (facts.get("kind") in ("start", "step", "idle", "failed", "stopped_incomplete") or bool(facts.get("instant"))) and self.t == self.lang
         if not self.llm.offline and not instant:
             try:
                 text = self.llm.complete(RULES.format(lang=self.lang), json.dumps(facts, ensure_ascii=False), None,
@@ -454,6 +454,33 @@ class Responder:
                 + (f" Failed: {detail}." if detail else "")
                 + " Work is paused; send a follow-up to fix it, or press Esc or run /stop to cancel.")
 
+    def _stopped_incomplete(self, f, ko):
+        outcome = f.get("outcome") or "stalled"
+        reason = f.get("reason") or ""
+        rem = f.get("remaining") or []
+        title = f.get("title") or ""
+        labels = {
+            "stalled": ("진전이 멈췄습니다", "stalled"),
+            "budget_exhausted": ("단계 예산을 모두 사용했습니다", "exhausted its step budget"),
+            "failed": ("실행 중 오류가 발생했습니다", "failed"),
+            "cancelled": ("작업이 중단되었습니다", "was cancelled"),
+        }
+        ko_lbl, en_lbl = labels.get(outcome, ("완료 조건을 충족하지 못했습니다", f"stopped ({outcome})"))
+        rem_str = ", ".join(str(x) for x in rem[:5])
+        if ko:
+            msg = f"'{title}' 작업을 완료하지 못해 main에 병합하지 않았습니다({ko_lbl})."
+            if reason:
+                msg += f" 사유: {reason}."
+            if rem_str:
+                msg += f" 남은 항목: {rem_str}."
+            return msg
+        msg = f"Did not complete “{title}”, so it was not merged into main ({en_lbl})."
+        if reason:
+            msg += f" Reason: {reason}."
+        if rem_str:
+            msg += f" Remaining: {rem_str}."
+        return msg
+
     def _resolve_failed(self, f, ko):
         items = f.get("errors") or []
         detail = "; ".join(f"{label} ({reason})" if reason else label for label, reason in items)
@@ -478,7 +505,7 @@ class Responder:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
             return " ".join(p for p in (out, cannot) if p) + unapplied + self._disagree(f, ko)
-        plan = " → ".join(v for _, v in f["plan"])
+        plan = " → ".join(", ".join(map(str, v)) if isinstance(v, list) else str(v) for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
         if not ko and f.get("is_plan"):

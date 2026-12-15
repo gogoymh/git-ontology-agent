@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import log
 
@@ -55,12 +55,24 @@ class Claim:
     alternatives: List[object] = field(default_factory=list)
     noted: bool = False              # a Request no claim was read from: its words were only written down
     check: str = ""                  # shell command that must exit 0 before this claim merges into main
+    evidence: str = ""               # "" | "inferred" | "observed" | "verified" | "user"
+    source_ref: str = ""             # file path, command, or provenance reference for evidence
+    confidence: float = 0.0          # optional confidence in (0.0, 1.0] for assumptions/inferences
+    verified_at: str = ""            # target fingerprint (tree/commit) where check passed
 
     def __post_init__(self) -> None:
         if self.type not in TYPES:
             raise ValueError(f"unknown claim type {self.type!r}")
         if self.status not in STATUSES:
             raise ValueError(f"unknown claim status {self.status!r}")
+
+    def is_evidence_confirmed(self) -> bool:
+        """True when this claim is backed by direct observation, passing verification, or explicit user input."""
+        return self.evidence in ("observed", "verified", "user")
+
+    def is_inferred(self) -> bool:
+        """True when this claim is an inference/assumption not yet backed by direct evidence."""
+        return self.evidence == "inferred"
 
     def to_dict(self) -> dict:
         # keep state.yaml short: drop empty optional fields (None, "", [], 0)
@@ -86,6 +98,14 @@ class Claim:
             d["noted"] = self.noted
         if self.check:
             d["check"] = self.check
+        if self.evidence:
+            d["evidence"] = self.evidence
+        if self.source_ref:
+            d["source_ref"] = self.source_ref
+        if self.confidence:
+            d["confidence"] = self.confidence
+        if self.verified_at:
+            d["verified_at"] = self.verified_at
         if self.from_:
             d["from"] = self.from_
         return d
@@ -243,6 +263,145 @@ class State:
         if unchanged:
             _log.info("restated with the same value, not corrected: %s", unchanged)
         return olds, self.invalidate(changed, keep=unchanged)
+
+    def unresolved_issues(self) -> Dict[str, List[str]]:
+        """Return unresolved invalid, in_progress, conflict, and unverified claim IDs."""
+        invalid: List[str] = []
+        in_progress: List[str] = []
+        conflicts: List[str] = []
+        unverified: List[str] = []
+        for c in self:
+            if c.type in (REQUEST, PROGRESS):
+                continue
+            if c.status == INVALID:
+                invalid.append(c.id)
+            elif c.status == IN_PROGRESS:
+                in_progress.append(c.id)
+            elif c.status == CONFLICT:
+                conflicts.append(c.id)
+            if c.check and c.status == CONFIRMED and not c.verified_at:
+                unverified.append(c.id)
+        return {
+            "invalid": invalid,
+            "in_progress": in_progress,
+            "conflicts": conflicts,
+            "unverified": unverified,
+        }
+
+    def audit_dependencies(self) -> Dict[str, Any]:
+        """Detect missing dependency targets, circular dependencies, and redundant transitive edges."""
+        ids = set(self.claims)
+        missing: List[Tuple[str, str]] = []
+        adj: Dict[str, List[str]] = {}
+        for c in self:
+            if c.type == PROGRESS:
+                continue
+            resolved: List[str] = []
+            for pat in c.depends_on:
+                if pat.endswith(".*"):
+                    matches = [k for k in self.claims if k != c.id and _matches(pat, k)]
+                    if not matches:
+                        missing.append((c.id, pat))
+                    resolved.extend(matches)
+                else:
+                    if pat not in ids:
+                        missing.append((c.id, pat))
+                    else:
+                        resolved.append(pat)
+            adj[c.id] = list(dict.fromkeys(resolved))
+
+        # Cycle detection via DFS
+        cycles: List[List[str]] = []
+        color: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+        stack: List[str] = []
+
+        def dfs(node: str) -> None:
+            color[node] = 1
+            stack.append(node)
+            for nxt in adj.get(node, ()):
+                st = color.get(nxt, 0)
+                if st == 1:
+                    idx = stack.index(nxt)
+                    cyc = stack[idx:] + [nxt]
+                    if cyc not in cycles:
+                        cycles.append(cyc)
+                elif st == 0 and nxt in adj:
+                    dfs(nxt)
+            stack.pop()
+            color[node] = 2
+
+        for node in adj:
+            if color.get(node, 0) == 0:
+                dfs(node)
+
+        # Redundant transitive edges: A -> B where A can reach B via another direct dep C != B
+        redundant: List[Tuple[str, str]] = []
+        for node, deps in adj.items():
+            if len(deps) < 2:
+                continue
+            for dep in deps:
+                # BFS from other direct deps
+                frontier = [d for d in deps if d != dep]
+                seen = set(frontier)
+                found = False
+                while frontier and not found:
+                    cur = frontier.pop()
+                    for nxt in adj.get(cur, ()):
+                        if nxt == dep:
+                            found = True
+                            break
+                        if nxt not in seen:
+                            seen.add(nxt)
+                            frontier.append(nxt)
+                if found:
+                    redundant.append((node, dep))
+
+        return {
+            "missing": missing,
+            "cycles": cycles,
+            "redundant": redundant,
+            "ok": not missing and not cycles,
+        }
+
+    def trace_causes(self, claim_id: str) -> Dict[str, Any]:
+        """Trace upstream dependency chain, provenance, and downstream impact of `claim_id`."""
+        c = self.get(claim_id)
+        if c is None:
+            return {"id": claim_id, "found": False, "upstream": [], "downstream": [], "history": []}
+        upstream: List[str] = []
+        seen = {claim_id}
+        frontier = [claim_id]
+        while frontier:
+            cur = self.get(frontier.pop(0))
+            if cur is None:
+                continue
+            for pat in cur.depends_on:
+                for cand in self:
+                    if cand.id not in seen and _matches(pat, cand.id):
+                        seen.add(cand.id)
+                        upstream.append(cand.id)
+                        frontier.append(cand.id)
+        downstream = self.dependents([claim_id])
+        history = [
+            {"id": h.id, "value": h.value, "from": h.from_, "status": h.status}
+            for h in self
+            if h.status == SUPERSEDED and h.id.startswith(f"{claim_id}#")
+        ]
+        return {
+            "id": claim_id,
+            "found": True,
+            "type": c.type,
+            "value": c.value,
+            "status": c.status,
+            "from": c.from_,
+            "corrects": c.corrects,
+            "prev": c.prev,
+            "evidence": c.evidence,
+            "source_ref": c.source_ref,
+            "upstream": upstream,
+            "downstream": downstream,
+            "history": history,
+        }
 
     # --- serialization ----------------------------------------------------
     def to_yaml(self) -> str:

@@ -331,13 +331,19 @@ class RealModelsFinish(unittest.TestCase):
         self.assertEqual(answers[-1].kind, "final")
         self.assertEqual(agent.repo.read_state("main").get("names").value, "Onyx, Salem")
 
-    def test_repeating_the_same_claim_counts_as_done(self):
-        n, answers, _ = self.run_with(lambda n: {"done": False, "claims": [self.claim("names", "Onyx")], "remaining": ["x"]})
-        self.assertEqual((n, answers[-1].kind), (2, "final"))
+    def test_repeating_the_same_claim_stalls_without_false_completion(self):
+        n, answers, agent = self.run_with(lambda n: {"done": False, "claims": [self.claim("names", "Onyx")], "remaining": ["x"]})
+        self.assertEqual(n, 2)
+        self.assertNotEqual(answers[-1].kind, "final")
+        self.assertEqual(agent.tasks[0].outcome, "stalled")
+        self.assertFalse(agent.tasks[0].conversation_merged)
 
-    def test_never_done_stops_after_max_steps(self):
-        n, answers, _ = self.run_with(lambda n: {"done": False, "claims": [self.claim(f"c.{n}", n)], "remaining": ["more"]})
-        self.assertEqual((n, answers[-1].kind), (MAX_STEPS, "final"))
+    def test_never_done_exhausts_budget_without_false_completion(self):
+        n, answers, agent = self.run_with(lambda n: {"done": False, "claims": [self.claim(f"c.{n}", n)], "remaining": ["more"]})
+        self.assertEqual(n, MAX_STEPS)
+        self.assertNotEqual(answers[-1].kind, "final")
+        self.assertEqual(agent.tasks[0].outcome, "budget_exhausted")
+        self.assertFalse(agent.tasks[0].conversation_merged)
 
 
 class StreamingProgress(Isolated):

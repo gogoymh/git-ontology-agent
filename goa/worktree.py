@@ -12,10 +12,12 @@ Set `GOA_WORKTREE=0` to disable worktree isolation. Non-git folders fall back tr
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -365,6 +367,103 @@ class WorktreeManager:
             _log.warning("failed to apply worktree conflict branch %s; aborted merge and preserved branch: %s",
                          branch, detail)
             return MergeResult("error", files=files, branch=branch, detail=detail)
+
+    def tree_fingerprint(self, wt: Optional[Worktree] = None) -> str:
+        """Deterministic fingerprint of the target code to be merged (main HEAD + worktree HEAD + dirty diff)."""
+        h = hashlib.sha256()
+        if not self.available:
+            return ""
+        with self._lock:
+            _, main_head, _ = _git(self.toplevel, "rev-parse", "--verify", "HEAD")
+            h.update(b"main:")
+            h.update(main_head.strip().encode("utf-8"))
+            if wt is not None and os.path.isdir(wt.root):
+                _, wt_head, _ = _git(wt.root, "rev-parse", "--verify", "HEAD")
+                _, wt_status, _ = _git(wt.root, "status", "--porcelain")
+                _, wt_diff, _ = _git(wt.root, "diff", "HEAD")
+                h.update(b"\nwt:")
+                h.update(wt_head.strip().encode("utf-8"))
+                h.update(b"\nstatus:")
+                h.update(wt_status.encode("utf-8", errors="replace"))
+                h.update(b"\ndiff:")
+                h.update(wt_diff.encode("utf-8", errors="replace"))
+                for line in wt_status.splitlines():
+                    if line.startswith("?? "):
+                        rel = line[3:].strip().strip('"')
+                        p = os.path.join(wt.root, rel)
+                        if os.path.isfile(p):
+                            try:
+                                with open(p, "rb") as f:
+                                    h.update(b"\nuntracked:")
+                                    h.update(rel.encode("utf-8"))
+                                    h.update(f.read(65536))
+                            except OSError:
+                                pass
+        return h.hexdigest()[:16]
+
+    def preview_merge(self, wt: Worktree) -> Tuple[Optional[str], MergeResult]:
+        """Create an isolated temporary worktree containing the actual merged tree (main HEAD + wt).
+
+        Used to run required verification checks on the real code that will be merged without mutating
+        the user's main workspace. Caller must remove the returned directory with `cleanup_preview`.
+        """
+        _validate_req_n(wt.n)
+        _validate_branch(wt.branch)
+        self._validate_root(wt.root)
+        if not self.available or not os.path.isdir(wt.root):
+            return None, MergeResult("noop")
+        with self._lock:
+            rec_env = clean_env(hooks=True)
+            code, status, err = _git(wt.root, "status", "--porcelain", env=rec_env)
+            if code != 0:
+                return None, MergeResult("error", branch=wt.branch, detail=err.strip())
+            if status.strip():
+                c_add, _, e_add = _git(wt.root, "add", "-A", env=rec_env)
+                if c_add != 0:
+                    return None, MergeResult("error", branch=wt.branch, detail=e_add.strip())
+                id_args = self._git_identity(wt.root)
+                c_com, _, e_com = _git(wt.root, *id_args, "commit", "-m", f"goa: snapshot req/{wt.n}", env=rec_env)
+                if c_com != 0:
+                    return None, MergeResult("error", branch=wt.branch, detail=e_com.strip())
+
+            _, main_head, _ = _git(self.toplevel, "rev-parse", "--verify", "HEAD")
+            main_sha = main_head.strip()
+            if main_sha == wt.base:
+                # Main did not move since worktree was created: wt.workdir already IS the exact merge tree
+                return wt.workdir, MergeResult("clean", branch=wt.branch)
+
+            preview_base = os.path.join(self.repo_dir, "worktrees")
+            os.makedirs(preview_base, exist_ok=True)
+            preview_root = tempfile.mkdtemp(prefix=f"preview-{wt.n}-", dir=preview_base)
+            # git worktree add requires a non-existent target dir
+            os.rmdir(preview_root)
+            c_add_wt, _, e_wt = _git(self.toplevel, "worktree", "add", "--detach", "--", preview_root, main_sha)
+            if c_add_wt != 0:
+                return None, MergeResult("error", branch=wt.branch, detail=e_wt.strip())
+            id_args = self._git_identity(preview_root)
+            c_m, out_m, err_m = _git(preview_root, *id_args, "merge", "--no-edit", wt.branch, env=rec_env)
+            if c_m != 0:
+                _, conf_out, _ = _git(preview_root, "diff", "--name-only", "--diff-filter=U")
+                conflicted = [line.strip() for line in conf_out.splitlines() if line.strip()]
+                _git(preview_root, "merge", "--abort")
+                self._remove_path_unlocked(preview_root)
+                return None, MergeResult("conflict", files=conflicted, branch=wt.branch, detail=(err_m or out_m).strip())
+            return self._workdir(preview_root), MergeResult("clean", branch=wt.branch)
+
+    def cleanup_preview(self, preview_dir: Optional[str], wt: Optional[Worktree] = None) -> None:
+        """Remove a temporary merge-preview worktree created by `preview_merge`."""
+        if not preview_dir or not self.available:
+            return
+        if wt is not None and os.path.realpath(preview_dir) == os.path.realpath(wt.workdir):
+            return
+        # Find the preview root under repo_dir/worktrees/preview-*
+        base = self._worktrees_dir()
+        cur = os.path.realpath(preview_dir)
+        while cur and os.path.dirname(cur) != base and cur != os.path.dirname(cur):
+            cur = os.path.dirname(cur)
+        if os.path.dirname(cur) == base and os.path.basename(cur).startswith("preview-"):
+            with self._lock:
+                self._remove_path_unlocked(cur)
 
     def discard(self, wt: Worktree) -> None:
         """Remove the worktree and delete its branch without touching the main workspace."""

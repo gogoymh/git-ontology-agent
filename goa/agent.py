@@ -21,7 +21,13 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, log, oauth, recent, tuning, verify
+from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, make_decision, noul
+from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
+from .intent import IntentSplitter, ScopeWidener
+from .review import IndependentReviewer, PerfAnalyzer, compare_images
+from .runtime import ArtifactCache, CostTracker, ModelRouter, ParallelScheduler, UserModelPolicy
+from .safety import IdempotencyLedger, filter_cancelled_context, redact_secrets, scan_secrets
 from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
@@ -61,7 +67,7 @@ class Task:
     skill: Skill
     base: str
     independent: bool = False
-    status: str = "open"            # open | merged | cancelled
+    status: str = "open"            # open | merged | cancelled | stalled | budget_exhausted | failed
     requests: List[str] = field(default_factory=list)
     title: str = ""
     finalized: bool = False
@@ -69,6 +75,12 @@ class Task:
     check_blocked: Optional[Tuple[str, str]] = None               # (main_head, branch_head) held after failed check
     worktree: Optional[Worktree] = None
     last_interim: str = ""
+    outcome: str = "open"           # open | completed | stalled | failed | cancelled | budget_exhausted | paused_checks
+    conversation_merged: bool = False
+    code_applied: str = "none"      # none | clean | noop | conflict | error
+    verification_status: str = "not_required"   # not_required | passed | failed | unverified_disabled | stale
+    verified_target: str = ""       # target fingerprint when required checks last passed
+    failure_reason: str = ""
 
     @property
     def req(self) -> str:
@@ -99,6 +111,15 @@ class Agent:
         self.lang = i18n.detect(lang)
         self.workspace_dir = workspace(repo)
         self.worktrees = WorktreeManager(self.repo.path, self.workspace_dir)
+        self.checkpoints = ExecutionCheckpoint(self.repo.path)
+        self.decomposer = TaskDecomposer()
+        self.budget_manager = BudgetManager()
+        self.idempotency = IdempotencyLedger()
+        self.cost_tracker = CostTracker()
+        self.cache = ArtifactCache()
+        self.model_router = ModelRouter()
+        raw_conc = os.environ.get("GOA_MAX_CONCURRENCY", "4").strip()
+        self.max_concurrency = max(1, int(raw_conc)) if raw_conc.isdigit() else 4
         self._wt_inflight: Dict[int, int] = {}
         self._discard_pending: Dict[int, Worktree] = {}
         self.skills = skills or default_skills(self.llm, self.lang, self.workspace_dir)
@@ -229,6 +250,7 @@ class Agent:
                 cancelled_ref = f"cancelled/{task.branch}"
                 self.repo.close(task.branch, cancelled_ref)
                 task.status = "cancelled"
+                task.outcome = "cancelled"
                 task.check_blocked = None
                 self._cancel_inflight(task.branch, "stop command")
                 self._discard_worktree(task)
@@ -240,6 +262,87 @@ class Agent:
                                 "cancelled_ref": cancelled_ref})
                 _log.info("stopped task %s -> %s", task.branch, cancelled_ref)
             return stopped
+
+    def restore_task(self, target: str) -> Task:
+        """Restore a selectively cancelled task (`cancelled/req/<n>`, `req/<n>`, or `<n>`) back to open `req/<n>`.
+
+        Independent changes merged into `main` meanwhile are preserved; the restored branch keeps its history
+        and can continue partial recomputation and 3-way merge cleanly.
+        """
+        with self.lock, self.repo.reading():
+            want = str(target).strip()
+            if want.isdigit():
+                n = int(want)
+                cancelled_ref = f"cancelled/req/{n}"
+                branch = f"req/{n}"
+            elif want.startswith("cancelled/req/"):
+                cancelled_ref = want
+                branch = want[len("cancelled/"):]
+                n = int(branch.split("/")[-1])
+            elif want.startswith("req/"):
+                branch = want
+                cancelled_ref = f"cancelled/{want}"
+                n = int(branch.split("/")[-1])
+            else:
+                raise ValueError(f"invalid cancelled task ref: {want!r}")
+            sha = self.repo.rev(cancelled_ref)
+            if not sha:
+                raise ValueError(f"no cancelled task at {cancelled_ref!r}")
+            if self.repo.rev(branch):
+                raise ValueError(f"branch {branch!r} is already open")
+            self.repo.close(cancelled_ref, branch)
+            base = self.repo.merge_base("main", branch) or self.repo.rev("main") or sha
+            restored = self._restore_task(n, branch, base, status="open")
+            if restored is None:
+                state = self.repo.read_state(branch)
+                req_c = state.get(f"req.{n}")
+                text = str(req_c.value) if req_c and req_c.value else branch
+                skill = self._route(text)
+                restored = Task(n=n, text=text, skill=skill, base=base, status="open",
+                                requests=[f"req.{n}"], title=skill.title(text))
+            restored.status = "open"
+            restored.outcome = "open"
+            # Replace any prior cancelled Task object with the same n
+            self.tasks = [t for t in self.tasks if t.n != n]
+            self.tasks.append(restored)
+            self.tasks.sort(key=lambda t: t.n)
+            _log.info("restored %s -> %s", cancelled_ref, branch)
+            return restored
+
+    def submit_multi(self, text: str) -> List[Answer]:
+        """Split a compound message with multiple intents and submit each atomic intent in order."""
+        parts = IntentSplitter().split(text)
+        if len(parts) <= 1:
+            return self.submit(text)
+        answers: List[Answer] = []
+        for part in parts:
+            answers.extend(self.submit(part.text))
+        return answers
+
+    def explain_decision(self, claim_id: str, ref: str = "main") -> Dict[str, Any]:
+        """Trace the upstream causes, provenance, history, and downstream impact of `claim_id`."""
+        with self.lock, self.repo.reading():
+            state = self.repo.read_state(ref)
+            return state.trace_causes(claim_id)
+
+    def trace_graph(self, ref: str = "main") -> Dict[str, Any]:
+        """Build the end-to-end Request -> Constraint/Assumption -> Decision -> Finding -> Verification graph."""
+        with self.lock, self.repo.reading():
+            return TraceabilityGraph().build(self.repo.read_state(ref))
+
+    def analyze_project(self, root: str = "") -> Dict[str, Any]:
+        """Analyze project environment, run/test commands, symbols, types, and call graph."""
+        target = root or self.workspace_dir or self._check_cwd
+        analyzer = ProjectAnalyzer(target)
+        profile = analyzer.detect_environment()
+        stats = analyzer.index()
+        return {"profile": profile, "stats": stats, "analyzer": analyzer}
+
+    def review_task(self, ref: str = "main", **kwargs: Any):
+        """Run the independent post-work review stage on `ref`'s state and workspace changes."""
+        with self.lock, self.repo.reading():
+            state = self.repo.read_state(ref)
+        return IndependentReviewer().review(state, root=self.workspace_dir or self._check_cwd, **kwargs)
 
     def set_policy(self, key: str, value: float) -> Dict[str, float]:
         """Update a decision threshold in policy.yaml and commit it to `main`."""
@@ -347,7 +450,9 @@ class Agent:
             )
             open_list = [
                 {"n": t.n, "title": t.title, "branch": t.branch,
-                 "requests": list(t.requests), "check_blocked": t.check_blocked is not None}
+                 "requests": list(t.requests), "check_blocked": t.check_blocked is not None,
+                 "outcome": t.outcome, "conversation_merged": t.conversation_merged,
+                 "code_applied": t.code_applied, "verification_status": t.verification_status}
                 for t in self.open_tasks()
             ]
             tinfo = oauth.tools_info()
@@ -372,6 +477,7 @@ class Agent:
                 "cancelled": sorted(self.repo.branches("cancelled/")),
                 "pending": {"n": self.pending["n"], "question": self.pending.get("question", "")} if self.pending else None,
                 "policy": dict(self.policy),
+                "cost": self.cost_tracker.summary(),
                 "head": self.repo.short(self.repo.rev("main") or ""),
             }
 
@@ -479,7 +585,15 @@ class Agent:
             task, head, state, step_clock, folder, token = item
             try:
                 with cancel_scope(token), oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
-                    claims = task.skill.run_step(state, task.req, step_clock, folder)
+                    claims = run_with_recovery(
+                        lambda: task.skill.run_step(state, task.req, step_clock, folder),
+                        max_retries=2,
+                        base_delay=0.02,
+                        token=token,
+                        on_retry=lambda attempt, exc: _log.warning(
+                            "%s: transient error on step (retry %d): %s", task.branch, attempt, exc
+                        ),
+                    )
                 return task, head, state, claims, None
             except BaseException as exc:
                 return task, head, state, None, exc
@@ -499,7 +613,8 @@ class Agent:
         if len(snapshots) == 1:
             results = [_run_one(snapshots[0])]
         else:
-            with ThreadPoolExecutor(max_workers=len(snapshots), thread_name_prefix="goa-step") as pool:
+            workers = min(len(snapshots), max(1, self.max_concurrency))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="goa-step") as pool:
                 results = list(pool.map(_run_one, snapshots))
 
         out: List[Answer] = []
@@ -555,6 +670,11 @@ class Agent:
                     subject = f"{main.id}: {verb} ({_short(main.value)})"
                     sha = self.repo.commit_state(task.branch, state, subject, {
                         "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base)})
+                    self.checkpoints.save(task.n, {
+                        "branch": task.branch, "head": sha, "requests": list(task.requests),
+                        "outcome": task.outcome, "verification_status": task.verification_status,
+                        "verified_target": task.verified_target,
+                    })
                     self._step(task.branch, subject)
                     pending_on_task = bool(self.pending and self.pending.get("target") is task)
                     if new_facts and not pending_on_task:
@@ -571,11 +691,19 @@ class Agent:
                             out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha))
                         elif step_text:
                             _log.debug("suppressing duplicate step interim for %s: %s", task.branch, step_text)
-                    self._progressed = True
+                    outcome_info = _outcome_from_state(state)
+                    if outcome_info.get("status") in ("stalled", "budget_exhausted", "failed"):
+                        out += self._stop_incomplete(task, state, outcome_info, sha)
+                    else:
+                        self._progressed = True
                 elif self.pending and self.pending["target"] is task:
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 else:
-                    to_merge.append(task)
+                    gate_err = self._check_completion_gate(task, state)
+                    if gate_err is not None:
+                        out += self._stop_incomplete(task, state, gate_err, cur_head or "")
+                    else:
+                        to_merge.append(task)
         for task in to_merge:
             out += self._merge(task, gen, recheck=recheck)
         with self.lock:
@@ -610,6 +738,13 @@ class Agent:
                 return False
             main_head = self.repo.rev("main")
             return all(t.check_blocked == (main_head, self.repo.rev(t.branch)) for t in open_)
+
+    def run_repair_loop(self, repro_cmd: str, patch_fn, cwd: str = "", max_attempts: int = 5,
+                        max_seconds: float = 120.0, token: Optional[CancelToken] = None):
+        """Execute an automated reproduce -> analyze -> patch -> re-verify repair loop."""
+        loop = RepairLoop(checker=self._checker, max_attempts=max_attempts, max_seconds=max_seconds,
+                          cwd=cwd or self._check_cwd)
+        return loop.run(repro_cmd, patch_fn, token=token)
 
     def open_tasks(self) -> List[Task]:
         return [t for t in self.tasks if t.status == "open"]
@@ -708,8 +843,9 @@ class Agent:
             if key in self._turns:
                 return self._turns[key]
             turns: List[str] = []
-            for item in self.history(limit=CONTEXT_COMMITS):
-                if item["type"] == "user" and item["n"] < before:
+            cancelled_reqs = {f"req.{b.split('/')[-1]}" for b in self.repo.branches("cancelled/req/") if b.split("/")[-1].isdigit()}
+            for item in filter_cancelled_context(self.history(limit=CONTEXT_COMMITS), cancelled_reqs):
+                if item["type"] == "user" and item["n"] < before and f"req.{item['n']}" not in cancelled_reqs:
                     turns.append(f"User (req.{item['n']}): {_clip(item['text'])}")
                 elif item["type"] == "answer" and item["kind"] == "final":
                     nums = [_req_num(r) for r in item["request"].split(",") if r.strip()]
@@ -1029,6 +1165,7 @@ class Agent:
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
             self.repo.close(target.branch, f"cancelled/{target.branch}")
             target.status = "cancelled"
+            target.outcome = "cancelled"
             target.check_blocked = None
             self._cancel_inflight(target.branch, f"{req} cancel")
             self._discard_worktree(target)
@@ -1133,9 +1270,13 @@ class Agent:
             branch_state = self.repo.read_state(task.branch)
             threshold = self.policy["intent_change"]
             reqs = list(task.requests)
-            check_cwd = task.worktree.workdir if task.worktree is not None else self._check_cwd
+            wt_for_check = task.worktree
+            check_cwd = wt_for_check.workdir if wt_for_check is not None else self._check_cwd
+            target_fp = self._target_fingerprint(task, main_head or "", branch_head or "")
             token = self._start_inflight(task.branch, f"{task.branch} merge")
         skipped_checks = 0
+        preview_dir: Optional[str] = None
+        preview_conflict: Optional[Any] = None
         try:
             with cancel_scope(token):
                 merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
@@ -1151,17 +1292,25 @@ class Agent:
                         "skipping %d claim check(s) on %s because checks are disabled (writes=%s, allow_checks=%s)",
                         skipped_checks, task.branch, oauth.writes(), verify.checks_allowed(),
                     )
-                else:
-                    seen_cmds: Dict[str, verify.CheckResult] = {}
-                    for c in to_check:
-                        cmd = c.check.strip()
-                        if cmd in seen_cmds:
-                            prev = seen_cmds[cmd]
-                            res = verify.CheckResult(c.id, cmd, prev.ok, prev.returncode, prev.output, prev.timed_out)
-                        else:
-                            res = self._checker(cmd, check_cwd, verify.check_timeout(), c.id)
-                            seen_cmds[cmd] = res
-                        check_results.append((c, res))
+                elif to_check:
+                    run_cwd = check_cwd
+                    if wt_for_check is not None:
+                        preview_dir, preview_res = self.worktrees.preview_merge(wt_for_check)
+                        if preview_res.status == "conflict":
+                            preview_conflict = preview_res
+                        elif preview_dir:
+                            run_cwd = preview_dir
+                    if preview_conflict is None:
+                        seen_cmds: Dict[str, verify.CheckResult] = {}
+                        for c in to_check:
+                            cmd = c.check.strip()
+                            if cmd in seen_cmds:
+                                prev = seen_cmds[cmd]
+                                res = verify.CheckResult(c.id, cmd, prev.ok, prev.returncode, prev.output, prev.timed_out)
+                            else:
+                                res = self._checker(cmd, run_cwd, verify.check_timeout(), c.id)
+                                seen_cmds[cmd] = res
+                            check_results.append((c, res))
         except Cancelled as e:
             with self.lock:
                 if self._gen != gen or task.status != "open":
@@ -1184,6 +1333,8 @@ class Agent:
                     return []
             raise
         finally:
+            if preview_dir is not None:
+                self.worktrees.cleanup_preview(preview_dir, wt_for_check)
             with self.lock:
                 self._finish_inflight(task.branch, token)
         pending_answers: List[Tuple[str, Dict[str, Any], str, str, float, str, str]] = []
@@ -1200,6 +1351,14 @@ class Agent:
                 _log.info("discarding stale merge for %s: refs advanced during merge", task.branch)
                 self._progressed = True
                 return []
+            if to_check and not checks_disabled and preview_conflict is None:
+                cur_fp = self._target_fingerprint(task, main_head or "", branch_head or "")
+                if cur_fp != target_fp:
+                    _log.info("discarding stale verification for %s: target changed %s -> %s",
+                              task.branch, target_fp, cur_fp)
+                    task.verification_status = "stale"
+                    self._progressed = True
+                    return []
             failed = [(c, r) for c, r in check_results if not r.ok]
             if failed:
                 payload = [{"id": c.id, "command": r.command, "returncode": r.returncode,
@@ -1215,6 +1374,8 @@ class Agent:
                     "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base),
                     "Checks": trailer})
                 task.check_blocked = (main_head, new_branch_head)
+                task.verification_status = "failed"
+                task.outcome = "paused_checks"
                 self._step(task.branch, subject)
                 _log.warning("holding merge of %s into main: %s", task.branch, trailer)
                 facts = {
@@ -1232,6 +1393,7 @@ class Agent:
                     wt = task.worktree
                     task.worktree = None
                     res = self.worktrees.merge(wt, title=task.title)
+                    task.code_applied = res.status
                     if res.status == "conflict":
                         self.clock += 1
                         files_str = ", ".join(res.files) if res.files else "workspace files"
@@ -1243,18 +1405,38 @@ class Agent:
                             alternatives=["keep current workspace", f"apply branch {res.branch}"],
                         ))
                 if check_results:
+                    for c, _ in check_results:
+                        mc = merged.get(c.id)
+                        if mc is not None:
+                            mc.verified_at = target_fp
+                            if not mc.evidence:
+                                mc.evidence = "verified"
+                    task.verified_target = target_fp
+                    task.verification_status = "passed"
                     checks_trailer = f"{len(check_results)}/{len(check_results)} passed"
                 elif skipped_checks:
+                    task.verification_status = "unverified_disabled"
                     checks_trailer = f"0/{skipped_checks} skipped (disabled)"
                 else:
+                    task.verification_status = "not_required"
                     checks_trailer = ""
+                for c in merged:
+                    if isinstance(c.value, str) and scan_secrets(c.value):
+                        _log.warning("redacted secret material from claim %s before committing to main", c.id)
+                        c.value = redact_secrets(c.value)
                 sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
                     "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
                     "Checks": checks_trailer,
+                    "Verification": task.verification_status,
+                    "Code-Applied": task.code_applied if task.code_applied != "none" else "",
                     "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
                     "Worktree-Conflict": wt_conflict,
                     "Decision-Model": self.decision.name if conflicts else ""})
                 task.status = "merged"
+                task.conversation_merged = True
+                self.checkpoints.clear(task.n)
+                unresolved_conflicts = sum(1 for c in conflicts if not c.resolved) + (1 if wt_conflict else 0)
+                task.outcome = "conflict_held" if unresolved_conflicts else "completed"
                 self._progressed = True
                 if task.independent:
                     own = self._own([task], merged)
@@ -1300,6 +1482,56 @@ class Agent:
                 if ans_token is not None:
                     self._finish_inflight("__answer__", ans_token)
                 self._answering -= 1
+
+    def _target_fingerprint(self, task: Task, main_head: str, branch_head: str) -> str:
+        """Fingerprint combining conversation refs and target workspace/worktree tree state."""
+        wt_fp = self.worktrees.tree_fingerprint(task.worktree) if self.worktrees.available else ""
+        return f"{main_head[:12]}:{branch_head[:12]}:{wt_fp}"
+
+    def _check_completion_gate(self, task: Task, state: State) -> Optional[Dict[str, Any]]:
+        """Return an incomplete outcome dict if `task` must not be reported as completed, else None."""
+        outcome = _outcome_from_state(state)
+        status = outcome.get("status", "")
+        if status in ("stalled", "budget_exhausted", "failed", "cancelled"):
+            return outcome
+        if isinstance(task.skill, UnownedSkill):
+            return None
+        issues = state.unresolved_issues()
+        pending_items = task.skill.pending(state)
+        if issues["invalid"] or issues["in_progress"] or pending_items:
+            reasons: List[str] = []
+            if pending_items:
+                reasons.append(f"remaining work: {', '.join(pending_items[:4])}")
+            if issues["invalid"]:
+                reasons.append(f"invalid claims: {', '.join(issues['invalid'][:4])}")
+            if issues["in_progress"]:
+                reasons.append(f"in-progress claims: {', '.join(issues['in_progress'][:4])}")
+            return {
+                "status": "stalled",
+                "reason": "; ".join(reasons),
+                "remaining": pending_items or issues["invalid"] or issues["in_progress"],
+            }
+        return None
+
+    def _stop_incomplete(self, task: Task, state: State, outcome_info: Dict[str, Any], sha: str) -> List[Answer]:
+        """Stop an incomplete task without merging into main, preserving its branch and reporting exact outcome."""
+        status = str(outcome_info.get("status") or "stalled")
+        reason = str(outcome_info.get("reason") or "")
+        remaining = list(outcome_info.get("remaining") or task.skill.pending(state))
+        task.status = status
+        task.outcome = status
+        task.failure_reason = reason
+        _log.warning("stopping %s without merging into main: status=%s reason=%s remaining=%s",
+                     task.branch, status, reason, remaining)
+        facts = {
+            "kind": "stopped_incomplete",
+            "title": self._name(task),
+            "outcome": status,
+            "reason": reason,
+            "remaining": remaining,
+        }
+        ans = self._say("interim", facts, task, task.req, "", 1.0, source_ref=task.branch, sha=sha)
+        return [ans]
 
     def _final_facts(self, roots: List[Task], merged: State) -> Tuple[Dict[str, Any], str]:
         reqs = {r for t in roots for r in t.requests}
@@ -1704,6 +1936,18 @@ def _uniq(items) -> List[str]:
         if i not in out:
             out.append(i)
     return out
+
+
+def _outcome_from_state(state: State) -> Dict[str, Any]:
+    """Read the latest progress.outcome JSON payload from `state`, or {}."""
+    c = state.get("progress.outcome")
+    if c is None or not c.value:
+        return {}
+    try:
+        data = json.loads(str(c.value))
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
 
 
 def _checks_for_merge(base: State, branch: State, merged: State, reqs: Sequence[str]) -> List[Claim]:

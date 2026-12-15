@@ -1,0 +1,1968 @@
+{
+  "schema_version": 1,
+  "name": "goa-real-issues-36",
+  "description": "36 real-issue benchmark tasks (12 single_request, 12 mid_task_correction, 12 cancel_and_restart).",
+  "tasks": [
+    {
+      "id": "sr_01_csv_exporter",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_01_csv_exporter",
+      "prompt": "Implement regular and admin CSV export with ascending ID sort",
+      "initial_claims": [
+        {
+          "id": "csv.sort",
+          "type": "Constraint",
+          "value": "asc_by_id"
+        }
+      ],
+      "steps": [
+        {
+          "id": "csv.regular",
+          "type": "Decision",
+          "value": [
+            "id",
+            "name",
+            "email"
+          ],
+          "depends_on": [
+            "csv.sort"
+          ]
+        },
+        {
+          "id": "csv.admin",
+          "type": "Decision",
+          "value": [
+            "id",
+            "name",
+            "email",
+            "role"
+          ],
+          "depends_on": [
+            "csv.sort"
+          ]
+        },
+        {
+          "id": "csv.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "csv.regular",
+            "csv.admin"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "csv.regular": [
+            "id",
+            "name",
+            "email"
+          ],
+          "csv.admin": [
+            "id",
+            "name",
+            "email",
+            "role"
+          ],
+          "csv.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_02_jwt_expiry",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_02_jwt_expiry",
+      "prompt": "Reject expired JWT tokens with HTTP 401 and audit log entry",
+      "initial_claims": [
+        {
+          "id": "auth.clock_skew",
+          "type": "Constraint",
+          "value": "30s"
+        }
+      ],
+      "steps": [
+        {
+          "id": "auth.verify",
+          "type": "Decision",
+          "value": "reject_expired_401",
+          "depends_on": [
+            "auth.clock_skew"
+          ]
+        },
+        {
+          "id": "auth.audit",
+          "type": "Decision",
+          "value": "log_401",
+          "depends_on": [
+            "auth.verify"
+          ]
+        },
+        {
+          "id": "auth.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "auth.verify",
+            "auth.audit"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "auth.verify": "reject_expired_401",
+          "auth.audit": "log_401",
+          "auth.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_03_sql_pagination",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_03_sql_pagination",
+      "prompt": "Add deterministic cursor pagination sorted by created_at and id",
+      "initial_claims": [
+        {
+          "id": "page.limit_max",
+          "type": "Constraint",
+          "value": 100
+        }
+      ],
+      "steps": [
+        {
+          "id": "page.query",
+          "type": "Decision",
+          "value": "keyset_created_at_id",
+          "depends_on": [
+            "page.limit_max"
+          ]
+        },
+        {
+          "id": "page.cursor",
+          "type": "Decision",
+          "value": "base64_tuple",
+          "depends_on": [
+            "page.query"
+          ]
+        },
+        {
+          "id": "page.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "page.query",
+            "page.cursor"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "page.query": "keyset_created_at_id",
+          "page.cursor": "base64_tuple",
+          "page.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_04_rate_limiter",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_04_rate_limiter",
+      "prompt": "Enforce per-IP token bucket limit of 60 requests per minute",
+      "initial_claims": [
+        {
+          "id": "rl.limit",
+          "type": "Constraint",
+          "value": 60
+        }
+      ],
+      "steps": [
+        {
+          "id": "rl.bucket",
+          "type": "Decision",
+          "value": "token_bucket_60rpm",
+          "depends_on": [
+            "rl.limit"
+          ]
+        },
+        {
+          "id": "rl.header",
+          "type": "Decision",
+          "value": "Retry-After",
+          "depends_on": [
+            "rl.bucket"
+          ]
+        },
+        {
+          "id": "rl.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "rl.bucket",
+            "rl.header"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "rl.bucket": "token_bucket_60rpm",
+          "rl.header": "Retry-After",
+          "rl.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_05_webhook_hmac",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_05_webhook_hmac",
+      "prompt": "Verify X-Signature-256 HMAC header using constant-time compare",
+      "initial_claims": [
+        {
+          "id": "wh.alg",
+          "type": "Constraint",
+          "value": "hmac_sha256"
+        }
+      ],
+      "steps": [
+        {
+          "id": "wh.verify",
+          "type": "Decision",
+          "value": "compare_digest",
+          "depends_on": [
+            "wh.alg"
+          ]
+        },
+        {
+          "id": "wh.replay",
+          "type": "Decision",
+          "value": "5m_window",
+          "depends_on": [
+            "wh.verify"
+          ]
+        },
+        {
+          "id": "wh.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "wh.verify",
+            "wh.replay"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "wh.verify": "compare_digest",
+          "wh.replay": "5m_window",
+          "wh.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_06_cli_json_flag",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_06_cli_json_flag",
+      "prompt": "Add --json flag to CLI status command without breaking text output",
+      "initial_claims": [
+        {
+          "id": "cli.compat",
+          "type": "Constraint",
+          "value": "keep_text_default"
+        }
+      ],
+      "steps": [
+        {
+          "id": "cli.parser",
+          "type": "Decision",
+          "value": "add_json_flag",
+          "depends_on": [
+            "cli.compat"
+          ]
+        },
+        {
+          "id": "cli.format",
+          "type": "Decision",
+          "value": "compact_json",
+          "depends_on": [
+            "cli.parser"
+          ]
+        },
+        {
+          "id": "cli.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "cli.parser",
+            "cli.format"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cli.parser": "add_json_flag",
+          "cli.format": "compact_json",
+          "cli.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_07_cache_ttl",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_07_cache_ttl",
+      "prompt": "Add TTL eviction and size cap to in-memory metadata cache",
+      "initial_claims": [
+        {
+          "id": "cache.cap",
+          "type": "Constraint",
+          "value": 512
+        }
+      ],
+      "steps": [
+        {
+          "id": "cache.store",
+          "type": "Decision",
+          "value": "lru_ttl_512",
+          "depends_on": [
+            "cache.cap"
+          ]
+        },
+        {
+          "id": "cache.stats",
+          "type": "Decision",
+          "value": "hits_misses",
+          "depends_on": [
+            "cache.store"
+          ]
+        },
+        {
+          "id": "cache.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "cache.store",
+            "cache.stats"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cache.store": "lru_ttl_512",
+          "cache.stats": "hits_misses",
+          "cache.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_08_utf8_bom",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_08_utf8_bom",
+      "prompt": "Strip UTF-8 BOM when parsing uploaded CSV headers",
+      "initial_claims": [
+        {
+          "id": "csv.encoding",
+          "type": "Constraint",
+          "value": "utf-8-sig"
+        }
+      ],
+      "steps": [
+        {
+          "id": "csv.reader",
+          "type": "Decision",
+          "value": "strip_bom",
+          "depends_on": [
+            "csv.encoding"
+          ]
+        },
+        {
+          "id": "csv.header",
+          "type": "Decision",
+          "value": "exact_column_names",
+          "depends_on": [
+            "csv.reader"
+          ]
+        },
+        {
+          "id": "csv.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "csv.reader",
+            "csv.header"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "csv.reader": "strip_bom",
+          "csv.header": "exact_column_names",
+          "csv.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_09_retry_backoff",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_09_retry_backoff",
+      "prompt": "Retry HTTP 429 and 503 with jittered exponential backoff",
+      "initial_claims": [
+        {
+          "id": "http.max_retries",
+          "type": "Constraint",
+          "value": 3
+        }
+      ],
+      "steps": [
+        {
+          "id": "http.retry",
+          "type": "Decision",
+          "value": "backoff_429_503",
+          "depends_on": [
+            "http.max_retries"
+          ]
+        },
+        {
+          "id": "http.cancel",
+          "type": "Decision",
+          "value": "honor_cancel_token",
+          "depends_on": [
+            "http.retry"
+          ]
+        },
+        {
+          "id": "http.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "http.retry",
+            "http.cancel"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "http.retry": "backoff_429_503",
+          "http.cancel": "honor_cancel_token",
+          "http.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_10_symlink_guard",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_10_symlink_guard",
+      "prompt": "Refuse symlinked config files outside workspace root",
+      "initial_claims": [
+        {
+          "id": "sec.root_jail",
+          "type": "Constraint",
+          "value": "realpath_check"
+        }
+      ],
+      "steps": [
+        {
+          "id": "sec.loader",
+          "type": "Decision",
+          "value": "reject_symlink_escape",
+          "depends_on": [
+            "sec.root_jail"
+          ]
+        },
+        {
+          "id": "sec.log",
+          "type": "Decision",
+          "value": "warn_refused",
+          "depends_on": [
+            "sec.loader"
+          ]
+        },
+        {
+          "id": "sec.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "sec.loader",
+            "sec.log"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "sec.loader": "reject_symlink_escape",
+          "sec.log": "warn_refused",
+          "sec.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_11_markdown_escape",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_11_markdown_escape",
+      "prompt": "Escape raw HTML script tags in chat markdown renderer",
+      "initial_claims": [
+        {
+          "id": "md.policy",
+          "type": "Constraint",
+          "value": "escape_raw_html"
+        }
+      ],
+      "steps": [
+        {
+          "id": "md.render",
+          "type": "Decision",
+          "value": "escaped_html",
+          "depends_on": [
+            "md.policy"
+          ]
+        },
+        {
+          "id": "md.codeblock",
+          "type": "Decision",
+          "value": "preserve_fenced_code",
+          "depends_on": [
+            "md.render"
+          ]
+        },
+        {
+          "id": "md.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "md.render",
+            "md.codeblock"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "md.render": "escaped_html",
+          "md.codeblock": "preserve_fenced_code",
+          "md.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "sr_12_atomic_write",
+      "category": "single_request",
+      "lang": "en",
+      "title": "sr_12_atomic_write",
+      "prompt": "Write JSON settings atomically via temp file and os.replace",
+      "initial_claims": [
+        {
+          "id": "io.atomic",
+          "type": "Constraint",
+          "value": "tmp_then_replace"
+        }
+      ],
+      "steps": [
+        {
+          "id": "io.writer",
+          "type": "Decision",
+          "value": "atomic_replace",
+          "depends_on": [
+            "io.atomic"
+          ]
+        },
+        {
+          "id": "io.cleanup",
+          "type": "Decision",
+          "value": "unlink_tmp_on_error",
+          "depends_on": [
+            "io.writer"
+          ]
+        },
+        {
+          "id": "io.tests",
+          "type": "Decision",
+          "value": "pass",
+          "depends_on": [
+            "io.writer",
+            "io.cleanup"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "io.writer": "atomic_replace",
+          "io.cleanup": "unlink_tmp_on_error",
+          "io.tests": "pass"
+        }
+      }
+    },
+    {
+      "id": "mc_01_csv_regular_email_only",
+      "category": "mid_task_correction",
+      "lang": "ko",
+      "title": "mc_01_csv_regular_email_only",
+      "prompt": "일반 CSV와 관리자 CSV 내보내기 및 기존 정렬 구현해줘",
+      "initial_claims": [
+        {
+          "id": "csv.regular.email",
+          "type": "Assumption",
+          "value": "include"
+        }
+      ],
+      "correction": {
+        "message": "일반 CSV에서만 이메일을 제외하고 관리자 CSV와 기존 정렬은 유지해줘",
+        "trigger_token": "제외",
+        "changes": [
+          {
+            "id": "csv.regular.email",
+            "type": "Assumption",
+            "value": "exclude"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "csv.regular",
+          "type": "Decision",
+          "value": [
+            "id",
+            "name",
+            "email"
+          ],
+          "depends_on": [
+            "csv.regular.email"
+          ],
+          "value_if": {
+            "claim": "csv.regular.email",
+            "equals": "exclude",
+            "then": [
+              "id",
+              "name"
+            ]
+          }
+        },
+        {
+          "id": "csv.admin",
+          "type": "Decision",
+          "value": [
+            "id",
+            "name",
+            "email",
+            "role"
+          ],
+          "depends_on": []
+        },
+        {
+          "id": "csv.sort",
+          "type": "Decision",
+          "value": "asc_by_id",
+          "depends_on": []
+        },
+        {
+          "id": "csv.header",
+          "type": "Decision",
+          "value": "utf8",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "csv.regular": [
+            "id",
+            "name"
+          ],
+          "csv.admin": [
+            "id",
+            "name",
+            "email",
+            "role"
+          ],
+          "csv.sort": "asc_by_id",
+          "csv.header": "utf8"
+        },
+        "corrected_claims": {
+          "csv.regular": [
+            "id",
+            "name"
+          ]
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_02_api_version_header",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_02_api_version_header",
+      "prompt": "Implement v1 API router, health check, and metrics endpoint",
+      "initial_claims": [
+        {
+          "id": "api.version",
+          "type": "Assumption",
+          "value": "v1"
+        }
+      ],
+      "correction": {
+        "message": "Change the API prefix to v2 instead, keeping health check and metrics unchanged",
+        "trigger_token": "v2",
+        "changes": [
+          {
+            "id": "api.version",
+            "type": "Assumption",
+            "value": "v2"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "api.router",
+          "type": "Decision",
+          "value": "/v1/items",
+          "depends_on": [
+            "api.version"
+          ],
+          "value_if": {
+            "claim": "api.version",
+            "equals": "v2",
+            "then": "/v2/items"
+          }
+        },
+        {
+          "id": "api.health",
+          "type": "Decision",
+          "value": "/healthz",
+          "depends_on": []
+        },
+        {
+          "id": "api.metrics",
+          "type": "Decision",
+          "value": "/metrics",
+          "depends_on": []
+        },
+        {
+          "id": "api.cors",
+          "type": "Decision",
+          "value": "strict",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "api.router": "/v2/items",
+          "api.health": "/healthz",
+          "api.metrics": "/metrics",
+          "api.cors": "strict"
+        },
+        "corrected_claims": {
+          "api.router": "/v2/items"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_03_page_size_default",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_03_page_size_default",
+      "prompt": "Build list endpoint with default page size 20, sort order, and total count",
+      "initial_claims": [
+        {
+          "id": "page.default",
+          "type": "Assumption",
+          "value": 20
+        }
+      ],
+      "correction": {
+        "message": "Switch default page size to 50 instead while keeping sort order and total count",
+        "trigger_token": "50",
+        "changes": [
+          {
+            "id": "page.default",
+            "type": "Assumption",
+            "value": 50
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "page.query",
+          "type": "Decision",
+          "value": "limit_20",
+          "depends_on": [
+            "page.default"
+          ],
+          "value_if": {
+            "claim": "page.default",
+            "equals": 50,
+            "then": "limit_50"
+          }
+        },
+        {
+          "id": "page.sort",
+          "type": "Decision",
+          "value": "created_desc",
+          "depends_on": []
+        },
+        {
+          "id": "page.count",
+          "type": "Decision",
+          "value": "exact",
+          "depends_on": []
+        },
+        {
+          "id": "page.cursor",
+          "type": "Decision",
+          "value": "opaque",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "page.query": "limit_50",
+          "page.sort": "created_desc",
+          "page.count": "exact",
+          "page.cursor": "opaque"
+        },
+        "corrected_claims": {
+          "page.query": "limit_50"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_04_log_format_json",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_04_log_format_json",
+      "prompt": "Configure server logging, rotation, and secret redaction",
+      "initial_claims": [
+        {
+          "id": "log.format",
+          "type": "Assumption",
+          "value": "text"
+        }
+      ],
+      "correction": {
+        "message": "Change log format to json instead while preserving rotation and secret redaction",
+        "trigger_token": "json",
+        "changes": [
+          {
+            "id": "log.format",
+            "type": "Assumption",
+            "value": "json"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "log.formatter",
+          "type": "Decision",
+          "value": "plain_text",
+          "depends_on": [
+            "log.format"
+          ],
+          "value_if": {
+            "claim": "log.format",
+            "equals": "json",
+            "then": "structured_json"
+          }
+        },
+        {
+          "id": "log.rotation",
+          "type": "Decision",
+          "value": "10mb_5files",
+          "depends_on": []
+        },
+        {
+          "id": "log.redact",
+          "type": "Decision",
+          "value": "enabled",
+          "depends_on": []
+        },
+        {
+          "id": "log.level",
+          "type": "Decision",
+          "value": "info",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "log.formatter": "structured_json",
+          "log.rotation": "10mb_5files",
+          "log.redact": "enabled",
+          "log.level": "info"
+        },
+        "corrected_claims": {
+          "log.formatter": "structured_json"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_05_cache_backend",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_05_cache_backend",
+      "prompt": "Add session store, CSRF token check, and cookie flags",
+      "initial_claims": [
+        {
+          "id": "sess.store",
+          "type": "Assumption",
+          "value": "memory"
+        }
+      ],
+      "correction": {
+        "message": "Use sqlite session store instead while keeping CSRF and cookie flags",
+        "trigger_token": "sqlite",
+        "changes": [
+          {
+            "id": "sess.store",
+            "type": "Assumption",
+            "value": "sqlite"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "sess.backend",
+          "type": "Decision",
+          "value": "mem_dict",
+          "depends_on": [
+            "sess.store"
+          ],
+          "value_if": {
+            "claim": "sess.store",
+            "equals": "sqlite",
+            "then": "sqlite_wal"
+          }
+        },
+        {
+          "id": "sess.csrf",
+          "type": "Decision",
+          "value": "double_submit",
+          "depends_on": []
+        },
+        {
+          "id": "sess.cookie",
+          "type": "Decision",
+          "value": "httponly_samesite",
+          "depends_on": []
+        },
+        {
+          "id": "sess.ttl",
+          "type": "Decision",
+          "value": "24h",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "sess.backend": "sqlite_wal",
+          "sess.csrf": "double_submit",
+          "sess.cookie": "httponly_samesite",
+          "sess.ttl": "24h"
+        },
+        "corrected_claims": {
+          "sess.backend": "sqlite_wal"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_06_export_delimiter",
+      "category": "mid_task_correction",
+      "lang": "ko",
+      "title": "mc_06_export_delimiter",
+      "prompt": "보고서 CSV 구분자, 인코딩, 타임존 처리를 구현해줘",
+      "initial_claims": [
+        {
+          "id": "export.delim",
+          "type": "Assumption",
+          "value": ","
+        }
+      ],
+      "correction": {
+        "message": "구분자를 세미콜론으로 바꿔줘. 인코딩과 타임존은 그대로 유지해",
+        "trigger_token": "세미콜론",
+        "changes": [
+          {
+            "id": "export.delim",
+            "type": "Assumption",
+            "value": ";"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "export.writer",
+          "type": "Decision",
+          "value": "comma_delim",
+          "depends_on": [
+            "export.delim"
+          ],
+          "value_if": {
+            "claim": "export.delim",
+            "equals": ";",
+            "then": "semicolon_delim"
+          }
+        },
+        {
+          "id": "export.encoding",
+          "type": "Decision",
+          "value": "utf-8",
+          "depends_on": []
+        },
+        {
+          "id": "export.tz",
+          "type": "Decision",
+          "value": "UTC",
+          "depends_on": []
+        },
+        {
+          "id": "export.quote",
+          "type": "Decision",
+          "value": "minimal",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "export.writer": "semicolon_delim",
+          "export.encoding": "utf-8",
+          "export.tz": "UTC",
+          "export.quote": "minimal"
+        },
+        "corrected_claims": {
+          "export.writer": "semicolon_delim"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_07_timeout_budget",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_07_timeout_budget",
+      "prompt": "Set HTTP client timeout, retry policy, and TLS verification",
+      "initial_claims": [
+        {
+          "id": "http.timeout",
+          "type": "Assumption",
+          "value": 30
+        }
+      ],
+      "correction": {
+        "message": "Lower timeout to 15s instead and keep retry policy and TLS verification",
+        "trigger_token": "15s",
+        "changes": [
+          {
+            "id": "http.timeout",
+            "type": "Assumption",
+            "value": 15
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "http.client",
+          "type": "Decision",
+          "value": "timeout_30s",
+          "depends_on": [
+            "http.timeout"
+          ],
+          "value_if": {
+            "claim": "http.timeout",
+            "equals": 15,
+            "then": "timeout_15s"
+          }
+        },
+        {
+          "id": "http.retry",
+          "type": "Decision",
+          "value": "exp_backoff_3",
+          "depends_on": []
+        },
+        {
+          "id": "http.tls",
+          "type": "Decision",
+          "value": "strict_verify",
+          "depends_on": []
+        },
+        {
+          "id": "http.pool",
+          "type": "Decision",
+          "value": "keepalive",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "http.client": "timeout_15s",
+          "http.retry": "exp_backoff_3",
+          "http.tls": "strict_verify",
+          "http.pool": "keepalive"
+        },
+        "corrected_claims": {
+          "http.client": "timeout_15s"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_08_webhook_retry_cap",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_08_webhook_retry_cap",
+      "prompt": "Implement webhook delivery, HMAC signing, and dead-letter queue",
+      "initial_claims": [
+        {
+          "id": "wh.retries",
+          "type": "Assumption",
+          "value": 3
+        }
+      ],
+      "correction": {
+        "message": "Change max delivery retries to 5 instead while keeping HMAC and DLQ",
+        "trigger_token": "5",
+        "changes": [
+          {
+            "id": "wh.retries",
+            "type": "Assumption",
+            "value": 5
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "wh.worker",
+          "type": "Decision",
+          "value": "retries_3",
+          "depends_on": [
+            "wh.retries"
+          ],
+          "value_if": {
+            "claim": "wh.retries",
+            "equals": 5,
+            "then": "retries_5"
+          }
+        },
+        {
+          "id": "wh.hmac",
+          "type": "Decision",
+          "value": "sha256",
+          "depends_on": []
+        },
+        {
+          "id": "wh.dlq",
+          "type": "Decision",
+          "value": "enabled",
+          "depends_on": []
+        },
+        {
+          "id": "wh.dedup",
+          "type": "Decision",
+          "value": "event_id",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "wh.worker": "retries_5",
+          "wh.hmac": "sha256",
+          "wh.dlq": "enabled",
+          "wh.dedup": "event_id"
+        },
+        "corrected_claims": {
+          "wh.worker": "retries_5"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_09_search_case_mode",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_09_search_case_mode",
+      "prompt": "Add document search, snippet highlighter, and tag filter",
+      "initial_claims": [
+        {
+          "id": "search.case",
+          "type": "Assumption",
+          "value": "sensitive"
+        }
+      ],
+      "correction": {
+        "message": "Make search case-insensitive instead while keeping highlighter and tag filter",
+        "trigger_token": "case-insensitive",
+        "changes": [
+          {
+            "id": "search.case",
+            "type": "Assumption",
+            "value": "insensitive"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "search.matcher",
+          "type": "Decision",
+          "value": "case_sensitive",
+          "depends_on": [
+            "search.case"
+          ],
+          "value_if": {
+            "claim": "search.case",
+            "equals": "insensitive",
+            "then": "case_insensitive"
+          }
+        },
+        {
+          "id": "search.highlight",
+          "type": "Decision",
+          "value": "mark_tag",
+          "depends_on": []
+        },
+        {
+          "id": "search.tags",
+          "type": "Decision",
+          "value": "and_filter",
+          "depends_on": []
+        },
+        {
+          "id": "search.limit",
+          "type": "Decision",
+          "value": 50,
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "search.matcher": "case_insensitive",
+          "search.highlight": "mark_tag",
+          "search.tags": "and_filter",
+          "search.limit": 50
+        },
+        "corrected_claims": {
+          "search.matcher": "case_insensitive"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_10_date_format_iso",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_10_date_format_iso",
+      "prompt": "Format invoice dates, currency rounding, and tax summary",
+      "initial_claims": [
+        {
+          "id": "inv.datefmt",
+          "type": "Assumption",
+          "value": "MM/DD/YYYY"
+        }
+      ],
+      "correction": {
+        "message": "Use ISO-8601 dates instead while preserving currency rounding and tax summary",
+        "trigger_token": "iso-8601",
+        "changes": [
+          {
+            "id": "inv.datefmt",
+            "type": "Assumption",
+            "value": "YYYY-MM-DD"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "inv.dates",
+          "type": "Decision",
+          "value": "us_date",
+          "depends_on": [
+            "inv.datefmt"
+          ],
+          "value_if": {
+            "claim": "inv.datefmt",
+            "equals": "YYYY-MM-DD",
+            "then": "iso_8601"
+          }
+        },
+        {
+          "id": "inv.round",
+          "type": "Decision",
+          "value": "half_even",
+          "depends_on": []
+        },
+        {
+          "id": "inv.tax",
+          "type": "Decision",
+          "value": "vat_10pct",
+          "depends_on": []
+        },
+        {
+          "id": "inv.currency",
+          "type": "Decision",
+          "value": "KRW",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "inv.dates": "iso_8601",
+          "inv.round": "half_even",
+          "inv.tax": "vat_10pct",
+          "inv.currency": "KRW"
+        },
+        "corrected_claims": {
+          "inv.dates": "iso_8601"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_11_worker_concurrency",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_11_worker_concurrency",
+      "prompt": "Configure task queue concurrency, graceful shutdown, and metrics",
+      "initial_claims": [
+        {
+          "id": "queue.conc",
+          "type": "Assumption",
+          "value": 8
+        }
+      ],
+      "correction": {
+        "message": "Cap worker concurrency to 4 instead while keeping graceful shutdown and metrics",
+        "trigger_token": "4",
+        "changes": [
+          {
+            "id": "queue.conc",
+            "type": "Assumption",
+            "value": 4
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "queue.pool",
+          "type": "Decision",
+          "value": "workers_8",
+          "depends_on": [
+            "queue.conc"
+          ],
+          "value_if": {
+            "claim": "queue.conc",
+            "equals": 4,
+            "then": "workers_4"
+          }
+        },
+        {
+          "id": "queue.shutdown",
+          "type": "Decision",
+          "value": "drain_30s",
+          "depends_on": []
+        },
+        {
+          "id": "queue.metrics",
+          "type": "Decision",
+          "value": "prom",
+          "depends_on": []
+        },
+        {
+          "id": "queue.ack",
+          "type": "Decision",
+          "value": "at_least_once",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "queue.pool": "workers_4",
+          "queue.shutdown": "drain_30s",
+          "queue.metrics": "prom",
+          "queue.ack": "at_least_once"
+        },
+        "corrected_claims": {
+          "queue.pool": "workers_4"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "mc_12_password_min_len",
+      "category": "mid_task_correction",
+      "lang": "en",
+      "title": "mc_12_password_min_len",
+      "prompt": "Enforce password policy, lockout threshold, and audit trail",
+      "initial_claims": [
+        {
+          "id": "pw.minlen",
+          "type": "Assumption",
+          "value": 8
+        }
+      ],
+      "correction": {
+        "message": "Raise minimum password length to 12 instead while keeping lockout and audit trail",
+        "trigger_token": "12",
+        "changes": [
+          {
+            "id": "pw.minlen",
+            "type": "Assumption",
+            "value": 12
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "pw.validator",
+          "type": "Decision",
+          "value": "min_8",
+          "depends_on": [
+            "pw.minlen"
+          ],
+          "value_if": {
+            "claim": "pw.minlen",
+            "equals": 12,
+            "then": "min_12"
+          }
+        },
+        {
+          "id": "pw.lockout",
+          "type": "Decision",
+          "value": "5_attempts",
+          "depends_on": []
+        },
+        {
+          "id": "pw.audit",
+          "type": "Decision",
+          "value": "enabled",
+          "depends_on": []
+        },
+        {
+          "id": "pw.hash",
+          "type": "Decision",
+          "value": "argon2id",
+          "depends_on": []
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "pw.validator": "min_12",
+          "pw.lockout": "5_attempts",
+          "pw.audit": "enabled",
+          "pw.hash": "argon2id"
+        },
+        "corrected_claims": {
+          "pw.validator": "min_12"
+        },
+        "max_total_steps": 5
+      }
+    },
+    {
+      "id": "cr_01_cancel_migration",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_01_cancel_migration",
+      "prompt": "Run risky schema migration for legacy_orders",
+      "cancel_action": "cancel_only",
+      "cancel_leak_token": "legacy_orders",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_01_cancel_migration.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_01_cancel_migration.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_01_cancel_migration.step1"
+          ]
+        },
+        {
+          "id": "cr_01_cancel_migration.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_01_cancel_migration.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {},
+        "absent_from_main": [
+          "cr_01_cancel_migration.step1",
+          "cr_01_cancel_migration.step2",
+          "cr_01_cancel_migration.step3"
+        ]
+      }
+    },
+    {
+      "id": "cr_02_cancel_bulk_email",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_02_cancel_bulk_email",
+      "prompt": "Send bulk promotional email to all users",
+      "cancel_action": "cancel_only",
+      "cancel_leak_token": "promotional",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_02_cancel_bulk_email.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_02_cancel_bulk_email.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_02_cancel_bulk_email.step1"
+          ]
+        },
+        {
+          "id": "cr_02_cancel_bulk_email.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_02_cancel_bulk_email.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {},
+        "absent_from_main": [
+          "cr_02_cancel_bulk_email.step1",
+          "cr_02_cancel_bulk_email.step2",
+          "cr_02_cancel_bulk_email.step3"
+        ]
+      }
+    },
+    {
+      "id": "cr_03_cancel_cache_purge",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_03_cancel_cache_purge",
+      "prompt": "Purge global CDN cache for static assets",
+      "cancel_action": "cancel_only",
+      "cancel_leak_token": "CDN",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_03_cancel_cache_purge.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_03_cancel_cache_purge.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_03_cancel_cache_purge.step1"
+          ]
+        },
+        {
+          "id": "cr_03_cancel_cache_purge.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_03_cancel_cache_purge.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {},
+        "absent_from_main": [
+          "cr_03_cancel_cache_purge.step1",
+          "cr_03_cancel_cache_purge.step2",
+          "cr_03_cancel_cache_purge.step3"
+        ]
+      }
+    },
+    {
+      "id": "cr_04_cancel_drop_index",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_04_cancel_drop_index",
+      "prompt": "Drop unused composite index on events table",
+      "cancel_action": "cancel_only",
+      "cancel_leak_token": "composite",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_04_cancel_drop_index.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_04_cancel_drop_index.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_04_cancel_drop_index.step1"
+          ]
+        },
+        {
+          "id": "cr_04_cancel_drop_index.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_04_cancel_drop_index.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {},
+        "absent_from_main": [
+          "cr_04_cancel_drop_index.step1",
+          "cr_04_cancel_drop_index.step2",
+          "cr_04_cancel_drop_index.step3"
+        ]
+      }
+    },
+    {
+      "id": "cr_05_restore_csv_task",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_05_restore_csv_task",
+      "prompt": "Implement quarterly CSV billing export",
+      "cancel_action": "cancel_and_restore",
+      "cancel_leak_token": "billing",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_05_restore_csv_task.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_05_restore_csv_task.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_05_restore_csv_task.step1"
+          ]
+        },
+        {
+          "id": "cr_05_restore_csv_task.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_05_restore_csv_task.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_05_restore_csv_task.step1": "analyzed",
+          "cr_05_restore_csv_task.step2": "implemented",
+          "cr_05_restore_csv_task.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_06_restore_oauth_refresh",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_06_restore_oauth_refresh",
+      "prompt": "Add OAuth token refresh rotation",
+      "cancel_action": "cancel_and_restore",
+      "cancel_leak_token": "OAuth",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_06_restore_oauth_refresh.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_06_restore_oauth_refresh.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_06_restore_oauth_refresh.step1"
+          ]
+        },
+        {
+          "id": "cr_06_restore_oauth_refresh.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_06_restore_oauth_refresh.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_06_restore_oauth_refresh.step1": "analyzed",
+          "cr_06_restore_oauth_refresh.step2": "implemented",
+          "cr_06_restore_oauth_refresh.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_07_restore_search_index",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_07_restore_search_index",
+      "prompt": "Rebuild full-text search index for docs",
+      "cancel_action": "cancel_and_restore",
+      "cancel_leak_token": "search",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_07_restore_search_index.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_07_restore_search_index.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_07_restore_search_index.step1"
+          ]
+        },
+        {
+          "id": "cr_07_restore_search_index.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_07_restore_search_index.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_07_restore_search_index.step1": "analyzed",
+          "cr_07_restore_search_index.step2": "implemented",
+          "cr_07_restore_search_index.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_08_restore_webhook_cli",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_08_restore_webhook_cli",
+      "prompt": "Add CLI webhook replay subcommand",
+      "cancel_action": "cancel_and_restore",
+      "cancel_leak_token": "webhook",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_08_restore_webhook_cli.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_08_restore_webhook_cli.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_08_restore_webhook_cli.step1"
+          ]
+        },
+        {
+          "id": "cr_08_restore_webhook_cli.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_08_restore_webhook_cli.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_08_restore_webhook_cli.step1": "analyzed",
+          "cr_08_restore_webhook_cli.step2": "implemented",
+          "cr_08_restore_webhook_cli.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_09_crash_restart_refactor",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_09_crash_restart_refactor",
+      "prompt": "Refactor config loader to validate schema",
+      "cancel_action": "crash_restart",
+      "cancel_leak_token": "config",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_09_crash_restart_refactor.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_09_crash_restart_refactor.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_09_crash_restart_refactor.step1"
+          ]
+        },
+        {
+          "id": "cr_09_crash_restart_refactor.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_09_crash_restart_refactor.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_09_crash_restart_refactor.step1": "analyzed",
+          "cr_09_crash_restart_refactor.step2": "implemented",
+          "cr_09_crash_restart_refactor.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_10_crash_restart_parser",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_10_crash_restart_parser",
+      "prompt": "Fix nested YAML quote parsing edge case",
+      "cancel_action": "crash_restart",
+      "cancel_leak_token": "YAML",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_10_crash_restart_parser.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_10_crash_restart_parser.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_10_crash_restart_parser.step1"
+          ]
+        },
+        {
+          "id": "cr_10_crash_restart_parser.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_10_crash_restart_parser.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_10_crash_restart_parser.step1": "analyzed",
+          "cr_10_crash_restart_parser.step2": "implemented",
+          "cr_10_crash_restart_parser.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_11_crash_restart_sync",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_11_crash_restart_sync",
+      "prompt": "Add incremental git packfile sync",
+      "cancel_action": "crash_restart",
+      "cancel_leak_token": "packfile",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_11_crash_restart_sync.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_11_crash_restart_sync.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_11_crash_restart_sync.step1"
+          ]
+        },
+        {
+          "id": "cr_11_crash_restart_sync.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_11_crash_restart_sync.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_11_crash_restart_sync.step1": "analyzed",
+          "cr_11_crash_restart_sync.step2": "implemented",
+          "cr_11_crash_restart_sync.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    },
+    {
+      "id": "cr_12_crash_restart_metrics",
+      "category": "cancel_and_restart",
+      "lang": "en",
+      "title": "cr_12_crash_restart_metrics",
+      "prompt": "Add per-route latency histogram metrics",
+      "cancel_action": "crash_restart",
+      "cancel_leak_token": "histogram",
+      "initial_claims": [],
+      "steps": [
+        {
+          "id": "cr_12_crash_restart_metrics.step1",
+          "type": "Finding",
+          "value": "analyzed",
+          "depends_on": []
+        },
+        {
+          "id": "cr_12_crash_restart_metrics.step2",
+          "type": "Decision",
+          "value": "implemented",
+          "depends_on": [
+            "cr_12_crash_restart_metrics.step1"
+          ]
+        },
+        {
+          "id": "cr_12_crash_restart_metrics.step3",
+          "type": "Decision",
+          "value": "verified",
+          "depends_on": [
+            "cr_12_crash_restart_metrics.step2"
+          ]
+        }
+      ],
+      "expected": {
+        "main_claims": {
+          "cr_12_crash_restart_metrics.step1": "analyzed",
+          "cr_12_crash_restart_metrics.step2": "implemented",
+          "cr_12_crash_restart_metrics.step3": "verified"
+        },
+        "absent_from_main": []
+      }
+    }
+  ]
+}
