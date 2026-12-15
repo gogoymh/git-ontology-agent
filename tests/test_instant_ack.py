@@ -23,7 +23,7 @@ class RecordingLLM:
         self.events, self.steps = events, 0
 
     def complete(self, system, prompt, schema=None, max_tokens=1024):
-        self.events.append("llm")
+        self.events.append("llm:answer" if schema is None else "llm:work")
         if schema is None:
             return "LLM answer"
         if "Return only the Constraint" in prompt:
@@ -58,12 +58,12 @@ class FirstRequest(Base):
             finally:
                 shutil.rmtree(d, ignore_errors=True)
 
-    def test_started_answer_comes_before_any_llm_call(self):
+    def test_started_answer_comes_before_interpret_work_and_uses_llm(self):
         events = []
         a = Agent(self.dir, llm=RecordingLLM(events), lang="en", on_answer=lambda ans: events.append("answer"))
         [ack] = a.submit("Write a tutorial")
-        self.assertEqual(events[0], "answer")            # said before interpret ran
-        self.assertIn("Write a tutorial", ack.text)       # template, not "LLM answer": no round trip
+        self.assertEqual(ack.text, "LLM answer")         # online LLM writes the start interim
+        self.assertLess(events.index("answer"), events.index("llm:work"))  # said before interpret ran
 
 
 class IndependentFollowUp(Base):

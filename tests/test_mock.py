@@ -134,7 +134,11 @@ class NotedSupplement(MockBase):
                 seen.clear()
                 got = agent.run()[-1]
                 self.assertEqual(got.kind, "final")
-        [(system, prompt)] = [(s, p) for s, p in seen if s.startswith("Write a short chat answer")]
+        want_kind = "final" if finish else "supplement"
+        [(system, prompt)] = [
+            (s, p) for s, p in seen
+            if s.startswith("Write a short chat answer") and json.loads(p).get("kind") == want_kind
+        ]
         return got.text, system, json.loads(prompt)
 
     def test_prompt_carries_the_words(self):

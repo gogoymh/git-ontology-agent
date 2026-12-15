@@ -7,10 +7,12 @@ An online LLM writes the prose; offline (or on LLM failure) the templates below 
 from __future__ import annotations
 
 import json
+import os
 import re
-from typing import Any, Dict, List
+import threading
+from typing import Any, Dict, List, Optional
 
-from . import i18n, log
+from . import i18n, log, oauth
 from .llm import LLM
 
 _log = log.get("respond")
@@ -22,9 +24,14 @@ RULES = (
     "Values listed as unchanged were already so: say that, never that they changed. "
     "Only work listed as redoing is done again; work listed as working_on is ongoing, never redone. "
     "Words listed as noted were only written down: quote them and say you noted them, never that they were applied. "
+    "For kind start, briefly acknowledge starting work on the requested task using the concrete facts given "
+    "(title/started, first_step, targets, constraints, intent, and still_working if another task continues) in 1-2 natural sentences without generic boilerplate. "
+    "For kind step, briefly report the newly confirmed decisions and findings and what is next (working_on) in 1-2 concise sentences while making clear work is still ongoing. "
     "For kind idle, say only that nothing is in progress; when asked is cancel, add that there is nothing to stop. "
     "For kind failed, say the request could not be started (with the reason, if given), that nothing was changed, "
     "and that sending it again starts it over. "
+    "For kind stopped_incomplete, state that the task did not complete and was not merged into main, naming the outcome, reason, and remaining items if given. "
+    "When previous_interim is given, phrase the new interim update differently and never repeat previous_interim verbatim. "
     "Interim answers make clear the work is still going, EXCEPT kind check_failed (which is paused waiting for the user) and kind cancel (which stopped the task). Final answers give the complete result, name "
     "which later request added or changed each part, and ask the user to pick when a conflict is listed. "
     "For kind chosen, say which value the user picked and what is redone; for kind choose, ask again which "
@@ -46,6 +53,10 @@ RULES = (
 
 # Room for reasoning tokens, which count against the limit; the LLM retries with more on truncation.
 ANSWER_TOKENS = 1024
+
+# Interim kinds use a short timeout before falling back to templates so chat stays responsive.
+INTERIM_KINDS = frozenset({"start", "step", "idle", "failed", "stopped_incomplete"})
+INTERIM_TIMEOUT = 5.0
 
 # A name that starts with a determiner or a possessive ("tomorrow's", "users'") takes no "the" before it.
 _DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|each|every|all|both|"
@@ -74,20 +85,63 @@ def _cap(text: str) -> str:
 
 
 class Responder:
-    def __init__(self, llm: LLM, lang: str):
+    def __init__(self, llm: LLM, lang: str, interim_timeout: Optional[float] = None):
         self.llm, self.lang, self.t = llm, lang, i18n.template_lang(lang)
+        if interim_timeout is None:
+            raw = os.environ.get("GOA_INTERIM_TIMEOUT", "").strip()
+            try:
+                interim_timeout = float(raw) if raw else INTERIM_TIMEOUT
+            except ValueError:
+                interim_timeout = INTERIM_TIMEOUT
+        self.interim_timeout = interim_timeout
+        self._start_variant = 0
+
+    def _complete(self, system: str, prompt: str, timeout: Optional[float]) -> str:
+        if timeout is None or timeout <= 0:
+            return self.llm.complete(system, prompt, None, ANSWER_TOKENS)
+        outer = oauth.current_cancel()
+        if outer is not None and outer.cancelled:
+            raise oauth.Cancelled(outer.reason or "cancelled")
+        local_token = oauth.CancelToken("interim answer")
+        done = threading.Event()
+        box: Dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                with oauth.cancel_scope(local_token):
+                    box["text"] = self.llm.complete(system, prompt, None, ANSWER_TOKENS)
+            except BaseException as exc:  # noqa: BLE001
+                box["err"] = exc
+            finally:
+                done.set()
+
+        t = threading.Thread(target=_run, name="goa-interim-llm", daemon=True)
+        t.start()
+        if not done.wait(timeout):
+            local_token.cancel(f"interim timeout ({timeout:.1f}s)")
+            raise TimeoutError(f"LLM interim answer timed out after {timeout:.1f}s")
+        if "err" in box:
+            raise box["err"]
+        return box.get("text") or ""
 
     def write(self, facts: Dict[str, Any]) -> str:
-        # "started", "step", "nothing in progress", "failed", and explicit stop/cancel commands must be instant:
-        # templates cover them, so no LLM round trip unless the language needs one
-        instant = (facts.get("kind") in ("start", "step", "idle", "failed", "stopped_incomplete") or bool(facts.get("instant"))) and self.t == self.lang
+        # Only explicit stop/cancel commands stay instant; all other kinds (including start, step,
+        # idle, failed, stopped_incomplete) are written by the LLM whenever online, with templates
+        # used only as fallback when offline or when the LLM fails, times out, or returns empty.
+        instant = facts.get("kind") == "cancel" and bool(facts.get("instant")) and self.t == self.lang
         if not self.llm.offline and not instant:
+            timeout = self.interim_timeout if facts.get("kind") in INTERIM_KINDS else None
             try:
-                text = self.llm.complete(RULES.format(lang=self.lang), json.dumps(facts, ensure_ascii=False), None,
-                                         ANSWER_TOKENS)
-                if text.strip():
+                text = self._complete(
+                    RULES.format(lang=self.lang),
+                    json.dumps(facts, ensure_ascii=False),
+                    timeout,
+                )
+                if text and text.strip():
                     return text.strip()
-            except Exception as e:  # keep answering even when the provider is down
+            except oauth.Cancelled:
+                raise
+            except Exception as e:  # keep answering even when the provider is down or slow
                 _log.warning("LLM answer failed, using template: %s", e)
         return self.template(facts)
 
@@ -200,6 +254,18 @@ class Responder:
         return ans
 
     def _start(self, f, ko):
+        explicit = f.get("variant")
+        if explicit is not None:
+            return self._start_for_variant(f, ko, int(explicit) % 2)
+        prev = str(f.get("previous_interim") or "").strip()
+        v = self._start_variant % 2
+        self._start_variant += 1
+        text = self._start_for_variant(f, ko, v)
+        if prev and text == prev:
+            text = self._start_for_variant(f, ko, (v + 1) % 2)
+        return text
+
+    def _start_for_variant(self, f, ko, variant: int):
         q = (lambda x: f"‘{x}’") if ko else (lambda x: f"“{x}”")
         raw_title = str(f["started"])
         title = q(raw_title)
@@ -208,7 +274,6 @@ class Responder:
         targets = [str(t).strip() for t in (f.get("targets") or []) if str(t).strip()]
         constraints = f.get("constraints") or []
         intent = str(f.get("intent") or "").strip()
-        variant = int(f.get("variant") or 0) % 2
         target_str = ", ".join(f"`{t}`" for t in targets)
 
         if still:

@@ -147,7 +147,6 @@ class Agent:
             self.pending = self._restore_pending(answered)
         self._incoming: Optional[Tuple[str, str]] = None
         self._progressed = False
-        self._start_count = 0
         self._last_start_text = ""
         self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
         self._answering = 0    # merge answers currently being written outside self.lock
@@ -212,8 +211,8 @@ class Agent:
             self._turns.clear()
             self._incoming = None
             self._progressed = False
-            self._start_count = 0
             self._last_start_text = ""
+            self.responder._start_variant = 0
             self._gen += 1
             self.answers.clear()
             self.n = 0
@@ -678,13 +677,16 @@ class Agent:
                     self._step(task.branch, subject)
                     pending_on_task = bool(self.pending and self.pending.get("target") is task)
                     if new_facts and not pending_on_task:
-                        step_facts = {
+                        step_facts: Dict[str, Any] = {
                             "kind": "step",
+                            "title": task.title,
                             "findings": [(lbl, val) for typ, lbl, val in new_facts if typ == FINDING],
                             "decisions": [(lbl, val) for typ, lbl, val in new_facts if typ == DECISION],
                             "working_on": task.skill.pending(state),
                             "answer_type": "interim",
                         }
+                        if task.last_interim:
+                            step_facts["previous_interim"] = task.last_interim
                         step_text = self.responder.write(step_facts).strip()
                         if step_text and step_text != task.last_interim:
                             task.last_interim = step_text
@@ -898,17 +900,15 @@ class Agent:
             if isinstance(skill, UnownedSkill):
                 _log.info("req.%d: no offline skill owns it", n)
             start_facts = skill.start_facts(text)
-            variant = self._start_count
-            self._start_count += 1
-            facts = {
+            facts: Dict[str, Any] = {
                 "kind": "start",
+                "title": task.title,
                 "started": task.title,
                 "still_working": still,
-                "variant": variant,
                 **start_facts,
             }
-            if self._last_start_text and self.responder.template(facts) == self._last_start_text:
-                facts["variant"] = variant + 1
+            if self._last_start_text:
+                facts["previous_interim"] = self._last_start_text
             ack = self._say("interim", facts, task, task.req, "k3" if independent else "", 1.0)
             self._last_start_text = ack.text
             state = self.repo.read_state(task.branch)

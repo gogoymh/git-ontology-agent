@@ -161,7 +161,7 @@ class Notice(Case):
                                  "‘부산 출장 일정’ 작업을 시작하지 못했습니다. 오류: claude is not installed. "
                                  "바뀐 것은 없으니 다시 보내 주시면 새로 시작합니다."])
 
-    def test_it_is_said_without_waiting_for_the_provider_that_failed(self):
+    def test_it_falls_back_to_template_when_provider_fails(self):
         calls = []
 
         class Down:
@@ -178,7 +178,8 @@ class Notice(Case):
         a = Agent(self.repo, llm=Down(), decision="local", lang="en", on_answer=said.append)
         with self.assertRaisesRegex(RuntimeError, "provider is down"):
             a.submit("Write a tutorial")
-        self.assertEqual(len(calls), 1, calls)                                   # reading the request, nothing more
+        # start, interpret, and failed all attempt the online provider; start/failed fall back to templates on error.
+        self.assertEqual(len(calls), 3, calls)
         self.assertEqual([x.text for x in said], [
             "“Write a tutorial”: outlining the key points first.",
             "I couldn't start “Write a tutorial”: provider is down. Nothing was changed, so send it again to start "
