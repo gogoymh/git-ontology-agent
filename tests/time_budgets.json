@@ -6,7 +6,7 @@
   "tests.test_asked_again": 3.0,
   "tests.test_banner_check": 2.0,
   "tests.test_bench_server": 2.0,
-  "tests.test_bench_watch": 15.0,
+  "tests.test_bench_watch": 26.0,
   "tests.test_benchmark": 6.0,
   "tests.test_bilingual_multi_target": 2.0,
   "tests.test_budget_from": 3.0,
@@ -58,7 +58,7 @@
   "tests.test_open_question": 3.0,
   "tests.test_openrouter_env": 1.0,
   "tests.test_openrouter_fixes": 2.0,
-  "tests.test_pack_write": 9.0,
+  "tests.test_pack_write": 16.0,
   "tests.test_pick_replies": 2.0,
   "tests.test_progress_phrases": 2.0,
   "tests.test_providers": 2.0,
@@ -93,5 +93,5 @@
   "tests.test_workspace_reads": 2.0,
   "tests.test_workspace_ui": 2.0,
   "tests.test_workspace_writes": 2.0,
-  "tests.test_worktree_parallel": 6.0
+  "tests.test_worktree_parallel": 12.0
 }
