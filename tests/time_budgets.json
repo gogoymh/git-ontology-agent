@@ -81,6 +81,7 @@
   "tests.test_stage6_runtime": 1.0,
   "tests.test_stage7_eval": 3.0,
   "tests.test_supplement_split": 2.0,
+  "tests.test_tbench_adapter": 5.0,
   "tests.test_tell_request": 4.0,
   "tests.test_tell_swap": 3.0,
   "tests.test_theme": 2.0,

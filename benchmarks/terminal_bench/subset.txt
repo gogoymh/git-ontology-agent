@@ -1,0 +1,15 @@
+# Terminal-Bench 2.0 subset for the daily GOA run (10 tasks).
+# Source: Harbor registry, dataset terminal-bench@2.0 (89 tasks,
+#   https://raw.githubusercontent.com/laude-institute/harbor/main/registry.json,
+#   task repo laude-institute/terminal-bench-2 @ 69671fbaac6d67a7ef0dfec016cc38a64ef7a77c), fetched 2026-12-17.
+# Pick: random.Random(20261217).sample(sorted(task names), 10)
+cobol-modernization
+regex-log
+log-summary-date-ranges
+mteb-leaderboard
+caffe-cifar-10
+hf-model-inference
+model-extraction-relu-logits
+extract-elf
+build-pmars
+llm-inference-batching-scheduler
