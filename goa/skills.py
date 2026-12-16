@@ -338,6 +338,155 @@ def parse_money(text: str) -> Optional[int]:
     return None
 
 
+# --- Preferences a follow-up attaches to the open trip -------------------------------------------------------------
+# A preference is read as a Constraint when a clause names one part of the trip (how to get there, where to stay,
+# what to eat, when to leave or come back, how long) and says it the way a wish or a condition is said: a preference
+# verb ("prefer", "I'd like", "keep", "가고 싶어", "였으면"), a directional particle ending the clause ("역 근처로",
+# "KTX로"), a request ("please", "부탁해"), a statement of the plan ("we leave", "출발이야"), or a supplement word
+# opening the message ("also", "and", "그리고"). A question, or a clause about something outside the trip ("내일 회의",
+# "tomorrow's meeting"), reads nothing: with nothing read the decision model still asks.
+_EN = r"(?<![a-z0-9])"   # an English word boundary that also holds next to Hangul ("ktx로")
+_EN_END = r"(?![a-z0-9])"
+_WEEKDAYS = (("monday", "월요일"), ("tuesday", "화요일"), ("wednesday", "수요일"), ("thursday", "목요일"),
+             ("friday", "금요일"), ("saturday", "토요일"), ("sunday", "일요일"))
+_WEEKDAY = "|".join(rf"{_EN}{en}{_EN_END}|{ko}" for en, ko in _WEEKDAYS)
+_DATE = r"\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}/\d{1,2}" + "".join(
+    rf"|{_EN}{m}[a-z]*\.?\s+\d{{1,2}}(?:st|nd|rd|th)?{_EN_END}" for m in
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))
+# The parts of a trip a preference can be about, each by the words that name it.
+_ASPECTS = (
+    ("transport", rf"{_EN}(?:ktx|srt|trains?|bus|buses|coach|flights?|plane|fly|flying|car|rental car|drive|driving"
+                  rf"|taxi){_EN_END}|기차|열차|고속버스|버스|비행기|항공편?|자차|렌터카|렌트카|택시"),
+    ("lodging", rf"{_EN}(?:hotels?|accommodations?|lodging|stay|staying|motel|hostel|resort|airbnb|guesthouse|inn)"
+                rf"{_EN_END}|숙소|호텔|숙박|모텔|게스트 ?하우스|리조트|에어비앤비|펜션|머물|묵"),
+    ("meal", rf"{_EN}(?:restaurants?|food|meals?|dinners?|lunch(?:es)?|breakfasts?|vegetarian|vegan|halal|gluten"
+             rf"|seafood|cuisine|eat|eating){_EN_END}|식당|음식|식사|맛집|채식|비건|할랄|해산물|먹"),
+    ("when", _WEEKDAY + "|" + _DATE),
+    ("duration", rf"{_EN}\d+\s*(?:days?|nights?){_EN_END}|\d+\s*박(?:\s*\d+\s*일)?|\d+\s*일\s*(?:간|짜리|동안)"),
+)
+# How a wish or a condition is said, in either language.
+_PREFER = (rf"{_EN}(?:prefer(?:s|red|ably)?|(?:i|we)(?:['’]d| would)? (?:like|love|want|need)|wanna|rather|keep"
+           rf"|make (?:it|sure)|let['’]?s|go (?:with|by)|only|please|ideally|if possible|via|take|taking|ride"
+           rf"|book|leave|leaving|depart(?:ing|ure)?|head(?:ing)? out|set(?:ting)? off|return(?:ing)?|come back"
+           rf"|coming back|stay(?:ing)?|instead){_EN_END}"
+           r"|(?:으로|로)(?![가-힣])|위주|중심|였으면|이었으면|했으면|으?면 좋겠|싶어|싶다|싶은데|원해|선호|부탁"
+           r"|해 ?줘|해 ?주세요|잡아|출발|도착|떠나|돌아|복귀|머물|묵|(?:이|여)?야(?![가-힣])|예요|이에요|입니다"
+           r"|할게|하자")
+# A supplement word opening the message: it adds to what is being planned.
+_SUPPLEMENT = r"^\W*(?:(?:oh|ah|ok|okay|아|참|그럼)\W+)*(?:also|and|plus|too|그리고|또|아울러|추가로)(?![a-z0-9가-힣])"
+# What a clause about something outside the trip names: another engagement, or another day than the trip's.
+_OFF_TRIP = (rf"{_EN}(?:meetings?|appointments?|calls?|calendar|emails?|mails?|reports?|tomorrow|today|tonight)"
+             rf"{_EN_END}|회의|미팅|약속|캘린더|메일|보고서|내일|오늘")
+# What a clause says when it calls something off rather than putting a condition on it ("호텔 예약 취소해줘",
+# "cancel my hotel booking", "stop looking for hotels"): whose that is stays for the user to say.
+_CALL_OFF = (rf"{_EN}(?:cancel\w*|stop\w*|forget|never ?mind|drop|skip|remove|delete){_EN_END}"
+             r"|취소|그만|중단|멈추|멈춰|빼|제외|없애|지워")
+_CLAUSE = r"[,;.!\n]+|\s+(?:and|also|plus|then)\s+|\s*그리고\s*"
+# Where a stay or a meal should be: the place with the word that places it ("near the station", "역 근처", "해운대 쪽").
+_PLACE = (rf"{_EN}(?:near|close to|next to|around|in|at|by|walking distance (?:to|from)|within walking distance of)"
+          rf"\s+(?:(?:the|a|an)\s+)?[^\s,.;!?]+(?:\s+(?!please|only|if|and|also|too|hotel|hotels|restaurants?)"
+          rf"[^\s,.;!?]+)?"
+          r"|[^\s,.;!?]+\s*(?:근처|쪽|주변|인근|앞|가까이)")
+_LEAD_WORDS = (r"^(?:(?:oh|ah|ok|okay|so|then|also|and|plus|please|ideally|i|we|you|would|could|['’]d|like|love|want"
+               r"|need|to|prefer|preferably|keep|make|sure|it|that|let['’]?s|go|with|the|a|an|아|참|그럼|그리고|또"
+               r"|추가로|아울러)\b\W*)+")
+_TAIL_WORDS = (r"(?:\W*\b(?:please|if possible|ideally|too|as well|thanks?|thank you)\b)+\W*$"
+               r"|\s*(?:으로|로)?\s*(?:부탁(?:해|해요|드려요|합니다)|해 ?줘요?|해 ?주세요|가고 싶어요?|하고 싶어요?"
+               r"|했으면 좋겠어요?|였으면 좋겠어요?|이었으면 좋겠어요?|좋겠어요?|원해요?|싶어요?)\W*$"
+               r"|(?<=[가-힣])(?:으로|로)\W*$")
+_NEGATED_AFTER = r"\s*(?:은|는|이|가|을|를)?\s*(?:말고|아니라|아니고)"
+_NEGATED_BEFORE = rf"{_EN}(?:not|instead of|rather than|no)\s+(?:(?:by|the|a|an|to)\s+)*$"
+
+
+def _bare(clause: str) -> str:
+    """The condition a clause states, without the words that only say it is wished for."""
+    t = clause.strip(" \t,.;!")
+    for _ in range(3):
+        t = re.sub(_LEAD_WORDS, "", t, flags=re.IGNORECASE).strip()
+        t = re.sub(_TAIL_WORDS, "", t, flags=re.IGNORECASE).strip()
+    t = re.sub(r"^(?:[^\s]+?(?:은|는))\s+(?=\S)", lambda m: "" if re.search(
+        r"숙소|호텔|식사|식당|교통|출발|일정", m.group()) else m.group(), t)
+    return t.strip(" \t,.;!")
+
+
+def _first(pattern: str, clause: str) -> Optional["re.Match[str]"]:
+    """The first match of `pattern` in `clause` that the clause does not turn down ("not by bus", "버스 말고")."""
+    for m in re.finditer(pattern, clause, re.IGNORECASE):
+        if re.match(_NEGATED_AFTER, clause[m.end():]) or re.search(_NEGATED_BEFORE, clause[:m.start()]):
+            continue
+        return m
+    return None
+
+
+def preferences(text: str) -> List[Tuple[str, str]]:
+    """The (aspect, value) preferences a follow-up states about the trip being planned, in the order said.
+
+    Each one is a part of the trip (transport, lodging, meal, depart or return, duration) with the condition the
+    user put on it, in the user's own words: ("transport", "KTX"), ("lodging", "near the station"), ("meal", "채식
+    식당 위주"), ("depart", "Monday"), ("duration", "3 days")."""
+    t = text.strip()
+    low = t.lower()
+    if not t or re.search(_QUESTION, low) or re.search(_TELL, low):
+        return []
+    opened = bool(re.search(_SUPPLEMENT, low))
+    out: List[Tuple[str, str]] = []
+    for clause in (c for c in re.split(_CLAUSE, t, flags=re.IGNORECASE) if c.strip()):
+        lc = clause.lower()
+        if re.search(_OFF_TRIP, lc) or re.search(_CALL_OFF, lc):
+            _log.debug("preference: clause is about something outside the trip or calls it off, not read: %s", clause)
+            continue
+        cue = opened or bool(re.search(_PREFER, lc))
+        found = {name: _first(pat, lc) for name, pat in _ASPECTS}
+        found = {k: m for k, m in found.items() if m}
+        if not found or not (cue or "duration" in found):
+            continue
+        # a stay and a meal in one clause ("hotel with breakfast", "dinner near the hotel"): the first one named
+        if "lodging" in found and "meal" in found:
+            found.pop("meal" if found["lodging"].start() < found["meal"].start() else "lodging")
+        for name, m in sorted(found.items(), key=lambda kv: kv[1].start()):
+            if name == "transport":
+                word = clause[m.start():m.end()]
+                value = word.upper() if word.lower() in ("ktx", "srt") else word
+            elif name == "when":
+                name = "return" if re.search(rf"{_EN}(?:return(?:ing)?|come back|coming back|back){_EN_END}"
+                                             r"|돌아|복귀|귀가", lc) else "depart"
+                value = clause[m.start():m.end()]
+            elif name == "duration":
+                value = clause[m.start():m.end()]
+            else:
+                place = _first(_PLACE, lc)
+                value = clause[place.start():place.end()].strip() if place else _bare(clause)
+            if value and (name, value) not in out:
+                out.append((name, value))
+    if out:
+        _log.debug("preference: read %s from %r", out, text)
+    return out
+
+
+def _nights(value: str) -> Optional[int]:
+    """The nights a trip length means ("3 days" is two nights, "2박 3일" two)."""
+    m = re.search(r"(\d+)\s*(?:nights?|박)", value.lower())
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(\d+)\s*(?:days?|일)", value.lower())
+    return int(m.group(1)) - 1 if m else None
+
+
+def _weekday(value: str) -> Optional[int]:
+    low = value.lower()
+    for i, (en, ko) in enumerate(_WEEKDAYS):
+        if en in low or ko in value:
+            return i
+    return None
+
+
+def _values(claim: Optional[Claim]) -> List[str]:
+    """A claim's values: a Constraint two requests set differently keeps both after a merge."""
+    if claim is None or claim.status != CONFIRMED:
+        return []
+    return [str(v) for v in (claim.value if isinstance(claim.value, list) else [claim.value])]
+
+
 class TripSkill(Skill):
     name = "trip"
     PIPELINE = produces = ("plan.train", "hotel.candidates", "plan.hotel", "plan.total")
@@ -384,9 +533,13 @@ class TripSkill(Skill):
 
     def label(self, cid: str) -> str:
         en = {"trip.city": "trip city", "constraint.budget": "budget", "plan.train": "KTX",
-              "hotel.candidates": "hotel candidates", "plan.hotel": "hotel", "plan.total": "total"}
+              "hotel.candidates": "hotel candidates", "plan.hotel": "hotel", "plan.total": "total",
+              "constraint.transport": "transport", "constraint.lodging": "hotel area", "constraint.meal": "meals",
+              "constraint.depart": "departure", "constraint.return": "return", "constraint.duration": "trip length"}
         ko = {"trip.city": "출장지", "constraint.budget": "예산", "plan.train": "KTX",
-              "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계"}
+              "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계",
+              "constraint.transport": "교통편", "constraint.lodging": "숙소 위치", "constraint.meal": "식사",
+              "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간"}
         return (ko if self.lang == "ko" else en).get(cid, cid)
 
     def interpret(self, text, req, state, at):
@@ -403,6 +556,25 @@ class TripSkill(Skill):
         if budget:
             out.append(Claim("constraint.budget", CONSTRAINT, i18n.money(budget, self.lang), req,
                              label=self.label("constraint.budget"), at=at))
+        out += self._preferences(text, req, at)
+        return out
+
+    def _preferences(self, text: str, req: str, at: int) -> List[Claim]:
+        """The conditions a request puts on the trip (transport, hotel area, meals, dates, length) as Constraints.
+
+        Each one comes from `req` and is built on nothing the plan decides (no `depends_on`): it is the user's own
+        word, so only the user changes it. What the plan decides depends on it instead (see `next_step`)."""
+        out: List[Claim] = []
+        for aspect, value in preferences(text):
+            cid = f"constraint.{aspect}"
+            if any(c.id == cid for c in out):
+                continue  # one condition per part of the trip in one request: the first one said
+            label = self.label(cid)
+            if aspect == "lodging" and not re.search(_PLACE, value.lower()):
+                label = _t(self.lang, "hotel type", "숙소 종류")
+            out.append(Claim(cid, CONSTRAINT, value, req, CONFIRMED, [], label, at))
+        if out:
+            _log.info("trip: %s read %s", req, [(c.id, c.value) for c in out])
         return out
 
     # helpers on current state
@@ -420,9 +592,15 @@ class TripSkill(Skill):
         nums = [n for n in nums if n]
         return min(nums) if nums else None
 
+    def _nights(self, state: State) -> int:
+        """Nights at the hotel: two unless the trip length says otherwise."""
+        nights = [n for n in (_nights(v) for v in _values(state.get("constraint.duration"))) if n]
+        return max(1, min(nights)) if nights else 2
+
     def _hotels(self, state: State):
-        city, budget = self._city_of(state), self._budget(state)
-        hotels = sorted(city["hotels"], key=lambda h: -h[2])
+        city, budget, nights = self._city_of(state), self._budget(state), self._nights(state)
+        # the demo prices are for two nights
+        hotels = sorted(((h[0], h[1] * nights // 2, h[2]) for h in city["hotels"]), key=lambda h: -h[2])
         if budget:
             room = budget - city["train"] - city["extras"]
             hotels = [h for h in hotels if h[1] <= room]
@@ -431,29 +609,46 @@ class TripSkill(Skill):
     def _hotel_name(self, letter: str) -> str:
         return _t(self.lang, f"Hotel {letter}", f"숙소 {letter}")
 
+    def _train(self, state: State, city: dict) -> Tuple[str, str]:
+        """The label and value of the ride there: the day the departure names (Tuesday unless said) and the
+        transport asked for (KTX unless said)."""
+        lang = self.lang
+        days = [d for d in (_weekday(v) for v in _values(state.get("constraint.depart"))) if d is not None]
+        day = (("Mon", "월"), ("Tue", "화"), ("Wed", "수"), ("Thu", "목"), ("Fri", "금"), ("Sat", "토"),
+               ("Sun", "일"))[days[0] if days else 1][1 if lang == "ko" else 0]
+        modes = _values(state.get("constraint.transport"))
+        mode = modes[0] if modes else "KTX"
+        label = self.label("plan.train") if mode == "KTX" else self.label("constraint.transport")
+        frm, to = _t(lang, "Seoul", "서울"), city["station"][1 if lang == "ko" else 0]
+        return label, _t(lang, f"{day} {city['depart']} {mode} ({frm}→{to})", f"{day} {city['depart']} {mode}({frm}→{to})")
+
     def next_step(self, state, req, at):
         todo = [cid for cid in self.PIPELINE if state.get(cid) is None or state.get(cid).status == INVALID]
         if not todo:
             return None
         cid, city, lang = todo[0], self._city_of(state), self.lang
         mk = lambda typ, value, deps: Claim(cid, typ, value, req, CONFIRMED, deps, self.label(cid), at)  # noqa: E731
+        # what each step is built on: the ride on the city, the day and the transport; the hotel on the city, the
+        # budget, the hotel area and the trip length. Meals constrain no step: they are kept and reported.
+        stay = ["constraint.budget", "constraint.lodging", "constraint.duration"]
         if cid == "plan.train":
-            frm, to = _t(lang, "Seoul", "서울"), city["station"][1 if lang == "ko" else 0]
-            claim = mk(DECISION, _t(lang, f"Tue {city['depart']} KTX ({frm}→{to})",
-                                    f"화 {city['depart']} KTX({frm}→{to})"), ["trip.city"])
+            label, value = self._train(state, city)
+            claim = mk(DECISION, value, ["trip.city", "constraint.depart", "constraint.transport"])
+            claim.label = label
         elif cid == "hotel.candidates":
             names = [self._hotel_name(h[0]) for h in self._hotels(state)]
             claim = mk(FINDING, ", ".join(names) or _t(lang, "none within budget", "예산 안 숙소 없음"),
-                       ["trip.city", "constraint.*"])
+                       ["trip.city"] + stay)
         elif cid == "plan.hotel":
-            hotels = self._hotels(state)
+            hotels, nights = self._hotels(state), self._nights(state)
             if hotels:
                 h = hotels[0]
-                v = _t(lang, f"{self._hotel_name(h[0])} (2 nights, {i18n.money(h[1], lang)})",
-                       f"{self._hotel_name(h[0])}(2박 {i18n.money(h[1], lang)})")
+                v = _t(lang, f"{self._hotel_name(h[0])} ({nights} night{'s' if nights > 1 else ''}, "
+                             f"{i18n.money(h[1], lang)})",
+                       f"{self._hotel_name(h[0])}({nights}박 {i18n.money(h[1], lang)})")
             else:
                 v = _t(lang, "no hotel fits", "맞는 숙소 없음")
-            claim = mk(DECISION, v, ["hotel.candidates", "constraint.*"])
+            claim = mk(DECISION, v, ["hotel.candidates"] + stay)
         else:
             hotels = self._hotels(state)
             total = city["train"] + city["extras"] + (hotels[0][1] if hotels else 0)
@@ -463,7 +658,7 @@ class TripSkill(Skill):
                 ok = total <= budget
                 v += _t(lang, f" ({'within' if ok else 'over'} the {i18n.money(budget, lang)} budget)",
                         f"(예산 {i18n.money(budget, lang)} {'안' if ok else '초과'})")
-            claim = mk(DECISION, v, ["plan.train", "plan.hotel", "constraint.*"])
+            claim = mk(DECISION, v, ["plan.train", "plan.hotel", "constraint.budget"])
         _log.info("trip step %s -> %s", cid, claim.value)
         return [claim]
 

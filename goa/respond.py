@@ -68,6 +68,10 @@ _DETERMINED = re.compile(r"(?:(?:the|a|an|this|that|these|those|my|your|his|her|
                          r"some|any|another)\s|“|\S*(?:['’]s|s['’])(?:\s|$))", re.IGNORECASE)
 
 
+# A value that starts with where it is ("near the station", "in Haeundae").
+_PLACED = r"(?i)(?:near|close to|next to|around|in|at|by|within|walking distance)\b"
+
+
 def _to(value) -> str:
     """`value` with 으로 or 로. Only a value that ends in a word takes 으로 ("60만원으로"): one that ends in a time or
     a parenthesis keeps 로, as what it is read by is not its last character ("KTX(서울→부산)로")."""
@@ -189,7 +193,9 @@ class Responder:
 
     def _new(self, f, ko) -> str:
         got = f.get("new") or []
-        return i18n.join((f"{l} {v}" for l, v in got), self.t) if ko else _the(*(f"{l} of {v}" for l, v in got))
+        # a place says itself where it is ("the hotel area near the station"), anything else is the value of the name
+        return i18n.join((f"{l} {v}" for l, v in got), self.t) if ko else _the(
+            *(f"{l} {v}" if re.match(_PLACED, str(v)) else f"{l} of {v}" for l, v in got))
 
     def _applied(self, new: str, ko: bool) -> str:
         return f"말씀하신 {new} 조건을 반영했습니다." if ko else f"Noted {new}."
@@ -607,8 +613,11 @@ class Responder:
             out = f"{created_line} {out}" if plan else created_line
         for label, value, nth, how in f.get("provenance") or []:
             if ko:
+                # a condition the plan does not show by itself ("교통편(KTX)") is named with its value
+                shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+                named = label if shown in plan else f"{label}({shown})"
                 out += (f" {i18n.josa(label, '은/는')} {nth} 요청에서 {_to(value)} 바꿨습니다." if how == "changed"
-                        else f" {label} 조건은 {nth} 요청에서 반영했습니다.")
+                        else f" {named} 조건은 {nth} 요청에서 반영했습니다.")
             else:
                 out += " " + _cap(f"{_the(label)} was changed to {value} in your {nth} request." if how == "changed"
                                   else f"{_the(label)} ({value}) came from your {nth} request.")

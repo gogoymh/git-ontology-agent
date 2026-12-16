@@ -80,8 +80,13 @@ class TaskSuiteTest(unittest.TestCase):
             "rel_k5_multi_target_meeting_ko_on_en",
             "rel_k5_multi_target_meeting_en_on_ko",
         }.issubset(rel_ids))
+        # preferences added to the open trip: Korean, English and mixed, with independent questions as controls
+        prefs = [c for c in self.tasks["relation_cases"] if c["id"].startswith("rel_k1_pref_")]
+        self.assertGreaterEqual(len(prefs), 3)
+        self.assertTrue({"ko", "en", "mixed"}.issubset({t for c in prefs for t in c["tags"]}))
+        self.assertTrue({"rel_k3_and_meeting_not_pref_ko", "rel_k3_btw_meeting_not_pref_en"}.issubset(rel_ids))
         total_cases = sum(len(self.tasks[s]) for s in ("relation_cases", "invalidation_cases", "merge_cases", "scenario_cases"))
-        self.assertEqual(total_cases, 74)
+        self.assertEqual(total_cases, 83)
 
     def test_invalidation_merge_and_scenario_coverage(self) -> None:
         inv_modes = {c["mode"] for c in self.tasks["invalidation_cases"]}

@@ -338,6 +338,76 @@
       "expected_relation": "k5",
       "expected_target_branch": "req/2",
       "tags": ["ko", "en", "mixed", "k5", "progress", "multi_open"]
+    },
+    {
+      "id": "rel_k1_pref_transport_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "KTX로 가고 싶어",
+      "expected_relation": "k1",
+      "tags": ["ko", "k1", "supplement", "preference"]
+    },
+    {
+      "id": "rel_k1_pref_meal_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "채식 식당 위주로 부탁해",
+      "expected_relation": "k1",
+      "tags": ["ko", "k1", "supplement", "preference"]
+    },
+    {
+      "id": "rel_k1_pref_lodging_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2}
+      ],
+      "followup": "and keep the hotel near the station",
+      "expected_relation": "k1",
+      "tags": ["en", "k1", "supplement", "preference"]
+    },
+    {
+      "id": "rel_k1_pref_depart_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2}
+      ],
+      "followup": "we leave on Monday",
+      "expected_relation": "k1",
+      "tags": ["en", "k1", "supplement", "preference"]
+    },
+    {
+      "id": "rel_k1_pref_lodging_mixed",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "prefer 해운대 쪽 hotel",
+      "expected_relation": "k1",
+      "tags": ["ko", "en", "mixed", "k1", "supplement", "preference"]
+    },
+    {
+      "id": "rel_k3_and_meeting_not_pref_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "그리고 내일 회의 몇 시야?",
+      "expected_relation": "k3",
+      "tags": ["ko", "k3", "independent", "preference_control"]
+    },
+    {
+      "id": "rel_k3_btw_meeting_not_pref_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2}
+      ],
+      "followup": "btw what time is tomorrow's meeting?",
+      "expected_relation": "k3",
+      "tags": ["en", "k3", "independent", "preference_control"]
     }
   ],
   "invalidation_cases": [
@@ -1111,6 +1181,48 @@
         "두 번째 요청에서 반영"
       ],
       "expected_merges": 2,
+      "expected_cancelled_branches": []
+    },
+    {
+      "id": "e2e_pref_ko_offline",
+      "mode": "agent",
+      "lang": "ko",
+      "llm": "offline",
+      "decision": "local",
+      "mock": false,
+      "turns": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2},
+        {"message": "채식 식당 위주로 부탁해", "ticks": 0},
+        {"message": "월요일 출발이야", "ticks": null}
+      ],
+      "expected_relations": ["", "k1", "k1", ""],
+      "expected_final_substrings": [
+        "월 08:00 KTX(서울→부산)",
+        "식사(채식 식당 위주) 조건은 두 번째 요청에서 반영했습니다",
+        "출발일(월요일) 조건은 세 번째 요청에서 반영했습니다"
+      ],
+      "expected_merges": 1,
+      "expected_cancelled_branches": []
+    },
+    {
+      "id": "e2e_pref_en_offline",
+      "mode": "agent",
+      "lang": "en",
+      "llm": "offline",
+      "decision": "local",
+      "mock": false,
+      "turns": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2},
+        {"message": "also prefer a hotel near Haeundae", "ticks": 0},
+        {"message": "we leave on Monday", "ticks": null}
+      ],
+      "expected_relations": ["", "k1", "k1", ""],
+      "expected_final_substrings": [
+        "Mon 08:00 KTX (Seoul→Busan)",
+        "The hotel area (near Haeundae) came from your second request",
+        "The departure (Monday) came from your third request"
+      ],
+      "expected_merges": 1,
       "expected_cancelled_branches": []
     }
   ]
