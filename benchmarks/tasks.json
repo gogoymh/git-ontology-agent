@@ -408,6 +408,86 @@
       "followup": "btw what time is tomorrow's meeting?",
       "expected_relation": "k3",
       "tags": ["en", "k3", "independent", "preference_control"]
+    },
+    {
+      "id": "rel_k5_polite_progress_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "혹시 진행 상황 알려줄 수 있어?",
+      "expected_relation": "k5",
+      "tags": ["ko", "k5", "progress", "polite"]
+    },
+    {
+      "id": "rel_k5_where_it_stands_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2}
+      ],
+      "followup": "could you tell me where it stands?",
+      "expected_relation": "k5",
+      "tags": ["en", "k5", "progress", "polite"]
+    },
+    {
+      "id": "rel_k1_party_companions_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "동료 2명이랑 같이 가",
+      "expected_relation": "k1",
+      "tags": ["ko", "k1", "supplement", "party"]
+    },
+    {
+      "id": "rel_k1_party_colleagues_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2}
+      ],
+      "followup": "I'm going with two colleagues",
+      "expected_relation": "k1",
+      "tags": ["en", "k1", "supplement", "party"]
+    },
+    {
+      "id": "rel_k2_party_correction_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "혼자 가는 거 아니고 3명이야",
+      "expected_relation": "k2",
+      "tags": ["ko", "k2", "correction", "party_control"]
+    },
+    {
+      "id": "rel_k3_unrelated_code_ko",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "파이썬으로 피보나치 함수 짜줘",
+      "expected_relation": "k3",
+      "tags": ["ko", "k3", "independent", "unrelated"]
+    },
+    {
+      "id": "rel_k3_unrelated_code_en",
+      "lang": "en",
+      "setup": [
+        {"message": "Plan a business trip to Busan next week", "ticks": 2}
+      ],
+      "followup": "write a python function for fibonacci",
+      "expected_relation": "k3",
+      "tags": ["en", "k3", "independent", "unrelated"]
+    },
+    {
+      "id": "rel_k3_unrelated_code_mixed",
+      "lang": "ko",
+      "setup": [
+        {"message": "다음 주 부산 출장 일정 짜줘", "ticks": 2}
+      ],
+      "followup": "python으로 fibonacci 함수 짜줘",
+      "expected_relation": "k3",
+      "tags": ["mixed", "k3", "independent", "unrelated"]
     }
   ],
   "invalidation_cases": [

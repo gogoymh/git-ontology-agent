@@ -1143,6 +1143,8 @@ class Agent:
         if isinstance(self.decision, LocalDecision):
             # what each open request is called, so "cancel the Busan trip" stops it and "cancel my hotel booking" does not
             state["names"] = [f"{t.text} {t.title}" for t in open_]
+            # whether the message names anything an open request's skill works on, so it is never taken for other work
+            state["near"] = any(t.skill.mentions(text) for t in open_)
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}

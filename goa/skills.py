@@ -95,6 +95,11 @@ class Skill:
     def owns(self, text: str) -> bool:
         return False
 
+    def mentions(self, text: str) -> bool:
+        """Whether `text` names anything this skill works on, even when it puts no claim on it ("make the hotel
+        cheaper"): a follow-up that does is never taken for unrelated work."""
+        return False
+
     def title(self, text: str) -> str:
         return text[:40]
 
@@ -353,6 +358,37 @@ _WEEKDAY = "|".join(rf"{_EN}{en}{_EN_END}|{ko}" for en, ko in _WEEKDAYS)
 _DATE = r"\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}/\d{1,2}" + "".join(
     rf"|{_EN}{m}[a-z]*\.?\s+\d{{1,2}}(?:st|nd|rd|th)?{_EN_END}" for m in
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))
+# Who goes on the trip: how many people, or who goes along ("동료 2명이랑", "3명이서", "동행", "with two colleagues",
+# "going with my team", "alone"). Saying it is enough of a cue: nobody states the travel party without meaning it.
+_COMPANION_KO = (r"(?:동료|팀원|팀장|부장|과장|차장|대리|상사|사장|대표|직원|가족|친구|아내|남편|와이프|동기|선배|후배"
+                 r"|고객|일행)(?:들)?(?:님)?")
+_COUNT_KO = r"(?:\d+|두|세|네|다섯|여섯) ?명"
+_COMPANION_EN = (r"(?:colleagues?|co-?workers?|team(?:mates?)?|boss|manager|family|wife|husband|partner|kids?|children"
+                 r"|friends?|clients?|staff|others)")
+_NUM_EN = r"(?:\d+|two|three|four|five|six|seven|eight|a few|a couple of|some|several)"
+_PARTY_SPECIFIC = (
+    rf"{_COMPANION_KO}(?: ?{_COUNT_KO})?(?:이?랑|하고|와|과|이서)(?![가-힣])"
+    rf"|(?<![\d가-힣]){_COUNT_KO}(?:이서|이랑|하고|과|이야|이에요|이요|입니다|이)?(?![가-힣])"
+    r"|(?:둘|셋|넷|다섯)이서"
+    rf"|{_EN}(?:with|and|bringing|taking|plus) (?:(?:my|our|the|a|{_NUM_EN}|other) )*{_COMPANION_EN}{_EN_END}"
+    rf"|{_EN}{_NUM_EN} (?:of us|people|persons|travell?ers|guests|{_COMPANION_EN}){_EN_END}"
+    rf"|{_EN}party of \d+{_EN_END}")
+_PARTY = _PARTY_SPECIFIC + rf"|(?:같이|함께) ?(?:가|갈|출장)|동행|혼자|{_EN}(?:alone|solo|by myself|on my own){_EN_END}"
+
+
+def _party(clause: str) -> str:
+    """Who goes, as the clause last says it: a count or the people named come before "같이 가" or "동행", and what a
+    correction turns down ("혼자 가는 거 아니고 3명이야") is not it."""
+    tail = re.split(r"아니고|아니라|말고|\bnot\b[^,.;!?]*?\bbut\b|\binstead of\b", clause, flags=re.IGNORECASE)[-1]
+    hits = [m.group() for m in re.finditer(_PARTY_SPECIFIC, tail, re.IGNORECASE)]
+    if not hits:
+        hits = [m.group() for m in re.finditer(_PARTY, tail, re.IGNORECASE)]
+    if not hits:
+        return ""
+    value = re.sub(r"^(?:with|and|bringing|taking|plus)\s+", "", hits[-1].strip(), flags=re.IGNORECASE)
+    return re.sub(r"(?:이?랑|하고|와|과|이서|이야|이에요|이요|입니다|이)$", "", value).strip()
+
+
 # The parts of a trip a preference can be about, each by the words that name it.
 _ASPECTS = (
     ("transport", rf"{_EN}(?:ktx|srt|trains?|bus|buses|coach|flights?|plane|fly|flying|car|rental car|drive|driving"
@@ -363,6 +399,7 @@ _ASPECTS = (
              rf"|seafood|cuisine|eat|eating){_EN_END}|식당|음식|식사|맛집|채식|비건|할랄|해산물|먹"),
     ("when", _WEEKDAY + "|" + _DATE),
     ("duration", rf"{_EN}\d+\s*(?:days?|nights?){_EN_END}|\d+\s*박(?:\s*\d+\s*일)?|\d+\s*일\s*(?:간|짜리|동안)"),
+    ("party", _PARTY),
 )
 # How a wish or a condition is said, in either language.
 _PREFER = (rf"{_EN}(?:prefer(?:s|red|ably)?|(?:i|we)(?:['’]d| would)? (?:like|love|want|need)|wanna|rather|keep"
@@ -438,7 +475,7 @@ def preferences(text: str) -> List[Tuple[str, str]]:
         cue = opened or bool(re.search(_PREFER, lc))
         found = {name: _first(pat, lc) for name, pat in _ASPECTS}
         found = {k: m for k, m in found.items() if m}
-        if not found or not (cue or "duration" in found):
+        if not found or not (cue or "duration" in found or "party" in found):
             continue
         # a stay and a meal in one clause ("hotel with breakfast", "dinner near the hotel"): the first one named
         if "lodging" in found and "meal" in found:
@@ -453,6 +490,8 @@ def preferences(text: str) -> List[Tuple[str, str]]:
                 value = clause[m.start():m.end()]
             elif name == "duration":
                 value = clause[m.start():m.end()]
+            elif name == "party":
+                value = _party(clause)
             else:
                 place = _first(_PLACE, lc)
                 value = clause[place.start():place.end()].strip() if place else _bare(clause)
@@ -503,6 +542,11 @@ class TripSkill(Skill):
             _log.debug("trip: asks for something the plan does not answer, not owned: %s", text)
         return not asks
 
+    def mentions(self, text):
+        t = text.lower()
+        return bool(self._city(t) or re.search(_TRIP + r"|budget|예산|hotel|숙소|호텔|ktx", t) or parse_money(t)
+                    or any(re.search(pat, t) for _, pat in _ASPECTS))
+
     def title(self, text):
         city = self._city(text.lower()) or "busan"
         return _t(self.lang, f"{CITIES[city]['en']} trip plan", f"{CITIES[city]['ko']} 출장 일정")
@@ -535,11 +579,13 @@ class TripSkill(Skill):
         en = {"trip.city": "trip city", "constraint.budget": "budget", "plan.train": "KTX",
               "hotel.candidates": "hotel candidates", "plan.hotel": "hotel", "plan.total": "total",
               "constraint.transport": "transport", "constraint.lodging": "hotel area", "constraint.meal": "meals",
-              "constraint.depart": "departure", "constraint.return": "return", "constraint.duration": "trip length"}
+              "constraint.depart": "departure", "constraint.return": "return", "constraint.duration": "trip length",
+              "constraint.party": "travel party"}
         ko = {"trip.city": "출장지", "constraint.budget": "예산", "plan.train": "KTX",
               "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계",
               "constraint.transport": "교통편", "constraint.lodging": "숙소 위치", "constraint.meal": "식사",
-              "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간"}
+              "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간",
+              "constraint.party": "동행"}
         return (ko if self.lang == "ko" else en).get(cid, cid)
 
     def interpret(self, text, req, state, at):
@@ -674,6 +720,9 @@ class CalendarSkill(Skill):
 
     def owns(self, text):
         return bool(re.search(r"회의|미팅|meeting|calendar|캘린더", text.lower()))
+
+    def mentions(self, text):
+        return self.owns(text)
 
     def title(self, text):
         return _t(self.lang, "tomorrow's meeting", "내일 회의")

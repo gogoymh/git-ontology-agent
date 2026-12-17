@@ -373,10 +373,12 @@ def _stopped(text: str, names: Iterable[str] = ()) -> Optional[int]:
 _ASKS = (r"어디까지|어떻게 (?:돼|되어|되) ?가|어떻게 되고 ?있|잘 ?(?:돼|되어|되) ?가|잘 되고 ?있"
          r"|다 (?:됐|했)(?:어|나|니|습니까)|아직 멀었"
          r"|how(?:['’]?s| is| are) (?:it|that|this|things|everything)(?: all)? (?:going|coming along|looking)\b(?! to\b)"
+         r"|다 ?(?:돼|되어) ?가|\bwhere (?:it|that|this|things|everything|we|you) (?:stands?|(?:is|are) at)\b"
+         r"|\bwhere (?:do|does) (?:it|that|this|things|everything|we) stand\b"
          r"|\bany updates?\b|\b(?:done|finished|ready) yet\b|\b(?:are you|is it) (?:almost |nearly )?(?:done|finished)\b")
 # "how far is Busan from Seoul?" measures something else: only "how far is it/are you ..." is about the work.
-_PROGRESS = _ASKS + (r"|진행 ?상황|얼마나 됐|how far(?! (?:is|are|was|were) (?!(?:it|you|we|this|that|things|everything)\b))"
-                     r"|progress|status|where are you|how much longer")
+_PROGRESS = _ASKS + (r"|진행 ?상황|진척|어디쯤|얼마나 됐|how far(?! (?:is|are|was|were) (?!(?:it|you|we|this|that|things|everything)\b))"
+                     r"|progress|status|where are (?:you|we)\b|how much longer")
 # A question with such a loose word, or a request to be told something, is about the work only when it says nothing
 # but these and the open requests' own words: "what's the status of the trip?" and "check the status" are, "what is
 # the flight status to Busan?" and "check the flight status to Busan" ask about something else.
@@ -384,10 +386,14 @@ _ABOUT_WORK = frozenset(
     "a an the any your our my of on with for to and so then now just please ok okay hey can could will would"
     " tell me give check show let know what s whats how hows is are was where much longer far along have has you we"
     " it this that"
-    " take been got going progress status update current currently request task work job plan trip report"
+    " take been got going progress status update updates current currently request task work job plan trip report"
+    " stands stand at things everything far along there"
     " hotel hotels ktx total".split())
-_ABOUT_WORK_KO = (r"(?:(?:진행|상황|얼마나|지금|현재|요청|작업|일|일정|계획|출장|숙소|합계|좀)(?:은|는|이|가|을|를|도|의)?"
-                  r"|됐\w*|어때요?|어떤가요?|어떻게|돼|(?:알려|말해|보여|확인해)(?:줘요?|줄래요?|주세요)?|줘요?|줄래요?|주세요)")
+# A polite or indirect ask wraps the same words ("혹시 진행 상황 알려줄 수 있어?", "진척 좀 알려주실 수 있을까요?").
+_ABOUT_WORK_KO = (r"(?:(?:진행|상황|진척|얼마나|지금|현재|요청|작업|일|일정|계획|출장|숙소|합계|좀|어디쯤|지금까지)"
+                  r"(?:은|는|이|가|을|를|도|의)?"
+                  r"|됐\w*|어때요?|어떤가요?|어떻게|돼|(?:알려|말해|보여|확인해) ?(?:줘|주|줄)[가-힣]*|줘요?|줄래요?|주세요"
+                  r"|혹시|저기|수|있[가-힣]*|궁금[가-힣]*|부탁[가-힣]*)")
 
 
 def _about_work(text: str, names: Iterable[str]) -> bool:
@@ -412,6 +418,23 @@ def _content_tokens(text: str) -> Set[str]:
     return _expand_aliases(words)
 
 
+def _fresh_task(text: str, st: Dict[str, Any]) -> bool:
+    """Whether a message asks for a piece of work of its own that shares nothing with the open requests: none of their
+    words or claims, nothing their skill works on, and no word pointing back at them."""
+    if st.get("near") or not re.search(_MAKE, text) or re.search(_BACK, text):
+        return False
+    # the verb asking for the work ("짜줘") is said of any request: only what the work is about can be shared
+    msg = _content_tokens(re.sub(_MAKE_KO, " ", text))
+    if not msg:
+        return False
+    # what the open requests are called and what their claims hold ("trip.city=부산 [confirmed]")
+    held = _content_tokens(re.sub(_MAKE_KO, " ", " ".join(map(str, st.get("names") or ()))
+                                  + " " + str(st.get("in_progress") or "").lower()))
+    shared = msg & held
+    _log.debug("fresh task check: words=%s shared=%s", sorted(msg), sorted(shared))
+    return not shared
+
+
 def _named_target(text: str, names: Iterable[str]) -> Optional[int]:
     """Index of the single open request uniquely best matched by `text`, or None."""
     msg = _content_tokens(text)
@@ -430,6 +453,17 @@ _IDLE_PROGRESS = _ASKS + (
     r"|진행 ?상황(?:은|이)?(?: 좀)?(?: ?(?:어때|어떤가요|알려 ?(?:줘|주세요)))?[?.! ]*$|^얼마나 됐"
     r"|(?:^|\b(?:the|your|any|what['’]?s) )(?:progress|status)(?: (?:update|so far|now))?[?.! ]*$"
     r"|\bhow far along\b|^(?:how far (?:are you|have you got)|where are you(?: (?:at|now))?|how much longer)[?.! ]*$")
+# A request for a piece of work of its own: something to make, write, solve or explain ("파이썬으로 피보나치 함수 짜줘",
+# "write a python function for fibonacci"). With no claim read, no word shared with the open requests and nothing that
+# points back at them ("it", "also", "그거", "추가로"), it is a new request, not a guess between keeping and splitting.
+_MAKE_KO = (r"(?:짜|만들어|작성해|구현해|코딩해|개발해|번역해|요약해|계산해|풀어|설명해|그려|써|고쳐|변환해|정렬해) ?"
+            r"(?:줘요?|주세요|줄래요?|줄 ?수|봐|주실)")
+_MAKE = (r"^\W*(?:(?:please|hey|ok|okay|now|so|then|just|(?:can|could|would|will) you|i (?:want|need|['’]?d like) you to)"
+         r"[, ]+)*(?:write|code|build|create|make|implement|generate|draft|compose|translate|summari[sz]e|calculate"
+         r"|compute|solve|explain|debug|refactor|draw|design|sort|convert)\b"
+         r"|" + _MAKE_KO)
+_BACK = (r"\b(?:it|its|that|this|them|those|these|also|too|and|plus|more|another|include|add|same|instead|again)\b"
+         r"|그거|그것|이거|이것|거기|여기|그리고|또|추가|포함|같이|함께|그대로|방금|아까|위에|대신|다시|(?<=[가-힣])도(?![가-힣])")
 _CORRECT = r"말고|아니라|아니고|바꿔|정정|\binstead\b|\bnot\b.*\bbut\b|\bactually\b|change .* to"
 _SEPARATE = (r"별도|따로|새로|다른|아니|말고|안 ?해|하지 ?마|\bseparate(?:ly)?\b|\bnew (?:task|request)\b|\bdifferent\b"
              r"|\b(?:no|nope|nah|don['’]?t|do not|not(?! sure\b))\b")
@@ -544,6 +578,8 @@ class LocalDecision(DecisionModel):
                     k, c = "k1", 0.94
                 elif touches:
                     k, c = "k1", 0.82
+                elif _fresh_task(text, st):
+                    k, c = "k3", 0.88  # a piece of work of its own, on nothing the open requests hold
                 else:
                     k, c = "k3", 0.6
                 _log.debug("local relation %s: stop=%s asks=%s touches=%s", k, stopped, asks, touches)

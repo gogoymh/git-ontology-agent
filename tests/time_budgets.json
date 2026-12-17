@@ -33,6 +33,7 @@
   "tests.test_conflict_choice": 3.0,
   "tests.test_failed_start": 4.0,
   "tests.test_fixes_and_state": 3.0,
+  "tests.test_followup_misroutes": 2.0,
   "tests.test_git_reads": 15.0,
   "tests.test_git_writes": 3.0,
   "tests.test_goa128_improvements": 2.0,
