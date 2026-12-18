@@ -160,7 +160,7 @@ class Serve(Case):
         events = self.piped([json.dumps({"type": "submit", "text": "What time is tomorrow's meeting?"})],
                             "--mock", "--llm", "claude-code", "--decision", "llm:codex")
         self.assertEqual((events[0]["llm"], events[0]["model"], events[0]["decision"]),
-                         ("claude-code", "sonnet", "llm/codex"))
+                         ("claude-code", "fable", "llm/codex"))
         final = [e for e in events if e["type"] == "answer"][-1]
         self.assertEqual(final["kind"], "final")
         self.assertIn("2:00 PM", final["text"])

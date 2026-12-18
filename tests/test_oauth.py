@@ -25,7 +25,7 @@ class Isolated(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="goa-oauth-")
         env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_") and k not in KEYS + list(mock.FAKE_KEYS)}
-        env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.tmp, "config", "env"),
+        env.update(CODEX_HOME=os.path.join(self.tmp, "codex"), GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(self.tmp, "config", "env"),
                    GOA_CLAUDE_BIN="goa-test-claude", GOA_CODEX_BIN="goa-test-codex")
         p = um.patch.dict(os.environ, env, clear=True)
         p.start()
@@ -47,7 +47,7 @@ class ClaudeCodeProvider(Isolated):
         self.fake_runner((0, json.dumps({"type": "result", "is_error": False, "result": "Onyx, Salem, Shadow"}), ""))
         os.environ["ANTHROPIC_API_KEY"] = "sk-ant-should-not-be-used"
         llm = make_llm("claude-code")
-        self.assertEqual((llm.name, llm.model, llm.offline), ("claude-code", "sonnet", False))
+        self.assertEqual((llm.name, llm.model, llm.offline), ("claude-code", "fable", False))
         self.assertEqual(llm.complete("You are terse.", "Name a cat"), "Onyx, Salem, Shadow")
         [c] = self.calls
         argv = c["argv"]
@@ -112,7 +112,7 @@ class CodexProvider(Isolated):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.5")
-        self.assertIn('model_reasoning_effort="low"', argv)
+        self.assertIn('model_reasoning_effort="high"', argv)
         self.assertEqual(argv[-1], "-")                                   # the prompt comes on stdin
         self.assertTrue(c["stdin"].startswith("<instructions>\nYou are the worker.\n</instructions>\n\nDo it"))
         self.assertNotIn("OPENAI_API_KEY", c["env"])
@@ -133,10 +133,13 @@ class NeverReadsTokens(Isolated):
     def test_no_credential_file_is_opened(self):
         home = os.path.expanduser("~")
         guarded = [os.path.join(home, d) for d in (".claude", ".codex", ".config/claude")] + ["/Library/Keychains"]
+        guarded.append(os.environ["CODEX_HOME"])
         real_open = builtins.open
 
         def guard(path, *a, **k):
             p = os.path.abspath(str(path))
+            if p == os.path.join(os.environ["CODEX_HOME"], "models_cache.json"):
+                return real_open(path, *a, **k)
             if any(p.startswith(g) for g in guarded) or p.endswith(("auth.json", ".credentials.json")):
                 raise AssertionError(f"goa opened a credential file: {p}")
             return real_open(path, *a, **k)

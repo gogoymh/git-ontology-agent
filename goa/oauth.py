@@ -979,10 +979,10 @@ class ClaudeCode(LLM):
     guard hooks (`GOA_CLAUDE_SETTINGS`)."""
     name, offline, reads = "claude-code", False, True
 
-    def __init__(self, model: str = "sonnet"):
+    def __init__(self, model: str = "fable"):
         self.model = _validate_model(model)
-        raw_effort = os.environ.get("GOA_CLAUDE_CODE_EFFORT") or os.environ.get("GOA_EFFORT") or ""
-        self.effort = _validate_effort(raw_effort.strip().lower() if raw_effort else "")   # "" = Claude Code's own default; `/effort` sets it
+        raw_effort = os.environ.get("GOA_CLAUDE_CODE_EFFORT") or os.environ.get("GOA_EFFORT") or "high"
+        self.effort = _validate_effort(raw_effort.strip().lower())
 
     def command(self, system: str, schema: Optional[Dict[str, Any]] = None, folder: str = "",
                 use_tools: bool = False, mcp_file: str = "") -> List[str]:
@@ -1101,12 +1101,13 @@ class Codex(LLM):
     name, offline, reads = "codex", False, True
 
     def __init__(self, model: str = ""):
-        self._model = _validate_model(model, allow_empty=True)
+        from .tuning import codex_planning_model
+        self._model = _validate_model(model or codex_planning_model(), allow_empty=True)
         self.model = self._model or "default"
         raw_effort = os.environ.get("GOA_CODEX_EFFORT")
         if not raw_effort:
             generic = (os.environ.get("GOA_EFFORT") or "").strip().lower()
-            raw_effort = "xhigh" if generic == "max" else (generic or "low")
+            raw_effort = "xhigh" if generic == "max" else (generic or "high")
         self.effort = _validate_effort(raw_effort)   # model_reasoning_effort; `/effort` sets it
 
     def command(self, out_file: str, schema_file: str = "", write: bool = False,

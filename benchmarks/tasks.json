@@ -1025,7 +1025,7 @@
         {"type": "tune", "effort": "turbo"}
       ],
       "expected_tunes": [
-        {"ask": "model", "changed": "", "error": "", "model": "sonnet"},
+        {"ask": "model", "changed": "", "error": "", "model": "fable"},
         {"ask": "model", "changed": "model", "error": "", "model": "opus"},
         {"ask": "effort", "changed": "effort", "error": "", "model": "opus", "effort": "high"},
         {"ask": "model", "changed": "", "model": "opus", "error_contains": "unknown Claude model"},

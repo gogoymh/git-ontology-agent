@@ -31,7 +31,23 @@ def _codex_cache() -> List[dict]:
             models = json.load(f).get("models") or []
     except (OSError, ValueError, AttributeError):
         return []
-    return [m for m in models if isinstance(m, dict) and m.get("slug") and m.get("visibility", "list") == "list"]
+    if not isinstance(models, list):
+        return []
+    return [m for m in models if isinstance(m, dict) and isinstance(m.get("slug"), str)
+            and m["slug"] and m.get("visibility", "list") == "list"]
+
+
+def codex_planning_model() -> str:
+    from .oauth import _MODEL_RE
+    candidates = []
+    for model in _codex_cache():
+        levels = model.get("supported_reasoning_levels") or []
+        if not isinstance(levels, list) or not _MODEL_RE.fullmatch(model["slug"]):
+            continue
+        if any((level.get("effort") if isinstance(level, dict) else level) == "high" for level in levels):
+            priority = model.get("priority")
+            candidates.append((priority if isinstance(priority, int) else float("inf"), model["slug"]))
+    return min(candidates, key=lambda item: item[0])[1] if candidates else ""
 
 
 def models(llm) -> List[str]:

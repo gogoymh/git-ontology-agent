@@ -69,6 +69,25 @@ class ChatCase(unittest.TestCase):
         return self.calls[0]
 
 
+class PlanningDefaults(ChatCase):
+    def test_claude_launch(self):
+        argv = self.next_call(self.agent("claude-code"))
+        self.assertEqual(argv[argv.index("--model") + 1], "fable")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+
+    def test_codex_launch(self):
+        os.makedirs(os.environ["CODEX_HOME"])
+        rows = [("older", "list", 8, "high"), ("hidden", "hide", 0, "high"),
+                ("small", "list", 1, "medium"), ("future", "list", 2, "high")]
+        with open(os.path.join(os.environ["CODEX_HOME"], "models_cache.json"), "w") as f:
+            json.dump({"models": [{"slug": name, "visibility": visibility, "priority": rank,
+                                   "supported_reasoning_levels": [{"effort": level}]}
+                                  for name, visibility, rank, level in rows]}, f)
+        argv = self.next_call(self.agent("codex"))
+        self.assertEqual(argv[argv.index("-m") + 1], "future")
+        self.assertIn('model_reasoning_effort="high"', argv)
+
+
 class Model(ChatCase):
     def test_model_lists_the_models_and_marks_the_current_one(self):
         out = self.chat("claude-code", "/model")
@@ -76,7 +95,7 @@ class Model(ChatCase):
             self.assertIn(name, out)
         current = [l for l in out.splitlines() if "current" in l]
         self.assertEqual(len(current), 1)
-        self.assertIn("sonnet", current[0])
+        self.assertIn("fable", current[0])
         self.assertIn("/model", out.splitlines()[1])                       # the banner names the commands
 
     def test_model_switch_reaches_the_next_requests_argv(self):
@@ -97,7 +116,7 @@ class Model(ChatCase):
     def test_model_unknown_claude_name_is_refused(self):
         out = self.chat("claude-code", "/model gpt-9")
         self.assertIn("unknown Claude model", out)
-        self.assertEqual(self.agent("claude-code").llm.model, "sonnet")
+        self.assertEqual(self.agent("claude-code").llm.model, "fable")
 
     def test_model_codex_lists_what_codex_lists(self):
         os.makedirs(os.environ["CODEX_HOME"])
@@ -143,7 +162,7 @@ class Effort(ChatCase):
     def test_effort_unknown_level_is_refused(self):
         out = self.chat("claude-code", "/effort turbo")
         self.assertIn("unknown effort", out)
-        self.assertNotIn("--effort", self.agent("claude-code").llm.command("s"))
+        self.assertIn("high", self.agent("claude-code").llm.command("s"))
 
     def test_effort_on_an_engine_without_it_says_so_in_one_line(self):
         out = self.chat("offline", "/effort high")
@@ -175,7 +194,7 @@ class Serve(ChatCase):
 
     def test_tune_without_a_value_reports_the_choices(self):
         [t] = self.tunes(self.serve("claude-code", {"type": "tune", "model": ""}))
-        self.assertEqual((t["llm"], t["model"], t["ask"], t["changed"], t["error"]), ("claude-code", "sonnet", "model", "", ""))
+        self.assertEqual((t["llm"], t["model"], t["ask"], t["changed"], t["error"]), ("claude-code", "fable", "model", "", ""))
         self.assertEqual(t["models"], list(tuning.CLAUDE_MODELS))
         self.assertEqual(t["efforts"], list(tuning.CLAUDE_EFFORTS))
 
@@ -203,13 +222,13 @@ class Serve(ChatCase):
         m, e = self.tunes(self.serve("claude-code", {"type": "tune", "model": "gpt-9"}, {"type": "tune", "effort": "turbo"}))
         self.assertIn("unknown Claude model", m["error"])
         self.assertIn("unknown effort", e["error"])
-        self.assertEqual((m["changed"], e["changed"], e["model"]), ("", "", "sonnet"))
+        self.assertEqual((m["changed"], e["changed"], e["model"]), ("", "", "fable"))
         self.assertFalse(os.path.exists(tuning.path(Agent(self.repo, llm="offline", decision="local").repo)))
 
     def test_tune_values_with_extra_words_are_refused_whole(self):
         m, e = self.tunes(self.serve("claude-code", {"type": "tune", "model": "opus extra"},
                                      {"type": "tune", "effort": "high now"}))
-        self.assertEqual((m["changed"], e["changed"], e["model"], e["effort"]), ("", "", "sonnet", ""))
+        self.assertEqual((m["changed"], e["changed"], e["model"], e["effort"]), ("", "", "fable", "high"))
         self.assertTrue(m["error"] and e["error"])
 
     def test_tune_effort_on_an_engine_without_it(self):

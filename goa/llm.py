@@ -257,7 +257,7 @@ DEFAULT_MODELS = {
     "meta": "Llama-4-Maverick-17B-128E-Instruct-FP8",
     "openrouter": "openrouter/auto",
 }
-SIGN_INS = {"claude-code": "sonnet", "codex": ""}   # "" = the model Codex is configured with
+SIGN_INS = {"claude-code": "fable", "codex": ""}   # "" = the model Codex is configured with
 PROVIDERS = tuple(DEFAULT_MODELS) + tuple(SIGN_INS) + ("offline",)
 
 
