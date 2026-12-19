@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass, field
+from collections import defaultdict, deque
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import log
@@ -120,10 +121,10 @@ class Claim:
         return other is not None and self.to_dict() == other.to_dict()
 
 
-def _matches(pattern: str, claim_id: str) -> bool:
-    if pattern.endswith(".*"):
-        return claim_id.startswith(pattern[:-1])
-    return pattern == claim_id
+def _wildcards(cid: str):
+    for i, char in enumerate(cid):
+        if char == ".":
+            yield cid[:i + 1] + "*"
 
 
 class State:
@@ -166,16 +167,46 @@ class State:
         is reached through them.
         """
         origins, keep = set(changed), set(keep)
+        if not origins:
+            return []
+        reverse = defaultdict(list)
+        for c in self:
+            for pattern in c.depends_on:
+                reverse[pattern].append(c.id)
         frontier, hit = list(origins), set()
+        blocked = origins | keep
         while frontier:
             cur = frontier.pop()
-            for c in self:
-                if c.id in hit or c.id in origins or c.id in keep or c.id == cur:
-                    continue
-                if any(_matches(p, cur) for p in c.depends_on):
-                    hit.add(c.id)
-                    frontier.append(c.id)
+            for pattern in (cur, *_wildcards(cur)):
+                for cid in reverse.pop(pattern, ()):
+                    if cid not in blocked and cid not in hit:
+                        hit.add(cid)
+                        frontier.append(cid)
         return [c.id for c in self if c.id in hit]
+
+    def dependency_targets(self):
+        """Build a lookup for this traversal only; claims can change between calls."""
+        groups = defaultdict(list)
+        for cid in self.claims:
+            for pattern in _wildcards(cid):
+                groups[pattern].append(cid)
+
+        def targets(pattern):
+            if pattern.endswith(".*"):
+                return groups.get(pattern, ())
+            return (pattern,) if pattern in self.claims else ()
+        return targets
+
+    def invalidate_stale_results(self) -> List[str]:
+        """Hold confirmed results downstream of unresolved inputs, excluding archived paths."""
+        sources = [c.id for c in self if c.status in (INVALID, CONFLICT)]
+        stale = []
+        for cid in self.dependents(sources, keep=(c.id for c in self if c.status == SUPERSEDED)):
+            c = self.claims[cid]
+            if c.type in (DECISION, FINDING) and c.status == CONFIRMED:
+                self.put(replace(c, status=INVALID))
+                stale.append(cid)
+        return stale
 
     def bases(self, ids: Iterable[str], origins: Iterable[str]) -> List[str]:
         """The origins the given claims were built on, in state order.
@@ -183,19 +214,20 @@ class State:
         Each dependency path is followed up to the first origin on it: a corrected claim hides
         the corrected claims above it, because its dependents are redone from its own value.
         """
+        targets = self.dependency_targets()
         origins = set(origins)
         frontier, seen, hit = list(ids), set(), set()
         while frontier:
             cur = self.claims.get(frontier.pop())
             for pattern in cur.depends_on if cur else ():
-                for c in self:
-                    if c.id in seen or not _matches(pattern, c.id):
+                for cid in targets(pattern):
+                    if cid in seen:
                         continue
-                    seen.add(c.id)
-                    if c.id in origins:
-                        hit.add(c.id)
+                    seen.add(cid)
+                    if cid in origins:
+                        hit.add(cid)
                     else:
-                        frontier.append(c.id)
+                        frontier.append(cid)
         return [c.id for c in self if c.id in hit]
 
     def held(self) -> List[Claim]:
@@ -290,7 +322,7 @@ class State:
 
     def audit_dependencies(self) -> Dict[str, Any]:
         """Detect missing dependency targets, circular dependencies, and redundant transitive edges."""
-        ids = set(self.claims)
+        targets = self.dependency_targets()
         missing: List[Tuple[str, str]] = []
         adj: Dict[str, List[str]] = {}
         for c in self:
@@ -299,12 +331,12 @@ class State:
             resolved: List[str] = []
             for pat in c.depends_on:
                 if pat.endswith(".*"):
-                    matches = [k for k in self.claims if k != c.id and _matches(pat, k)]
+                    matches = [k for k in targets(pat) if k != c.id]
                     if not matches:
                         missing.append((c.id, pat))
                     resolved.extend(matches)
                 else:
-                    if pat not in ids:
+                    if pat not in self.claims:
                         missing.append((c.id, pat))
                     else:
                         resolved.append(pat)
@@ -313,26 +345,23 @@ class State:
         # Cycle detection via DFS
         cycles: List[List[str]] = []
         color: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-        stack: List[str] = []
-
-        def dfs(node: str) -> None:
-            color[node] = 1
-            stack.append(node)
-            for nxt in adj.get(node, ()):
-                st = color.get(nxt, 0)
-                if st == 1:
-                    idx = stack.index(nxt)
-                    cyc = stack[idx:] + [nxt]
-                    if cyc not in cycles:
-                        cycles.append(cyc)
-                elif st == 0 and nxt in adj:
-                    dfs(nxt)
-            stack.pop()
-            color[node] = 2
-
-        for node in adj:
-            if color.get(node, 0) == 0:
-                dfs(node)
+        for root in adj:
+            if root in color:
+                continue
+            path = [root]
+            edges = [iter(adj[root])]
+            color[root] = 1
+            while edges:
+                nxt = next(edges[-1], None)
+                if nxt is None:
+                    edges.pop()
+                    color[path.pop()] = 2
+                elif color.get(nxt) == 1:
+                    cycles.append(path[path.index(nxt):] + [nxt])
+                elif nxt in adj and nxt not in color:
+                    color[nxt] = 1
+                    path.append(nxt)
+                    edges.append(iter(adj[nxt]))
 
         # Redundant transitive edges: A -> B where A can reach B via another direct dep C != B
         redundant: List[Tuple[str, str]] = []
@@ -370,17 +399,18 @@ class State:
             return {"id": claim_id, "found": False, "upstream": [], "downstream": [], "history": []}
         upstream: List[str] = []
         seen = {claim_id}
-        frontier = [claim_id]
+        targets = self.dependency_targets()
+        frontier = deque([claim_id])
         while frontier:
-            cur = self.get(frontier.pop(0))
+            cur = self.get(frontier.popleft())
             if cur is None:
                 continue
             for pat in cur.depends_on:
-                for cand in self:
-                    if cand.id not in seen and _matches(pat, cand.id):
-                        seen.add(cand.id)
-                        upstream.append(cand.id)
-                        frontier.append(cand.id)
+                for cid in targets(pat):
+                    if cid not in seen:
+                        seen.add(cid)
+                        upstream.append(cid)
+                        frontier.append(cid)
         downstream = self.dependents([claim_id])
         history = [
             {"id": h.id, "value": h.value, "from": h.from_, "status": h.status}

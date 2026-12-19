@@ -93,7 +93,7 @@ class OpenAICompatible(LLM):
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
         }
-        if self.name == "openai":
+        if self.name in ("openai", "opengateway"):
             body["max_completion_tokens"] = body.pop("max_tokens")
         if schema:
             body["response_format"] = {"type": "json_schema",
@@ -256,6 +256,7 @@ DEFAULT_MODELS = {
     "xai": "grok-4",
     "meta": "Llama-4-Maverick-17B-128E-Instruct-FP8",
     "openrouter": "openrouter/auto",
+    "opengateway": "openai/gpt-4o",
 }
 SIGN_INS = {"claude-code": "fable", "codex": ""}   # "" = the model Codex is configured with
 PROVIDERS = tuple(DEFAULT_MODELS) + tuple(SIGN_INS) + ("offline",)
@@ -283,6 +284,8 @@ def make_llm(spec: str = "offline") -> LLM:
         return OpenAICompatible("xai", "https://api.x.ai/v1", "XAI_API_KEY", model)
     if provider == "meta":
         return MetaLlama("meta", "https://api.llama.com/compat/v1", "LLAMA_API_KEY", model)
+    if provider == "opengateway":
+        return OpenAICompatible(provider, "https://apis.opengateway.ai/v1", "OPENGATEWAY_API_KEY", model)
     if provider == "openrouter":
         return OpenAICompatible("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", model,
                                 {"X-Title": "Git Ontology Agent"})

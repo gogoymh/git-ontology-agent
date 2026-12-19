@@ -170,7 +170,7 @@ class SamePlan(Base):
                                  [("req.1", CONFIRMED)] * 3)
 
     def test_values_that_differ_are_still_asked(self):
-        agent = self.agent("en", TRIP, AGAIN, "Keep the budget under 500,000 won")   # the budget goes to req/1 only
+        agent = self.agent("en", TRIP, AGAIN, "R1: Keep the budget under 500,000 won")   # the budget goes to req/1 only
         final = agent.run()[-1].text
         self.assertIn("Your requests disagree on the hotel: Hotel A (2 nights, ₩180,000) or Hotel C (2 nights, ₩420,000)?",
                       final)

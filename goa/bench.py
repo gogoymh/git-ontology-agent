@@ -84,8 +84,11 @@ class Conversation:
         short = " ".join(text.split())[:120]
         if a.pending:   # GOA would ask which request it belongs to; here the upstream model decides
             target = a.pending["target"]
+            question = a.pending.get("question", "")
             a.pending = None
             _log.info("bench turn %d: relation unclear, left to the upstream model", turn)
+            if target is None:
+                return f'- turn {turn}: "{short}" -> {question}'
             return f'- turn {turn}: "{short}" -> relation to req/{target.n} unclear; ask the user if it matters'
         started = [t for t in a.tasks if t.n not in before]
         cancelled = [t for t in a.tasks if t.status == "cancelled" and before.get(t.n) == "open"]
@@ -140,6 +143,8 @@ class Bench:
             messages.insert(at, {"role": "system", "content": ledger})
         out = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
         out["messages"], out["model"] = messages, self.upstream.model
+        if self.upstream.name == "opengateway" and "max_tokens" in out:
+            out.setdefault("max_completion_tokens", out.pop("max_tokens"))
         url, headers, _ = self.upstream.request("", "")
         started = time.monotonic()
         reply = http.post_json(url, headers, out, timeout=UPSTREAM_TIMEOUT)
@@ -275,7 +280,7 @@ def make_upstream(spec: str, url: str = "", model: str = "") -> OpenAICompatible
     llm = make_llm(spec)
     if not isinstance(llm, OpenAICompatible):
         raise ValueError(f"goa bench relays tool calls in the Chat Completions shape; {spec!r} is not an "
-                         "OpenAI-compatible provider (use openai, xai, meta, openrouter, or --upstream URL)")
+                         "OpenAI-compatible provider (use openai, xai, meta, openrouter, opengateway, or --upstream URL)")
     return llm
 
 

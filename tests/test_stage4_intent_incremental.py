@@ -31,7 +31,7 @@ class _CsvExportSkill(Skill):
     def interpret(self, text: str, req: str, state: State, at: int):
         t = text.lower()
         out = []
-        if ("일반" in text or "regular" in t) and ("제외" in text or "exclude" in t) and ("이메일" in text or "email" in t):
+        if ("일반" in text or "regular" in t) and ("제외" in text or "빼" in text or "exclude" in t) and ("이메일" in text or "email" in t):
             out.append(Claim("csv.regular.email", ASSUMPTION, "exclude", req,
                              label="regular CSV email", at=at, evidence="user"))
         elif "csv" in t and state.get("csv.regular.email") is None:

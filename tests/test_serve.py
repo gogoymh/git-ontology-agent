@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from goa import cli, serve
+from goa import cli, connect, serve
 
 ROOT = Path(__file__).resolve().parent.parent
 TRIP = "Plan my Busan business trip next week"
@@ -167,9 +167,8 @@ class Serve(Case):
 
     def test_auto_without_any_connection_is_offline(self):
         self.env.update(GOA_CLAUDE_BIN="goa-missing-claude", GOA_CODEX_BIN="goa-missing-codex")
-        for k in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY",
-                  "LLAMA_API_KEY"):
-            self.env.pop(k, None)
+        for _, _, key in connect.API_KEYS:
+            self.env.pop(key, None)
         events = self.piped([])
         self.assertEqual((events[0]["llm"], events[0]["decision"]), ("offline", "local/heuristic"))
 

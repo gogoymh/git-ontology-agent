@@ -6,6 +6,14 @@
 # 150 s per module (CI's 30 s x 5); the per-module CPU budgets in tests/time_budgets.json hold either way.
 set -e
 cd "$(dirname "$0")/.."
-PY=${PYTHON:-python3}
+PY=$(command -v "${PYTHON:-python3}")
+# Apple's /usr/bin/git launches the selected developer tool for each Git subprocess.
+# Resolve that tool once for the Git-heavy suite, preserving custom Git installations.
+if [ "$(command -v git)" = /usr/bin/git ] && [ "$(uname -s)" = Darwin ]; then
+    if git_tool=$(xcrun --find git); then
+        PATH="$(dirname "$git_tool"):$PATH"
+        export PATH
+    fi
+fi
 echo "[merge-check] scripts/test_timing.py --limit ${GOA_TIMING_LIMIT:-150}"
 exec "$PY" scripts/test_timing.py --limit "${GOA_TIMING_LIMIT:-150}"

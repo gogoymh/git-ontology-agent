@@ -602,6 +602,10 @@ class LocalDecision(DecisionModel):
                 # a progress check (k5) that uniquely names an open request targets that one too;
                 # k1/k2 fall back to _named_target when target_hint is empty.
                 rel = (out.get("relation") or {}).get("choice")
+                if rel in ("k1", "k2") and "correction_target" in st:
+                    key = st["correction_target"]
+                    out[name] = {"choice": key or keys[0], "confidence": 1.0 if key else 0.0}
+                    continue
                 hint = st.get("target_hint") or ""
                 idx: Optional[int] = stopped if stopped is not None and 0 <= stopped < len(keys) else None
                 if idx is None and (rel == "k5" or (rel in ("k1", "k2") and not hint)):
@@ -619,7 +623,7 @@ class LocalDecision(DecisionModel):
 
 
 # --- factory -----------------------------------------------------------------
-PROVIDERS = ("local", "typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "llm")
+PROVIDERS = ("local", "typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "opengateway", "llm")
 
 
 def make_decision(spec: str = "local") -> DecisionModel:
@@ -639,6 +643,9 @@ def make_decision(spec: str = "local") -> DecisionModel:
             return JevAPI(f"openrouter/{m}", env("OPENROUTER_DECISIONS_URL", "https://openrouter.ai/api/alpha/decisions"),
                           "OPENROUTER_API_KEY", m)
         return OpenRouterDecision(m)
+    if provider == "opengateway":
+        m = model or env("GOA_OPENGATEWAY_DECISION_MODEL", "sionic-ai/decider-4b")
+        return JevAPI(f"opengateway/{m}", "https://apis.opengateway.ai/v1/decisions", "OPENGATEWAY_API_KEY", m)
     if provider == "aimlapi":
         m = model or "typesafe/jev-1.14"
         return JevAPI(f"aimlapi/{m}", "https://api.aimlapi.com/v1/decisions", "AIMLAPI_API_KEY", m)

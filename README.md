@@ -377,16 +377,24 @@ The example uses the offline demo skills. Choose `--llm auto --decision auto` to
 # 1. In the MultiVerse checkout: register GOA as a model
 python3 -m goa bench --print-config > multiverse/model_registry/configs/goa.json
 
-# 2. Serve it (any OpenAI-compatible upstream: openai, xai, meta, openrouter, or --upstream URL --model M)
+# 2. Serve it (any OpenAI-compatible upstream: openai, xai, meta, openrouter, opengateway, or --upstream URL --model M)
 python3 -m goa bench --llm openrouter:z-ai/glm-5.2 --repo ./bench-runs
 
 # 3. Evaluate (multi-turn settings exercise the routing)
 uv run multiverse eval --eval_name goa-debug --agent_model goa --settings ST --limit 1
 ```
 
-`--repo` keeps one git repository per episode, so `goa log --repo bench-runs/<id>` and `goa state --repo bench-runs/<id>` show how GOA read each turn. `--decision` picks the model that routes the turns. The default is `local`, which makes no call. Requests with `stream: true` get server-sent events.
+`--repo` keeps one git repository per episode, so `goa log --repo bench-runs/<id>` and `goa state --repo bench-runs/<id>` show how GOA read each turn. `--decision` picks the model that routes the turns. OpenGateway uses its Decisions API by default. Other upstreams default to `local`, which makes no call. Requests with `stream: true` get server-sent events.
 
 ## Providers
+
+OpenGateway uses one key for Chat Completions and Decisions. Set `OPENGATEWAY_API_KEY` in your shell or in a file selected by `GOA_ENV_FILE`. Set `GOA_OPENGATEWAY_MODEL=openai/gpt-4o` for work and replies and `GOA_OPENGATEWAY_DECISION_MODEL=sionic-ai/decider-4b` for routing and conflicts.
+
+```sh
+python3 -m goa ask --llm opengateway "Plan my Busan trip"
+python3 -m goa bench --llm opengateway:openai/gpt-4o
+python3 -m goa demo --mock --llm opengateway --decision opengateway
+```
 
 Two ways in: sign in with the plan you already pay for, or bring an API key. Any LLM does the work and writes the answers, any decision model judges. Mix freely: `--llm codex --decision openrouter`.
 
@@ -397,7 +405,7 @@ Two ways in: sign in with the plan you already pay for, or bring an API key. Any
 
 goa never reads or stores an OAuth token. The official CLI signs in and keeps its own credentials, and goa only hands it a prompt on stdin. Routing, judging and replies run with no tools, no saved session and an empty working folder. A work step works in the folder you started `goa` in (the one holding `.goa`, or `GOA_WORKSPACE`): it reads, edits and runs commands there (`Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash` for Claude; Codex's `workspace-write` sandbox), so "explain this repo" is answered from its files and "add a test for it" is done, not described. `GOA_WRITE=0` keeps it read-only. By default, GOA reads both the user-wide global `AGENTS.md` (`~/.config/goa/AGENTS.md` beside `goa/env`, or `GOA_GLOBAL_AGENTS_MD`) and project `AGENTS.md` files (walking from the git repository root down to the working folder) into the worker's system prompt across all online providers—both sign-ins and API keys—while keeping routing and replies clean; set `GOA_AGENTS_MD=0` to disable it. Each work step and reply carries the latest turns of the conversation, read from `answers`, so a follow-up such as "make that shorter" knows what it refers to. It withholds `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` so the subscription is billed rather than a key in `.env`. `goa auth` lists every sign-in and key with what `auto` would pick; `goa auth --use codex` saves the default.
 
-With `--llm auto` (the default for `goa`, `ask`, `chat` and `serve`) the order is: `GOA_LLM`, then the default you saved, then a ready sign-in (Claude, then Codex), then the first API key, then offline. The judge follows the model you connected (`llm:claude-code`), uses Jev on OpenRouter for `openrouter`, and stays `local` offline.
+With `--llm auto` (the default for `goa`, `ask`, `chat` and `serve`) the order is: `GOA_LLM`, then the default you saved, then a ready sign-in (Claude, then Codex), then the first API key, then offline. The judge follows the model you connected (`llm:claude-code`), uses the corresponding Decisions API for `opengateway` or `openrouter`, and stays `local` offline.
 
 | LLM `--llm` | Key | Default model |
 | --- | --- | --- |
@@ -406,6 +414,7 @@ With `--llm auto` (the default for `goa`, `ask`, `chat` and `serve`) the order i
 | `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
 | `xai` | `XAI_API_KEY` | `grok-4` |
 | `meta` | `LLAMA_API_KEY` | `Llama-4-Maverick-17B-128E-Instruct-FP8` |
+| `opengateway` | `OPENGATEWAY_API_KEY` | `openai/gpt-4o` |
 | `openrouter` | `OPENROUTER_API_KEY` | `openrouter/auto` |
 | `offline` | none | built-in demo skills and templates; other requests are answered as not possible offline |
 
@@ -417,6 +426,7 @@ No key yet? `--mock` answers every provider's real request shape locally, so the
 | `openai` | `OPENAI_API_KEY` | OpenAI Decisions API (`predicate` / `choice`), `gpt-6-luna` |
 | `gemini` | `GEMINI_API_KEY` | structured output with an enum schema, temperature 0 |
 | `cloudflare` | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Workers AI JSON-schema mode |
+| `opengateway[:model]` | `OPENGATEWAY_API_KEY` | OpenGateway Decisions API (default `sionic-ai/decider-4b`) |
 | `openrouter`, `openrouter:cloudflare/clef`, `openrouter:typesafe/...` | `OPENROUTER_API_KEY` | OpenRouter Decisions API (default `typesafe/jev-1.14`) |
 | `openrouter:google/gemini-2.5-flash`, ... | `OPENROUTER_API_KEY` | any OpenRouter chat model that supports strict JSON schema, temperature 0 |
 | `aimlapi` | `AIMLAPI_API_KEY` | Jev-shape gateway |
@@ -445,6 +455,8 @@ python3 scripts/benchmark.py --compare            # run and compare with benchma
 python3 scripts/benchmark.py --write-baseline     # record a new baseline after an intended change
 python3 scripts/benchmark.py --compare-files old.json new.json   # compare two saved results
 python3 scripts/benchmark.py --suite merge --case <id> --json    # reproduce one case
+python3 scripts/benchmark_ontology_scale.py --base dc2c516       # compare five CPU samples on reverse chains
+python3 -m unittest tests.test_ontology_scale -q                  # graph diagnostics and stale-answer regressions
 ```
 
 A regression prints the metric, suspect modules and the exact command to reproduce it. Latency is recorded on both the wall clock and CPU time (process plus git children), and judged on CPU time when both results have it (defaults allow no accuracy drop and up to +50% and +50 ms on p50).
