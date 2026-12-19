@@ -602,6 +602,10 @@ class LocalDecision(DecisionModel):
                 # a progress check (k5) that uniquely names an open request targets that one too;
                 # k1/k2 fall back to _named_target when target_hint is empty.
                 rel = (out.get("relation") or {}).get("choice")
+                if rel in ("k1", "k2") and "correction_target" in st:
+                    key = st["correction_target"]
+                    out[name] = {"choice": key or keys[0], "confidence": 1.0 if key else 0.0}
+                    continue
                 hint = st.get("target_hint") or ""
                 idx: Optional[int] = stopped if stopped is not None and 0 <= stopped < len(keys) else None
                 if idx is None and (rel == "k5" or (rel in ("k1", "k2") and not hint)):

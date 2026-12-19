@@ -84,8 +84,11 @@ class Conversation:
         short = " ".join(text.split())[:120]
         if a.pending:   # GOA would ask which request it belongs to; here the upstream model decides
             target = a.pending["target"]
+            question = a.pending.get("question", "")
             a.pending = None
             _log.info("bench turn %d: relation unclear, left to the upstream model", turn)
+            if target is None:
+                return f'- turn {turn}: "{short}" -> {question}'
             return f'- turn {turn}: "{short}" -> relation to req/{target.n} unclear; ask the user if it matters'
         started = [t for t in a.tasks if t.n not in before]
         cancelled = [t for t in a.tasks if t.status == "cancelled" and before.get(t.n) == "open"]

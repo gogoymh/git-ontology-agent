@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, log, oauth, recent, tuning, verify
+from .correction import target_id, csv_email_scopes
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
@@ -576,6 +577,21 @@ class Agent:
                                   source_ref="main")]
             return self._start(text, self.n, independent=False)[1]
         target, rel, conf, probed = self._judge(text, open_)
+        if len(open_) > 1 and rel in ("k1", "k2") and (
+                target is None or conf < self.policy["relation_confidence"]):
+            candidates = {str(t.n): [t.title, t.text] for t in open_}
+            return self._ask_target({"n": self.n, "text": text, "target": None,
+                                     "rel": rel, "confidence": conf, "candidates": candidates})
+        if len(open_) > 1 and conf < self.policy["relation_confidence"] and any(
+                csv_email_scopes(text, self.repo.read_state(t.branch), self.lang) for t in open_):
+            return self._ask_target({"n": self.n, "text": text, "target": None, "rel": "k2", "confidence": conf,
+                                     "candidates": {str(t.n): [t.title, t.text] for t in open_}})
+        if target and (rel in ("k1", "k2") or conf < self.policy["relation_confidence"]):
+            scopes = csv_email_scopes(text, self.repo.read_state(target.branch), self.lang)
+            if scopes:
+                return self._ask_target({"n": self.n, "text": text, "target": None, "rel": "k2", "confidence": conf,
+                                         "candidates": {str(target.n): [target.title, target.text]},
+                                         "scope_request": str(target.n), "scopes": scopes})
         if conf < self.policy["relation_confidence"]:
             # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
             ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
@@ -602,7 +618,7 @@ class Agent:
                 main_head = self.repo.rev("main")
                 snapshots: List[Tuple[Task, Optional[str], State, int, str, CancelToken]] = []
                 for task in open_:
-                    if self._wt_inflight.get(task.n, 0) > 0:
+                    if self._awaits_selection(task) or self._wt_inflight.get(task.n, 0) > 0:
                         continue
                     head = self.repo.rev(task.branch)
                     if not recheck and task.check_blocked == (main_head, head):
@@ -660,6 +676,8 @@ class Agent:
             if self._gen != gen:
                 return out
             for task, snap_head, state, claims, err in results:
+                if self._awaits_selection(task):
+                    continue
                 if isinstance(err, Cancelled):
                     if task.status != "open":
                         _log.info("interrupted step for %s: task is now %s (%s)", task.branch, task.status, err)
@@ -752,7 +770,7 @@ class Agent:
                         out += self._stop_incomplete(task, state, outcome_info, sha)
                     else:
                         self._progressed = True
-                elif self.pending and self.pending["target"] is task:
+                elif self._awaits_selection(task) or (self.pending and self.pending["target"] is task):
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 else:
                     gate_err = self._check_completion_gate(task, state)
@@ -1129,7 +1147,7 @@ class Agent:
         _log.info("idle relation %s (%s) confidence %.2f", ans["choice"], NAMES[ans["choice"]], ans["confidence"])
         return (ans["choice"], ans["confidence"]) if ans["choice"] != "k3" else ("", 0.0)
 
-    def _judge(self, text: str, open_: List[Task]) -> Tuple[Task, str, float, Dict[str, List[Claim]]]:
+    def _judge(self, text: str, open_: List[Task]) -> Tuple[Optional[Task], str, float, Dict[str, List[Claim]]]:
         touches: List[str] = []
         hint = None
         probed: Dict[str, List[Claim]] = {}
@@ -1150,22 +1168,85 @@ class Agent:
             state["names"] = [f"{t.text} {t.title}" for t in open_]
             # whether the message names anything an open request's skill works on, so it is never taken for other work
             state["near"] = any(t.skill.mentions(text) for t in open_)
+        candidates = {str(t.n): [t.title, t.text] for t in open_}
+        selected = target_id(text, candidates) if len(open_) > 1 else None
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}
             if isinstance(self.decision, LocalDecision):
                 state["target_hint"] = hint or f"k{len(open_)}"
+                state["correction_target"] = next((f"k{i}" for i, task in enumerate(open_, 1)
+                                                    if str(task.n) == selected), "")
         ans = self.decision.decide(state, questions)
         target = open_[-1]
-        if "target" in ans:
-            target = open_[int(ans["target"]["choice"][1:]) - 1]
         rel, conf = ans["relation"]["choice"], ans["relation"]["confidence"]
-        _log.info("relation %s (%s) confidence %.2f target %s", rel, NAMES[rel], conf, target.branch)
+        vote = ans.get("target") or {}
+        options = {f"k{i}": task for i, task in enumerate(open_, 1)}
+        voted = options.get(vote.get("choice"))
+        if len(open_) > 1 and rel in ("k1", "k2"):
+            target = next((t for t in open_ if str(t.n) == selected), None)
+            if voted is None or vote.get("confidence", 0) < self.policy["relation_confidence"]:
+                target = None
+        elif voted:
+            target = voted
         return target, rel, conf, probed
+
+    def _ask_target(self, p, closed=False):
+        open_ids = {str(t.n) for t in self.open_tasks()}
+        choices = ", ".join(f"R{n} {labels[0]}" for n, labels in p["candidates"].items()
+                            if n in open_ids)
+        ko = i18n.template_lang(self.lang) == "ko"
+        question = ("어느 요청에 반영할까요?" if ko else "Which request should I update?") + " " + choices
+        if p["confidence"] < self.policy["relation_confidence"]:
+            question = (("기존 요청을 정정하려는 건가요? 맞다면 요청 번호를 골라 주세요. " if ko else
+                         "Is this a correction? If so, select the request ID. ") + choices)
+        if p.get("scopes"):
+            question = ("어디에서 이메일을 뺄까요? " if ko else "Remove email from which export? ") + ", ".join(p["scopes"])
+        if closed:
+            question = ("선택한 요청은 종료됐습니다. " if ko else "That request has closed. ") + question
+        ask = self._record_answer("interim", question, f"req.{p['n']}", p["rel"], p["confidence"],
+                                  "main", self.repo.rev("main"), user_text=p["text"],
+                                  extra={"Clarify": "target", "Candidates": json.dumps(p["candidates"]),
+                                         "Scope-Request": p.get("scope_request", ""),
+                                         "Confidence": str(p["confidence"]), "Scopes": json.dumps(p.get("scopes", [])), "Correction": p["rel"]})
+        self.pending = {**p, "question": ask.text}
+        self._incoming = None
+        return [ask]
+
+    def _awaits_selection(self, task):
+        return bool(self.pending and str(task.n) in self.pending.get("candidates", {}))
 
     def _clarified(self, reply: str) -> List[Answer]:
         # the answer to the original request (same number, newer than the Clarify commit) is what clears it in git
         p = self.pending
+        if "candidates" in p:
+            if reply.casefold() in ("이번 정정은 취소", "cancel correction"):
+                message = "정정을 철회했습니다." if self.lang == "ko" else "Correction withdrawn."
+                answer = self._record_answer("interim", message, f"req.{p['n']}", "", 1,
+                                             "main", self.repo.rev("main"))
+                self.pending = None
+                return [answer]
+            number = target_id(reply, p["candidates"], reply=True)
+            scope = next((label for label in p.get("scopes", [])
+                          if reply.casefold() in (label.casefold(), label.casefold() + "에서만")), None)
+            if p.get("scopes"):
+                number = p["scope_request"] if scope else None
+            task = next((t for t in self.open_tasks() if str(t.n) == number), None)
+            if task is None:
+                if number and p.get("scopes"):
+                    p = {**p, "scopes": [], "scope_request": ""}
+                return self._ask_target(p, closed=number is not None)
+            state = self.repo.read_state(task.branch)
+            if not scope:
+                scopes = csv_email_scopes(p["text"], state, self.lang)
+                if scopes:
+                    return self._ask_target({**p, "scopes": scopes, "scope_request": number})
+            original = p["text"]
+            interpreted = original + " " + scope if scope else original
+            claims = task.skill.interpret(interpreted, "probe", state, 0)
+            answers = self._apply(p["rel"], 1, original, p["n"], task, probed=claims)
+            self.pending = None
+            return answers
         target: Optional[Task] = p["target"]
         if target is None or target.status != "open":
             _log.info("clarification for req.%d: its target is closed, handling it separately", p["n"])
@@ -1250,8 +1331,9 @@ class Agent:
             self.repo.commit_state(target.branch, state, "; ".join(parts) or f"{req}: correct",
                                    {**trailers, "Invalidates": ", ".join(invalid)})
             target.check_blocked = None
-            self._cancel_inflight(target.branch, f"{req} correction")
-            if target.skill.owns(text):
+            if parts:
+                self._cancel_inflight(target.branch, f"{req} correction")
+            if target.skill.owns(text) and any(c.type == ASSUMPTION for c, _ in fixed):
                 target.title = target.skill.title(text)
             # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
             added = [c for c, old in zip(claims, olds) if old is None]
@@ -1267,6 +1349,10 @@ class Agent:
             facts = {"kind": "correction", "changed": changed, "basis": basis, "dropped": dropped,
                      "new": [(c.label or c.id, c.value) for c in added],
                      "unchanged": [(o.label or o.id, o.value) for o in same]}
+            if any(c.id in ("csv.regular.email", "csv.admin.email") for c, _ in fixed):
+                order = state.get("csv.sort.order")
+                if order and order.status == CONFIRMED:
+                    facts["unchanged"].append((order.label or order.id, order.value))
             # with nothing changed or dropped, the open work is simply going on, not being redone
             facts["redoing" if changed or invalid else "working_on"] = target.skill.pending(state)
             return [self._say("interim", facts, target, req, rel, conf)]
@@ -1288,7 +1374,8 @@ class Agent:
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
         target.check_blocked = None
-        self._cancel_inflight(target.branch, f"{req} supplement")
+        if added:
+            self._cancel_inflight(target.branch, f"{req} supplement")
         # its own words go under `noted`, and the reply only quotes them
         facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread else [])
         return [self._say("interim", facts, target, req, rel, conf)]
@@ -1313,7 +1400,7 @@ class Agent:
                 gen = self._gen
             if self._gen != gen or task.status != "open":
                 return []
-            if self.pending and self.pending["target"] is task:
+            if self._awaits_selection(task) or (self.pending and self.pending["target"] is task):
                 _log.debug("holding merge of %s while clarification is pending", task.branch)
                 return []
             main_head = self.repo.rev("main")
@@ -1402,7 +1489,7 @@ class Agent:
             if task.status != "open":
                 _log.info("discarding merge for %s: task is now %s", task.branch, task.status)
                 return []
-            if self.pending and self.pending["target"] is task:
+            if self._awaits_selection(task) or (self.pending and self.pending["target"] is task):
                 _log.debug("holding merge of %s while clarification is pending", task.branch)
                 return []
             if self.repo.rev("main") != main_head or self.repo.rev(task.branch) != branch_head:
@@ -1902,7 +1989,8 @@ class Agent:
         for _, body in reversed(commits[:-1]):
             subj = body.splitlines()[0] if body else ""
             tr = _trailers(body)
-            if tr.get("Relation", "").startswith("k2") and not subj.endswith(": note"):
+            if tr.get("Relation", "").startswith("k2") and any(
+                    c.type == ASSUMPTION and f"{c.id}: correct (" in subj for c in state):
                 c = state.get(tr.get("Request", ""))
                 if c is not None and skill.owns(str(c.value)):
                     title = skill.title(str(c.value))
@@ -1954,6 +2042,11 @@ class Agent:
                 except RuntimeError:
                     _log.warning("clarification for req.%d has no answer.txt; restored without its question", n)
                     question = ""
+                if branch == "target":
+                    return {"text": text, "n": n, "target": None, "question": question,
+                            "candidates": json.loads(tr["Candidates"]), "confidence": float(tr["Confidence"]),
+                            "scope_request": tr.get("Scope-Request"), "scopes": json.loads(tr["Scopes"]),
+                            "rel": tr["Correction"]}
                 target = next((t for t in self.open_tasks() if t.branch == branch), None)
                 _log.info("restored pending clarification req.%d -> %s%s", n, branch, "" if target else " (closed)")
                 return {"text": text, "n": n, "target": target, "question": question}
