@@ -795,8 +795,8 @@ def cmd_state(args) -> int:
         print(f"goa state: no conversation repository at {args.repo}", file=sys.stderr)
         return 1
     refs = args.ref or ["main"]
-    if args.history is not None and (not args.audit or len(refs) != 1 or args.history < 1):
-        print("goa state: --history requires --audit, one ref and a positive count", file=sys.stderr)
+    if args.history is not None and (not args.audit or args.history < 1):
+        print("goa state: --history requires --audit and a positive count", file=sys.stderr)
         return 1
     if args.audit:
         from .snapshot_audit import audit_snapshots
