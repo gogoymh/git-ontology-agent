@@ -155,7 +155,7 @@ class DemoDelay(unittest.TestCase):
 
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as d, \
-                um.patch.object(cli.time, "sleep", sleep), um.patch.object(sys, "stdout", out), \
+                um.patch.object(cli, "time", um.Mock(wraps=time, sleep=sleep)), um.patch.object(sys, "stdout", out), \
                 um.patch.object(cli, "_TTY", True), um.patch.dict(os.environ, env or {}), \
                 um.patch.object(cli._live, "show", lambda t: (events.append(("live", t)), live_show(t))):
             os.environ.pop("GOA_LLM", None); os.environ.pop("GOA_DECISION", None)
@@ -182,7 +182,8 @@ class DemoDelay(unittest.TestCase):
         d = tempfile.mkdtemp(prefix="goa-test-")
         self.addCleanup(shutil.rmtree, d, True)
         a = cli._streaming_agent(um.Mock(llm="offline", decision="local"), d, "en")
-        with um.patch.object(cli.time, "sleep", lambda s: self.fail("chat slept")), um.patch.object(sys, "stdout", io.StringIO()):
+        with um.patch.object(cli, "time", um.Mock(wraps=time, sleep=um.Mock(side_effect=AssertionError("chat slept")))), \
+                um.patch.object(sys, "stdout", io.StringIO()):
             a.submit("Plan my Busan business trip next week")
             a.run()
 
