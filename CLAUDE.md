@@ -48,3 +48,10 @@ Git Ontology Agent(GOA)의 기획 의도는 루트의 `Git Ontology Agent.html`(
 - **테스트**: 모든 커밋 전에 `python3 -m unittest discover -s tests -t . -q`가 네트워크 없이 통과해야 한다. 사용자의 요청 없이는 실제 유료 API를 호출하지 않는다.
 - **언어와 보안**: 로그는 `goa/log.py`를 통해 영어로 남긴다(`GOA_LOG=debug`). 커밋 메시지, PR, `README.md`는 영어로 작성한다. `.env` 값이나 비밀키를 절대 출력하거나 커밋하지 않는다.
 - **원본 보존**: 사용자의 요청 없이는 `Git Ontology Agent.html`과 `docs/assets/candidates/`를 수정하거나 커밋하지 않는다.
+
+<!-- preconquer:prd:start -->
+## PRD 문서 참조
+
+이 프로젝트에서 기획이나 구현 작업을 할 때는 아래 PRD 문서를 함께 읽고 기준을 따르세요.
+- [git ontology agent 강화하기](docs/prd/git-ontology-agent-강화하기.md) (`docs/prd/git-ontology-agent-강화하기.md`)
+<!-- preconquer:prd:end -->
