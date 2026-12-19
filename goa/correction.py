@@ -2,10 +2,12 @@
 import re
 
 
+REQUEST_ID = r"(?<![\w/])(?:req[./]|r)([1-9][0-9]*)(?![a-z0-9_])"
+
+
 def target_id(text, candidates, reply=False):
     value = text.strip().casefold()
-    identifier = r"(?<![\w/])(?:req[./]|r)([1-9][0-9]*)(?![a-z0-9_])"
-    ids = set(re.findall(identifier, value))
+    ids = set(re.findall(REQUEST_ID, value))
     names = set()
     named_by_alias = {}
     for number, labels in candidates.items():
@@ -19,7 +21,7 @@ def target_id(text, candidates, reply=False):
             if (re.fullmatch(pattern, value) if reply else re.search(pattern, value)):
                 names.add(number)
                 named_by_alias.setdefault(alias, set()).add(number)
-    if reply and ids and not re.fullmatch(identifier, value):
+    if reply and ids and not re.fullmatch(REQUEST_ID, value):
         return None
     matches = ids if ids else names
     if len(matches) == 1:

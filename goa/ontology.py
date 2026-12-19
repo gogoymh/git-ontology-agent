@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -365,11 +365,16 @@ class State:
 
         # Redundant transitive edges: A -> B where A can reach B via another direct dep C != B
         redundant: List[Tuple[str, str]] = []
+        # In a DAG an alternate path must enter its destination from another
+        # node. Count resolved, deduplicated edges once to rule out that path.
+        incoming = Counter(dep for deps in adj.values() for dep in deps)
         for node, deps in adj.items():
             if len(deps) < 2:
                 continue
             for dep in deps:
-                # BFS from other direct deps
+                if not cycles and incoming[dep] == 1:
+                    continue
+                # Search from other direct deps
                 frontier = [d for d in deps if d != dep]
                 seen = set(frontier)
                 found = False

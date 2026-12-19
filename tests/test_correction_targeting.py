@@ -102,23 +102,34 @@ class CorrectionTargeting(unittest.TestCase):
         self.agent.submit("R3")
         self.assertEqual("req.4", self.agent.repo.read_state("req/3").get("constraint.budget").from_)
 
-    def test_twenty_requests_selective_recalculation(self):
+    def test_two_hundred_requests_selective_recalculation(self):
         for _ in range(4):
             self.agent.tick()
-        self.twenty()
+        for i in range(3, 201):
+            self.open_request(f"작업{i} 보고서 작성")
         def trip():
             return {c.id: c.to_dict() for c in self.agent.repo.read_state("req/1")}
         old = trip()
-        other = self.heads()["req/2"]
+        before = self.heads()
+        main = self.agent.repo.rev("main")
+        self.assertEqual(len(before), 200)
         self.agent.submit("예산은 50만원 이하로")
+        self.assertEqual(before, self.heads())
+        self.assertIsNotNone(self.agent.pending)
         self.agent.submit("R1")
         changed = {"hotel.candidates", "plan.hotel", "plan.total"}
         self.assertEqual(changed, {k for k, c in trip().items() if c["status"] == "invalid"})
-        self.assertEqual(other, self.heads()["req/2"])
+        self.assertEqual(main, self.agent.repo.rev("main"))
+        corrected = trip()
+        for key in old.keys() - changed:
+            self.assertEqual(old[key], corrected[key])
+        after = self.heads()
+        self.assertEqual(["req/1"], [b for b in before if before[b] != after[b]])
         for _ in range(3):
             self.agent.tick()
         new = trip()
-        self.assertEqual(old["plan.train"], new["plan.train"])
+        for key in old.keys() - changed:
+            self.assertEqual(old[key], new[key])
         self.assertTrue(all(new[k]["at"] > old[k]["at"] for k in changed))
         self.agent.submit("R1 예산은 50만원 이하로")
         for key in changed:
@@ -143,3 +154,29 @@ class CorrectionTargeting(unittest.TestCase):
             agent.tick()
             self.assertEqual(["id", "name"], state().get("csv.regular").value)
             self.assertEqual(kept, {k: state().get(k).to_dict() for k in kept})
+
+
+class SingleOpenRequest(unittest.TestCase):
+    def test_mismatched_id_waits_across_restart(self):
+        for closed in (False, True):
+            with self.subTest(closed=closed), tempfile.TemporaryDirectory() as path:
+                agent = Agent(path, llm="offline", decision="local", lang="ko")
+                if closed:
+                    agent.submit("대구 출장 일정 짜줘")
+                    agent.stop_tasks("1")
+                agent.submit("부산 출장 일정 짜줘")
+                task, = agent.open_tasks()
+                branches = ["main", task.branch]
+                if closed:
+                    branches.append("cancelled/req/1")
+                before = [agent.repo.rev(b) for b in branches]
+                wrong = "R1" if closed else "R99"
+                agent.submit(wrong + " 예산은 50만원 이하로")
+                self.assertIsNotNone(agent.pending)
+                agent = Agent(path, llm="offline", decision="local", lang="ko")
+                agent.submit(wrong)
+                self.assertIsNotNone(agent.pending)
+                self.assertEqual(before, [agent.repo.rev(b) for b in branches])
+                agent.submit(f"R{task.n}")
+                self.assertIsNone(agent.pending)
+                self.assertEqual("50만원", agent.repo.read_state(task.branch).get("constraint.budget").value)
