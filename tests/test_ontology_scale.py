@@ -1,4 +1,5 @@
 """Offline graph and stale-result regressions."""
+import random
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,6 +16,19 @@ def chain(size):
 
 
 class GraphTests(unittest.TestCase):
+    def test_held_matches_per_candidate_search_after_mutation(self):
+        rng = random.Random(8)
+        ids = ["z.b", "a", "z.a", "z.a.n", "last"]
+        state = State(Claim(cid, DECISION) for cid in ids)
+        for _ in range(500):
+            for c in state:
+                c.depends_on[:] = rng.sample(ids + ["z.*", "z.a.*", "missing"], rng.randrange(4))
+                c.status = rng.choice(["conflict", "conflict", "confirmed"])
+                c.alternatives[:] = [1, 2][:rng.choice([1, 2, 2])]
+            candidates = [c.id for c in state if c.status == "conflict" and len(c.alternatives) >= 2]
+            roots = [cid for cid in candidates if not state.bases([cid], set(candidates) - {cid})]
+            self.assertEqual([c.id for c in state.held()], roots or candidates)
+
     def test_resolved_edges_and_diagnostic_order(self):
         state = State([Claim("out", DECISION, depends_on=["src.*", "meter", "src.b", "absent"]),
                        Claim("src.b", FINDING, depends_on=["src.a", "meter"]),

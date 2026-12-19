@@ -788,13 +788,42 @@ def cmd_log(args) -> int:
     return 0
 
 
+def _audit_snapshot(repo, ref):
+    from .ontology import STATE_FILE, State
+    row = dict(ref=ref, sha=None, ok=False, missing=None, cycles=None, held=None)
+    try:
+        if not ref or ref.startswith("-"):
+            raise ValueError("invalid ref")
+        sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
+        row["sha"] = sha
+        state = State.from_yaml(repo.git("cat-file", "blob", f"{sha}:{STATE_FILE}"), strict=True)
+        row.update(state.audit_dependencies(include_redundant=False))
+        row["held"] = [claim.id for claim in state.held()]
+    except (RuntimeError, ValueError, TypeError) as exc:
+        row["error"] = str(exc)
+    return row
+
+
 def cmd_state(args) -> int:
     from .agent import DEFAULT_POLICY, _policy
     repo = _existing_repo(args.repo)
-    if repo is None or not repo.rev("main"):
+    if repo is None or (not args.audit and not repo.rev("main")):
         print(f"goa state: no conversation repository at {args.repo}", file=sys.stderr)
         return 1
-    ref = args.ref or "main"
+    refs = args.ref or ["main"]
+    if args.audit:
+        rows = [_audit_snapshot(repo, ref) for ref in refs]
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False))
+        else:
+            for row in rows:
+                detail = row.get("error") or f"missing={row['missing']} cycles={row['cycles']} held={row['held']}"
+                print(f"{row['ref']} {row['sha'] or '-'} {detail}")
+        return int(any(not row["ok"] for row in rows))
+    if len(refs) > 1:
+        print("goa state: repeated --ref requires --audit", file=sys.stderr)
+        return 1
+    ref = refs[0] or "main"
     if ref.startswith("-"):
         print(f"goa state: invalid ref {ref!r}", file=sys.stderr)
         return 1
@@ -994,7 +1023,8 @@ def main(argv=None) -> int:
     lg.set_defaults(fn=cmd_log)
     st = sub.add_parser("state", help="inspect ontology claims, branches, and policy at a ref or commit")
     st.add_argument("--repo", default=".goa")
-    st.add_argument("--ref", default="main", help="branch or commit sha to inspect (default: main)")
+    st.add_argument("--audit", action="store_true", help="audit dependencies at each requested ref")
+    st.add_argument("--ref", action="append", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)
     rs = sub.add_parser("resume", help="list earlier conversations; goa resume <number> opens one in the terminal UI")
