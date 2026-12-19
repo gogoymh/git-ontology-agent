@@ -693,14 +693,17 @@ class Agent:
                 if claims:
                     self.clock += 1
                     redo = [c.id for c in claims if state.get(c.id) is not None and state.get(c.id).status == INVALID]
-                    new_facts: List[Tuple[str, str, Any]] = []
+                    new_results: List[Claim] = []
                     for c in claims:
                         prev = state.get(c.id)
                         if c.type in (FINDING, DECISION) and c.status == CONFIRMED:
                             if prev is None or prev.status != CONFIRMED or prev.value != c.value:
-                                new_facts.append((c.type, c.label or c.id, c.value))
+                                new_results.append(c)
                         c.at = self.clock
                         state.put(c)
+                    stale = state.invalidate_stale_results()
+                    new_facts = [(c.type, c.label or c.id, c.value) for c in new_results
+                                 if state.get(c.id) is c]
                     main = next((c for c in claims if c.type != PROGRESS), claims[0])
                     verb = "redo" if main.id in redo else {FINDING: "find", DECISION: "decide"}.get(main.type, "update")
                     subject = f"{main.id}: {verb} ({_short(main.value)})"
@@ -743,6 +746,8 @@ class Agent:
                             out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha))
                         elif step_text:
                             _log.debug("suppressing duplicate step interim for %s: %s", task.branch, step_text)
+                    if stale and any(c.id in stale for c in claims):
+                        outcome_info = _stale_outcome(stale)
                     if outcome_info.get("status") in ("stalled", "budget_exhausted", "failed"):
                         out += self._stop_incomplete(task, state, outcome_info, sha)
                     else:
@@ -1332,6 +1337,7 @@ class Agent:
         try:
             with cancel_scope(token):
                 merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
+                stale = merged.invalidate_stale_results()
                 to_check = _checks_for_merge(base_state, branch_state, merged, reqs)
                 checks_disabled = (
                     self._checker is verify.run_check
@@ -1411,6 +1417,8 @@ class Agent:
                     task.verification_status = "stale"
                     self._progressed = True
                     return []
+            if stale and set(stale).difference(merged.dependents(c.id for c in merged.held())):
+                return self._stop_incomplete(task, branch_state, _stale_outcome(stale), branch_head)
             failed = [(c, r) for c, r in check_results if not r.ok]
             if failed:
                 payload = [{"id": c.id, "command": r.command, "returncode": r.returncode,
@@ -1549,6 +1557,12 @@ class Agent:
         if isinstance(task.skill, UnownedSkill):
             return None
         issues = state.unresolved_issues()
+        if issues["invalid"] and state.held():
+            # Unrelated requests may finish while a previous merge awaits a choice.
+            base = self.repo.read_state(task.base)
+            deferred = set(base.dependents(c.id for c in base.held()))
+            issues["invalid"] = [cid for cid in issues["invalid"]
+                                 if cid not in deferred or not state.get(cid).same(base.get(cid))]
         pending_items = task.skill.pending(state)
         if issues["invalid"] or issues["in_progress"] or pending_items:
             reasons: List[str] = []
@@ -1601,7 +1615,7 @@ class Agent:
                     if c.id in own and c.type == FINDING and c.status == CONFIRMED]
         prov = []
         for c in merged:
-            if c.from_ in reqs and c.from_ not in first and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
+            if c.status != INVALID and c.from_ in reqs and c.from_ not in first and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
                 prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
@@ -2044,6 +2058,11 @@ def _outcome_from_state(state: State) -> Dict[str, Any]:
         return data if isinstance(data, dict) else {}
     except ValueError:
         return {}
+
+
+def _stale_outcome(ids: List[str]) -> Dict[str, Any]:
+    return {"status": "stalled", "reason": "unresolved dependencies for " + ", ".join(ids),
+            "remaining": ids}
 
 
 def _checks_for_merge(base: State, branch: State, merged: State, reqs: Sequence[str]) -> List[Claim]:
