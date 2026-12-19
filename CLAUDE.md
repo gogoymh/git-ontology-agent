@@ -55,3 +55,6 @@ Git Ontology Agent(GOA)의 기획 의도는 루트의 `Git Ontology Agent.html`(
 이 프로젝트에서 기획이나 구현 작업을 할 때는 아래 PRD 문서를 함께 읽고 기준을 따르세요.
 - [git ontology agent 강화하기](docs/prd/git-ontology-agent-강화하기.md) (`docs/prd/git-ontology-agent-강화하기.md`)
 <!-- preconquer:prd:end -->
+## 유저 메모리
+
+작업 전에는 루트의 `MEMORY.md`를 읽는다. 이후 작업에도 적용할 사용자 선호나 GOA 개발 관례를 확인하면 관련 항목을 갱신하고 Git에 커밋한다. 첫 줄은 그대로 두고 오래된 항목을 정리해 100줄 미만으로 유지한다.
