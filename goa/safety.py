@@ -103,14 +103,15 @@ def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
     """Detect post-merge semantic conflicts even when git text merge succeeded cleanly.
 
     Checks for:
-    - Confirmed decisions whose upstream dependency is now invalid or superseded without recomputation.
+    - Confirmed findings and decisions with an invalid or conflicting direct dependency.
     - Contradictory constraints/decisions (e.g., 'exclude X' alongside a decision explicitly including X).
     """
     conflicts: List[Dict[str, Any]] = []
+    targets = state.dependency_targets()
     for c in state:
         if c.type not in (DECISION, FINDING) or c.status != CONFIRMED:
             continue
-        for dep in c.depends_on:
+        for dep in dict.fromkeys(cid for pattern in c.depends_on for cid in targets(pattern)):
             target = state.get(dep)
             if target is not None and target.status in ("invalid", "conflict"):
                 conflicts.append({

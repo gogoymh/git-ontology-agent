@@ -78,8 +78,12 @@ def fsck(path):
 
 def setUpModule():
     _LONG["dir"] = tempfile.mkdtemp(prefix="goa-pack-long-")
+    _LONG["short"] = os.path.join(_LONG["dir"], "short")
+    talk(_LONG["short"], 2, open_one=True)
     _LONG["path"] = os.path.join(_LONG["dir"], "conv")
-    talk(_LONG["path"], 22, open_one=True)
+    shutil.copytree(_LONG["short"], _LONG["path"])
+    # Keep merged and open requests, then cross the real packing threshold with unique blobs.
+    blobs(Repo(_LONG["path"]), 0, packfile.LOOSE_LIMIT + 1 - len(loose(_LONG["path"])))
 
 
 def tearDownModule():
@@ -170,10 +174,15 @@ class Threshold(Case):
 class GitAccepts(Case):
     """git takes the pack and the index Python wrote for its own."""
 
+    def conversation(self):
+        path = os.path.join(self.dir, "conv")
+        shutil.copytree(_LONG["short"], path)
+        return path
+
     def packed(self):
-        path = self.long()
+        path = self.conversation()
         self.listed = git(path, "cat-file", "--batch-all-objects", "--batch-check").decode().splitlines()
-        self.assertEqual(Repo(path).pack_loose(opening=True), len(self.listed))
+        self.assertEqual(packfile.pack_loose(os.path.join(path, ".git"), 0), len(self.listed))
         (idx,) = indexes(path)
         return path, idx
 
@@ -228,7 +237,7 @@ class GitAccepts(Case):
         self.assert_fsck(path)
 
     def test_git_gc_holds_off_while_python_holds_gc_pid(self):
-        path = self.long()
+        path = self.conversation()
         lock = packfile._gc_lock(os.path.join(path, ".git"))
         self.assertIsNone(packfile._gc_lock(os.path.join(path, ".git")))  # a second Python packer holds off too
         res = subprocess.run(["git", "-C", path, "gc", "-q"], capture_output=True, text=True,
