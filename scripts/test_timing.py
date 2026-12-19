@@ -145,7 +145,9 @@ def main(argv=None):
 
     ok = True
     if not result.wasSuccessful():
-        print("test_timing: FAILED (failures=%d, errors=%d)" % (len(result.failures), len(result.errors)), file=sys.stderr)
+        failed = ", ".join(test.id() for test, _ in result.failures + result.errors)
+        print("test_timing: FAILED (failures=%d, errors=%d): %s" % (len(result.failures), len(result.errors), failed),
+              file=sys.stderr)
         ok = False
     if slow:
         print("test_timing: FAILED, %d module(s) over %.1fs: %s" % (
