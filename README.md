@@ -309,6 +309,18 @@ goa resume                                    # earlier conversations; goa resum
 
 The engine is Python 3.9+ with zero dependencies, standard library only. Answers follow your system language (`--lang ko`, `--lang en`, ...). As a library: `Agent(".goa", llm=..., decision=...)` with `submit()`, `tick()` and `run()`; add skills by subclassing `goa.skills.Skill`.
 
+### Auditing committed state
+
+Use `goa state --repo PATH --audit --ref main --history 100` to inspect up to
+100 committed snapshots along the first-parent history, newest first. The audit
+pins the starting commit and leaves refs unchanged. Omit `--history` to audit
+one snapshot or repeat `--ref` to inspect snapshots in the supplied order.
+Add `--json` for a row per snapshot. Exit status 0 means every row passed.
+Status 1 means a ref or state could not be read, dependencies are missing or
+cyclic, or a confirmed Finding or Decision depends on an invalid or conflicting
+input. The `stale` list identifies those confirmed results. A held conflict
+alone does not fail the audit.
+
 ## Terminal UI
 
 `goa` on a terminal opens a React UI built with [Ink](https://github.com/vadimdemedes/ink), the approach Claude Code takes. It runs the engine as a child process and draws what the engine reports.

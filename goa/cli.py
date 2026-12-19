@@ -788,22 +788,6 @@ def cmd_log(args) -> int:
     return 0
 
 
-def _audit_snapshot(repo, ref):
-    from .ontology import STATE_FILE, State
-    row = dict(ref=ref, sha=None, ok=False, missing=None, cycles=None, held=None)
-    try:
-        if not ref or ref.startswith("-"):
-            raise ValueError("invalid ref")
-        sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
-        row["sha"] = sha
-        state = State.from_yaml(repo.git("cat-file", "blob", f"{sha}:{STATE_FILE}"), strict=True)
-        row.update(state.audit_dependencies(include_redundant=False))
-        row["held"] = [claim.id for claim in state.held()]
-    except (RuntimeError, ValueError, TypeError) as exc:
-        row["error"] = str(exc)
-    return row
-
-
 def cmd_state(args) -> int:
     from .agent import DEFAULT_POLICY, _policy
     repo = _existing_repo(args.repo)
@@ -811,13 +795,17 @@ def cmd_state(args) -> int:
         print(f"goa state: no conversation repository at {args.repo}", file=sys.stderr)
         return 1
     refs = args.ref or ["main"]
+    if args.history is not None and (not args.audit or len(refs) != 1 or args.history < 1):
+        print("goa state: --history requires --audit, one ref and a positive count", file=sys.stderr)
+        return 1
     if args.audit:
-        rows = [_audit_snapshot(repo, ref) for ref in refs]
+        from .snapshot_audit import audit_snapshots
+        rows = audit_snapshots(repo, refs, args.history)
         if args.json:
             print(json.dumps(rows, ensure_ascii=False))
         else:
             for row in rows:
-                detail = row.get("error") or f"missing={row['missing']} cycles={row['cycles']} held={row['held']}"
+                detail = row.get("error") or f"missing={row['missing']} cycles={row['cycles']} held={row['held']} stale={row['stale']}"
                 print(f"{row['ref']} {row['sha'] or '-'} {detail}")
         return int(any(not row["ok"] for row in rows))
     if len(refs) > 1:
@@ -1023,6 +1011,7 @@ def main(argv=None) -> int:
     lg.set_defaults(fn=cmd_log)
     st = sub.add_parser("state", help="inspect ontology claims, branches, and policy at a ref or commit")
     st.add_argument("--repo", default=".goa")
+    st.add_argument("--history", type=int, help="audit up to N first-parent commits, newest first")
     st.add_argument("--audit", action="store_true", help="audit dependencies at each requested ref")
     st.add_argument("--ref", action="append", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
