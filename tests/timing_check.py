@@ -60,7 +60,7 @@ def slow():
         # A failing test fails the run even when everything is fast.
         (t / "test_fast.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.fail('boom')\n")
         res = run("--top", str(tmp), "--limit", "30")
-        if res.returncode == 0 or "boom" not in res.stderr:
+        if res.returncode == 0 or "boom" not in res.stderr or "tests.test_fast.T.test_ok" not in res.stderr.splitlines()[-1]:
             fail("a failing test did not fail the run", res)
         # An import error fails too.
         (t / "test_broken.py").write_text("import no_such_module_goa\n")

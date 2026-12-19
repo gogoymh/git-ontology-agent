@@ -208,7 +208,7 @@ class Connections(Isolated):
         os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-secret"
         conns = connect.connections(READY)
         self.assertEqual([c["id"] for c in conns],
-                         ["claude-code", "codex", "openrouter", "anthropic", "openai", "gemini", "xai", "meta", "offline"])
+                         ["claude-code", "codex", "openrouter", "anthropic", "openai", "gemini", "xai", "meta", "opengateway", "offline"])
         self.assertEqual([c["kind"] for c in conns[:3]], ["sign-in", "sign-in", "api-key"])
         self.assertEqual(conns[0]["detail"], "Claude Max subscription · Claude Code")
         self.assertEqual([c["ready"] for c in conns[2:4]], [True, False])

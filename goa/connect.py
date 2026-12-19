@@ -20,7 +20,8 @@ _log = log.get("connect")
 # (spec, label, key variable), in the order `auto` tries them
 API_KEYS = [("openrouter", "OpenRouter", "OPENROUTER_API_KEY"), ("anthropic", "Anthropic", "ANTHROPIC_API_KEY"),
             ("openai", "OpenAI", "OPENAI_API_KEY"), ("gemini", "Gemini", "GEMINI_API_KEY"),
-            ("xai", "xAI", "XAI_API_KEY"), ("meta", "Meta Llama", "LLAMA_API_KEY")]
+            ("xai", "xAI", "XAI_API_KEY"), ("meta", "Meta Llama", "LLAMA_API_KEY"),
+            ("opengateway", "OpenGateway", "OPENGATEWAY_API_KEY")]
 SIGN_INS = [("claude-code", "Claude", "claude", "Claude Code"), ("codex", "Codex", "codex", "Codex CLI")]
 
 
@@ -89,8 +90,8 @@ def _decision_for(llm: str) -> str:
     provider = llm.split(":", 1)[0]
     if provider == "offline":
         return "local"
-    if provider == "openrouter":
-        return "openrouter"          # Jev through OpenRouter's Decisions API, same key
+    if provider in ("openrouter", "opengateway"):
+        return provider
     return f"llm:{llm}"             # judge with the same model the user connected
 
 

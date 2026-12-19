@@ -15,7 +15,7 @@ from goa.llm import DEFAULT_MODELS
 from goa.respond import RULES
 
 LLMS = sorted(DEFAULT_MODELS)
-DECISION_SPECS = ["typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "llm:anthropic", "local"]
+DECISION_SPECS = ["typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "opengateway", "llm:anthropic", "local"]
 EXPECT = {  # scenario -> phrases the last answer must carry (same as the offline spec output)
     "budget": ["Hotel A (2 nights, ₩180,000)", "total ₩460,000 (within the ₩500,000 budget)",
                "came from your second request"],

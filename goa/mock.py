@@ -27,7 +27,7 @@ from .skills import CalendarSkill, TripSkill
 _log = log.get("mock")
 
 FAKE_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "LLAMA_API_KEY",
-             "OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "AIMLAPI_API_KEY", "CLOUDFLARE_ACCOUNT_ID",
+             "OPENGATEWAY_API_KEY", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "AIMLAPI_API_KEY", "CLOUDFLARE_ACCOUNT_ID",
              "CLOUDFLARE_API_TOKEN")
 
 
@@ -49,7 +49,7 @@ class Simulator:
             system, prompt = _chat(body)
             text, role = self.think(system, prompt)
             provider = {"api.openai.com": "openai", "api.x.ai": "xai", "api.llama.com": "meta",
-                        "openrouter.ai": "openrouter"}.get(host, host)
+                        "apis.opengateway.ai": "opengateway", "openrouter.ai": "openrouter"}.get(host, host)
             reply: Dict[str, Any] = {"choices": [{"message": {"role": "assistant", "content": text}}]}
             if host == "api.llama.com":
                 reply = {"completion_message": {"role": "assistant", "content": {"type": "text", "text": text}}}
@@ -68,7 +68,7 @@ class Simulator:
         elif path.endswith("/v1/decisions") and host == "api.openai.com":
             provider, role, reply = "openai", "decision", self._openai_decisions(body)
         elif path.endswith("/decisions") or host == "api.typesafe.ai" or path.endswith("/systemone"):
-            provider = {"openrouter.ai": "openrouter", "api.aimlapi.com": "aimlapi"}.get(host, "typesafe")
+            provider = {"apis.opengateway.ai": "opengateway", "openrouter.ai": "openrouter", "api.aimlapi.com": "aimlapi"}.get(host, "typesafe")
             role = "decision"
             answers = self.decide(body["state"], body["questions"])
             reply = {"model": body.get("model"),
