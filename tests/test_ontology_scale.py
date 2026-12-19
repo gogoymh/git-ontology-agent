@@ -15,6 +15,14 @@ def chain(size):
 
 
 class GraphTests(unittest.TestCase):
+    def test_resolved_edges_and_diagnostic_order(self):
+        state = State([Claim("out", DECISION, depends_on=["src.*", "meter", "src.b", "absent"]),
+                       Claim("src.b", FINDING, depends_on=["src.a", "meter"]),
+                       Claim("src.a", FINDING), Claim("meter", "Progress", depends_on=["out"])])
+        self.assertEqual(state.audit_dependencies(), dict(
+            ok=False, missing=[("out", "absent")], cycles=[],
+            redundant=[("out", "src.a"), ("out", "meter")]))
+
     def test_reverse_chain(self):
         self.assertEqual(chain(1050).audit_dependencies(),
                          dict(ok=True, missing=[], redundant=[], cycles=[]))

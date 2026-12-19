@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, log, oauth, recent, tuning, verify
-from .correction import target_id, csv_email_scopes
+from .correction import REQUEST_ID, target_id, csv_email_scopes
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
@@ -577,8 +578,10 @@ class Agent:
                                   source_ref="main")]
             return self._start(text, self.n, independent=False)[1]
         target, rel, conf, probed = self._judge(text, open_)
-        if len(open_) > 1 and rel in ("k1", "k2") and (
-                target is None or conf < self.policy["relation_confidence"]):
+        wrong_id = len(open_) == 1 and any(
+            number != str(open_[0].n) for number in re.findall(REQUEST_ID, text.casefold()))
+        ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
+        if rel in ("k1", "k2") and (wrong_id or ambiguous):
             candidates = {str(t.n): [t.title, t.text] for t in open_}
             return self._ask_target({"n": self.n, "text": text, "target": None,
                                      "rel": rel, "confidence": conf, "candidates": candidates})
