@@ -445,6 +445,8 @@ python3 scripts/benchmark.py --compare            # run and compare with benchma
 python3 scripts/benchmark.py --write-baseline     # record a new baseline after an intended change
 python3 scripts/benchmark.py --compare-files old.json new.json   # compare two saved results
 python3 scripts/benchmark.py --suite merge --case <id> --json    # reproduce one case
+python3 scripts/benchmark_ontology_scale.py --base dc2c516       # compare five CPU samples on reverse chains
+python3 -m unittest tests.test_ontology_scale -q                  # graph diagnostics and stale-answer regressions
 ```
 
 A regression prints the metric, suspect modules and the exact command to reproduce it. Latency is recorded on both the wall clock and CPU time (process plus git children), and judged on CPU time when both results have it (defaults allow no accuracy drop and up to +50% and +50 ms on p50).
