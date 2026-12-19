@@ -197,15 +197,20 @@ class State:
             return (pattern,) if pattern in self.claims else ()
         return targets
 
-    def invalidate_stale_results(self) -> List[str]:
-        """Hold confirmed results downstream of unresolved inputs, excluding archived paths."""
+    def stale_results(self) -> List[str]:
+        """Find confirmed results downstream of unresolved inputs, excluding archived paths."""
         sources = [c.id for c in self if c.status in (INVALID, CONFLICT)]
         stale = []
         for cid in self.dependents(sources, keep=(c.id for c in self if c.status == SUPERSEDED)):
             c = self.claims[cid]
             if c.type in (DECISION, FINDING) and c.status == CONFIRMED:
-                self.put(replace(c, status=INVALID))
                 stale.append(cid)
+        return stale
+
+    def invalidate_stale_results(self) -> List[str]:
+        stale = self.stale_results()
+        for cid in stale:
+            self.put(replace(self.claims[cid], status=INVALID))
         return stale
 
     def bases(self, ids: Iterable[str], origins: Iterable[str]) -> List[str]:
