@@ -82,6 +82,7 @@
   "tests.test_stage2_execution": 2.0,
   "tests.test_stage3_analysis_review": 1.0,
   "tests.test_stage4_intent_incremental": 2.0,
+  "tests.test_state_audit": 2.0,
   "tests.test_stage5_safety": 2.0,
   "tests.test_stage6_runtime": 1.0,
   "tests.test_stage7_eval": 11.0,

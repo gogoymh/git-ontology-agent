@@ -236,8 +236,32 @@ class State:
         A conflict that depends (through any claim) on another one is settled by redoing it once
         that one is picked, so only the roots are asked. With every conflict in a cycle, all are."""
         held = [c for c in self if c.status == CONFLICT and len(c.alternatives) >= 2]
-        ids = {c.id for c in held}
-        roots = [c for c in held if not self.bases([c.id], ids - {c.id})]
+        if len(held) < 2:
+            return held
+        # Travel from conflicts to dependents. Two distinct origins suffice:
+        # at least one of them differs from any candidate's own ID.
+        reverse = defaultdict(list)
+        for claim in self:
+            for pattern in claim.depends_on:
+                reverse[pattern].append(claim.id)
+        reached = defaultdict(set)
+        expanded = defaultdict(set)
+        frontier = deque((c.id, c.id) for c in held)
+
+        def first_visit(index, key, origin):
+            sources = index[key]
+            if len(sources) == 2 or origin in sources:
+                return False
+            sources.add(origin)
+            return True
+
+        while frontier:
+            cid, origin = frontier.popleft()
+            if first_visit(reached, cid, origin):
+                for pattern in (cid, *_wildcards(cid)):
+                    if pattern in reverse and first_visit(expanded, pattern, origin):
+                        frontier.extend((target, origin) for target in reverse[pattern])
+        roots = [c for c in held if reached[c.id] == {c.id}]
         return roots or held
 
     def invalidate(self, changed: Iterable[str], keep: Iterable[str] = ()) -> List[str]:
@@ -320,7 +344,7 @@ class State:
             "unverified": unverified,
         }
 
-    def audit_dependencies(self) -> Dict[str, Any]:
+    def audit_dependencies(self, *, include_redundant: bool = True) -> Dict[str, Any]:
         """Detect missing dependency targets, circular dependencies, and redundant transitive edges."""
         targets = self.dependency_targets()
         missing: List[Tuple[str, str]] = []
@@ -362,6 +386,9 @@ class State:
                     color[nxt] = 1
                     path.append(nxt)
                     edges.append(iter(adj[nxt]))
+
+        if not include_redundant:
+            return dict(missing=missing, cycles=cycles, ok=not missing and not cycles)
 
         # Redundant transitive edges: A -> B where A can reach B via another direct dep C != B
         redundant: List[Tuple[str, str]] = []
@@ -446,13 +473,35 @@ class State:
         return "\n".join(lines) + "\n"
 
     @classmethod
-    def from_yaml(cls, text: str) -> "State":
-        claims = []
-        for line in text.splitlines():
+    def from_yaml(cls, text: str, *, strict: bool = False) -> "State":
+        state = cls()
+        for number, line in enumerate(text.splitlines(), 1):
             line = line.strip()
             if line.startswith("- "):
-                claims.append(Claim.from_dict(json.loads(line[2:])))
-        return cls(claims)
+                record = json.loads(line[2:])
+                if strict and not isinstance(record, dict):
+                    raise ValueError(f"expected a claim object on line {number}")
+                claim = Claim.from_dict(record)
+                if strict:
+                    if not isinstance(claim.id, str) or not claim.id or claim.id in state.claims:
+                        raise ValueError(f"invalid or duplicate claim ID on line {number}")
+                    if not isinstance(claim.depends_on, list) or not all(
+                            isinstance(dep, str) and dep for dep in claim.depends_on):
+                        raise ValueError(f"invalid dependencies on line {number}")
+                    for key in ("from", "label", "corrects", "check", "evidence", "source_ref", "verified_at"):
+                        if key in record and not isinstance(record[key], str):
+                            raise ValueError(f"invalid {key} on line {number}")
+                    if (type(claim.at) is not int or type(claim.noted) is not bool
+                            or type(claim.confidence) not in (int, float)):
+                        raise ValueError(f"invalid claim metadata on line {number}")
+                    if not isinstance(claim.alternatives, list):
+                        raise ValueError(f"invalid alternatives on line {number}")
+                state.put(claim)
+            elif strict and line and not line.startswith("#"):
+                raise ValueError(f"invalid state record on line {number}")
+        if strict and not state and text.strip() != cls().to_yaml().strip():
+            raise ValueError("missing serialized state")
+        return state
 
 
 # --- merge ------------------------------------------------------------------
