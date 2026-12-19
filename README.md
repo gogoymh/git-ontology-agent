@@ -313,12 +313,13 @@ The engine is Python 3.9+ with zero dependencies, standard library only. Answers
 
 Use `goa state --repo PATH --audit --ref main --history 100` to inspect up to
 100 committed snapshots along the first-parent history, newest first. The audit
-pins the starting commit and leaves refs unchanged. Omit `--history` to audit
-one snapshot or repeat `--ref` to inspect snapshots in the supplied order.
+pins each starting commit and leaves refs unchanged. Repeat `--ref` to inspect
+histories in the supplied order. Each multi-ref row identifies the requested
+ref and the snapshot SHA. Omit `--history` to inspect just the tips.
 Add `--json` for a row per snapshot. Exit status 0 means every row passed.
 Status 1 means a ref or state could not be read, dependencies are missing or
 cyclic, or a confirmed Finding or Decision depends on an invalid or conflicting
-input. The `stale` list identifies those confirmed results. A held conflict
+input or an in-progress Finding. The `stale` list identifies those confirmed results. A held conflict
 alone does not fail the audit.
 
 ## Terminal UI

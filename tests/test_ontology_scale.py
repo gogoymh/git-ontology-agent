@@ -37,6 +37,15 @@ class GraphTests(unittest.TestCase):
             ok=False, missing=[("out", "absent")], cycles=[],
             redundant=[("out", "src.a"), ("out", "meter")]))
 
+    def test_shared_patterns_preserve_cycle_paths_and_missing_order(self):
+        state = State([Claim("root", FINDING, depends_on=["src.*", "src.sub.*"]),
+                       Claim("src.sub.a", FINDING, depends_on=["src.*", "root"]),
+                       Claim("src.b", FINDING, depends_on=["src.sub.*", "src.sub.a"]),
+                       Claim("only.one", FINDING, depends_on=["only.*", "lost"])])
+        self.assertEqual(state.audit_dependencies(include_redundant=False), dict(
+            ok=False, missing=[("only.one", "only.*"), ("only.one", "lost")],
+            cycles=[["src.sub.a", "src.b", "src.sub.a"], ["root", "src.sub.a", "root"]]))
+
     def test_reverse_chain(self):
         self.assertEqual(chain(1050).audit_dependencies(),
                          dict(ok=True, missing=[], redundant=[], cycles=[]))
@@ -63,6 +72,8 @@ class GraphTests(unittest.TestCase):
         for stage, status, pattern, typ in (
             ("step", "conflict", "source.*", FINDING),
             ("step", INVALID, "source.item", DECISION),
+            ("step", "in_progress", "source.item", FINDING),
+            ("merge", "in_progress", "source.*", DECISION),
             ("merge", INVALID, "source.*", DECISION),
         ):
             with self.subTest(stage=stage, status=status), TemporaryDirectory() as path:

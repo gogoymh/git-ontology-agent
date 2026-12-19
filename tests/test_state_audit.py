@@ -71,8 +71,9 @@ class SnapshotAudit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             repo = Repo(path)
             repo.ensure_main()
-            for source_status in ("invalid", "conflict"):
-                state = State([Claim("src.budget", DECISION, status=source_status),
+            for kind, source_status in ((DECISION, "invalid"), (DECISION, "conflict"),
+                                        ("Finding", "in_progress")):
+                state = State([Claim("src.budget", kind, status=source_status),
                                Claim("estimate", "Finding", depends_on=["src.*"]),
                                Claim("plan", DECISION, depends_on=["estimate"]),
                                Claim("archive", DECISION, status="superseded", depends_on=["estimate"]),
@@ -94,6 +95,30 @@ class SnapshotAudit(unittest.TestCase):
                         self.assertIn("plan", output.getvalue())
                 self.assertEqual(repo.git("show-ref"), before)
 
+    def test_shared_histories(self):
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            base = repo.ensure_main()
+            branches = [f"req/{i}" for i in range(10)]
+            state = State([Claim("item", DECISION)])
+            for ref in branches:
+                repo.git("update-ref", f"refs/heads/{ref}", base)
+            tips = {ref: repo.commit_state(ref, state, ref, {}) for ref in branches}
+            refs = [*branches[:3], "unknown", *branches[3:], branches[0]]
+            expected = [(ref, sha) for ref in refs
+                        for sha in ([tips[ref], base] if ref in tips else [None])]
+            original = repo.git("show-ref")
+            output = io.StringIO()
+            args = [arg for ref in refs for arg in ("--ref", ref)]
+            with patch.object(State, "from_yaml", wraps=State.from_yaml) as parse, redirect_stdout(output):
+                code = main(["state", "--repo", path, "--audit", "--history", "2", "--json", *args])
+            rows = json.loads(output.getvalue())
+            self.assertEqual(code, 1)
+            self.assertEqual([(r["ref"], r["sha"]) for r in rows], expected)
+            self.assertEqual([r["ref"] for r in rows if not r["ok"]], ["unknown"])
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual(repo.git("show-ref"), original)
+
     def test_history_pins_tip_before_ref_moves(self):
         with tempfile.TemporaryDirectory() as path:
             repo = Repo(path)
@@ -110,7 +135,9 @@ class SnapshotAudit(unittest.TestCase):
             with patch.object(Repo, "git", move_before_walk), redirect_stdout(output):
                 code = main(["state", "--repo", path, "--audit", "--history", "100", "--json"])
             self.assertEqual(code, 0)
-            self.assertEqual([r["sha"] for r in json.loads(output.getvalue())], [tip, initial])
+            rows = json.loads(output.getvalue())
+            self.assertEqual([r["sha"] for r in rows], [tip, initial])
+            self.assertEqual([r["ref"] for r in rows], [tip, initial])
             self.assertEqual(repo.git("rev-parse", "main"), initial)
 
     def test_invalid_utf8_fails_only_its_snapshot(self):
@@ -124,7 +151,7 @@ class SnapshotAudit(unittest.TestCase):
             output = io.StringIO()
             with redirect_stdout(output):
                 code = main(["state", "--repo", path, "--audit", "--json",
-                             "--ref", bad, "--ref", "main"])
+                             "--history", "1", "--ref", bad, "--ref", "main"])
             self.assertEqual(code, 1)
             failed, passed = json.loads(output.getvalue())
             self.assertFalse(failed["ok"])

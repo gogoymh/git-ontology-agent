@@ -199,7 +199,8 @@ class State:
 
     def stale_results(self) -> List[str]:
         """Find confirmed results downstream of unresolved inputs, excluding archived paths."""
-        sources = [c.id for c in self if c.status in (INVALID, CONFLICT)]
+        sources = [c.id for c in self if c.status in (INVALID, CONFLICT)
+                   or (c.type == FINDING and c.status == IN_PROGRESS)]
         stale = []
         for cid in self.dependents(sources, keep=(c.id for c in self if c.status == SUPERSEDED)):
             c = self.claims[cid]
@@ -353,32 +354,51 @@ class State:
         """Detect missing dependency targets, circular dependencies, and redundant transitive edges."""
         targets = self.dependency_targets()
         missing: List[Tuple[str, str]] = []
-        adj: Dict[str, List[str]] = {}
+        patterns: Dict[str, List[str]] = {}
         for c in self:
             if c.type == PROGRESS:
                 continue
-            resolved: List[str] = []
+            patterns[c.id] = c.depends_on
             for pat in c.depends_on:
-                if pat.endswith(".*"):
-                    matches = [k for k in targets(pat) if k != c.id]
-                    if not matches:
-                        missing.append((c.id, pat))
-                    resolved.extend(matches)
-                else:
-                    if pat not in self.claims:
-                        missing.append((c.id, pat))
-                    else:
-                        resolved.append(pat)
-            adj[c.id] = list(dict.fromkeys(resolved))
+                matches = targets(pat)
+                if not matches or (pat.endswith(".*") and len(matches) == 1 and matches[0] == c.id):
+                    missing.append((c.id, pat))
+
+        finished_patterns = set()
+
+        def neighbors(node):
+            seen = set()
+            for pat in patterns[node]:
+                wildcard = pat.endswith(".*")
+                if wildcard and pat in finished_patterns:
+                    continue
+                complete = True
+                for cid in targets(pat):
+                    if not (wildcard and cid == node) and cid not in seen:
+                        seen.add(cid)
+                        yield cid
+                    # After yielding, DFS has finished every newly visited child.
+                    # An active ancestor (including self) may still form a later cycle.
+                    if wildcard and color.get(cid) == 1:
+                        complete = False
+                if wildcard and complete and not include_redundant:
+                    finished_patterns.add(pat)
 
         # Cycle detection via DFS
         cycles: List[List[str]] = []
         color: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-        for root in adj:
+        if include_redundant:
+            # Detailed diagnostics reuse the resolved edges for reachability below.
+            adj = {node: list(neighbors(node)) for node in patterns}
+            def edges_from(node):
+                return iter(adj[node])
+        else:
+            edges_from = neighbors
+        for root in patterns:
             if root in color:
                 continue
             path = [root]
-            edges = [iter(adj[root])]
+            edges = [edges_from(root)]
             color[root] = 1
             while edges:
                 nxt = next(edges[-1], None)
@@ -387,10 +407,10 @@ class State:
                     color[path.pop()] = 2
                 elif color.get(nxt) == 1:
                     cycles.append(path[path.index(nxt):] + [nxt])
-                elif nxt in adj and nxt not in color:
+                elif nxt in patterns and nxt not in color:
                     color[nxt] = 1
                     path.append(nxt)
-                    edges.append(iter(adj[nxt]))
+                    edges.append(edges_from(nxt))
 
         if not include_redundant:
             return dict(missing=missing, cycles=cycles, ok=not missing and not cycles)

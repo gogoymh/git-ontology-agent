@@ -76,17 +76,32 @@ def audit_snapshots(repo, refs, history):
             row["sha"] = commits.get(branches.get(ref)) or commits.get(revisions.get(ref))
             if not row["sha"]:
                 row["error"] = "invalid or unknown ref"
-        if history and rows[0]["sha"]:
-            shas = repo.git("rev-list", "--first-parent", f"--max-count={history}",
-                            rows[0]["sha"]).splitlines()
-            if not shas or shas[0] != rows[0]["sha"]:
-                raise ValueError("invalid Git history")
-            rows = [dict(rows[0], ref=sha, sha=sha) for sha in shas]
+        if history:
+            expanded = []
+            walks = {}
+            for row in rows:
+                tip = row["sha"]
+                if not tip:
+                    expanded.append(row)
+                    continue
+                try:
+                    if tip not in walks:
+                        walk = repo.git("rev-list", "--first-parent", f"--max-count={history}",
+                                        tip).splitlines()
+                        if not walk or walk[0] != tip:
+                            raise ValueError("invalid Git history")
+                        walks[tip] = walk
+                    for sha in walks[tip]:
+                        expanded.append(dict(row, ref=row["ref"] if len(refs) > 1 else sha,
+                                             sha=sha))
+                except (OSError, RuntimeError, ValueError) as exc:
+                    expanded.append(dict(row, error=str(exc)))
+            rows = expanded
         paths = {r["sha"]: f"{r['sha']}:{STATE_FILE}" for r in rows if r["sha"]}
         blobs = _objects(repo, paths.values(), "blob")
         diagnostics = _diagnostics(repo, blobs.values())
         for row in rows:
-            if row["sha"]:
+            if row["sha"] and "error" not in row:
                 oid = blobs.get(paths[row["sha"]])
                 row.update(diagnostics[oid] if oid else {"error": "missing state blob"})
     except (OSError, RuntimeError, ValueError) as exc:
