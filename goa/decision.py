@@ -619,7 +619,7 @@ class LocalDecision(DecisionModel):
 
 
 # --- factory -----------------------------------------------------------------
-PROVIDERS = ("local", "typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "llm")
+PROVIDERS = ("local", "typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "opengateway", "llm")
 
 
 def make_decision(spec: str = "local") -> DecisionModel:
@@ -639,6 +639,9 @@ def make_decision(spec: str = "local") -> DecisionModel:
             return JevAPI(f"openrouter/{m}", env("OPENROUTER_DECISIONS_URL", "https://openrouter.ai/api/alpha/decisions"),
                           "OPENROUTER_API_KEY", m)
         return OpenRouterDecision(m)
+    if provider == "opengateway":
+        m = model or env("GOA_OPENGATEWAY_DECISION_MODEL", "sionic-ai/decider-4b")
+        return JevAPI(f"opengateway/{m}", "https://apis.opengateway.ai/v1/decisions", "OPENGATEWAY_API_KEY", m)
     if provider == "aimlapi":
         m = model or "typesafe/jev-1.14"
         return JevAPI(f"aimlapi/{m}", "https://api.aimlapi.com/v1/decisions", "AIMLAPI_API_KEY", m)

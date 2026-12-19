@@ -57,6 +57,7 @@
   "tests.test_ontology": 1.0,
   "tests.test_open_cancel": 3.0,
   "tests.test_open_question": 3.0,
+  "tests.test_opengateway": 3.0,
   "tests.test_openrouter_env": 1.0,
   "tests.test_openrouter_fixes": 2.0,
   "tests.test_pack_write": 8.0,
