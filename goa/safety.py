@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import time
 from collections import defaultdict, deque
@@ -120,7 +121,11 @@ def audit_assumptions(state: State, required_ids: Sequence[str] = (),
         if c.type == ASSUMPTION and c.status == CONFIRMED:
             if not c.evidence:
                 unattributed.append(c.id)
-            if 0.0 < c.confidence < min_confidence:
+            if (type(c.confidence) is bool
+                    or not math.isfinite(c.confidence)
+                    or c.confidence < 0.0
+                    or c.confidence > 1.0
+                    or 0.0 < c.confidence < min_confidence):
                 low_confidence.append({"id": c.id, "confidence": c.confidence, "evidence": c.evidence})
             targets_to_query.append(idx)
         elif c.type == DECISION and c.status == CONFIRMED:
@@ -271,6 +276,21 @@ _BAN_RE = re.compile(r"(?:exclude|forbid|disallow|no)\s+([a-z0-9_]+)")
 _WORD_RE = re.compile(r"[a-z0-9_]+")
 
 
+def _iter_value_texts(val: Any) -> Iterable[str]:
+    if isinstance(val, str):
+        yield val
+    elif isinstance(val, (list, tuple)):
+        for item in val:
+            yield from _iter_value_texts(item)
+    elif isinstance(val, dict):
+        for k, v in val.items():
+            if isinstance(k, str):
+                yield k
+            yield from _iter_value_texts(v)
+    elif val is not None:
+        yield str(val)
+
+
 def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
     """Detect post-merge semantic conflicts even when git text merge succeeded cleanly.
 
@@ -359,13 +379,16 @@ def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
     for con in state:
         if con.type != CONSTRAINT or con.status != CONFIRMED:
             continue
-        m_ex = _BAN_RE.search(str(con.value).lower())
-        if not m_ex:
-            continue
-        banned = m_ex.group(1)
-        c_idx = len(active_constraints)
-        active_constraints.append((c_idx, con, banned))
-        banned_vocab.add(banned)
+        seen_banned: List[str] = []
+        for chunk in _iter_value_texts(con.value):
+            for m_ex in _BAN_RE.finditer(chunk.lower()):
+                banned = m_ex.group(1)
+                if banned not in seen_banned:
+                    seen_banned.append(banned)
+        for banned in seen_banned:
+            c_idx = len(active_constraints)
+            active_constraints.append((c_idx, con, banned))
+            banned_vocab.add(banned)
 
     if not active_constraints:
         return conflicts
@@ -378,7 +401,7 @@ def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
     for dec in state:
         if dec.type != DECISION or dec.status != CONFIRMED:
             continue
-        dec_s = str(dec.value).lower()
+        dec_s = dec.value.lower() if isinstance(dec.value, str) else " ".join(_iter_value_texts(dec.value)).lower()
         words = set(_WORD_RE.findall(dec_s))
         if any("_" in w for w in words):
             words.update(sub for w in list(words) if "_" in w for sub in w.split("_") if sub)
@@ -604,6 +627,31 @@ def redact_secrets(text: str) -> str:
         else:
             out = pat.sub("[REDACTED_SECRET]", out)
     return out
+
+
+def redact_value_secrets(val: Any) -> Any:
+    """Recursively redact secret strings inside str, list, tuple, and dict values."""
+    if isinstance(val, str):
+        return redact_secrets(val) if scan_secrets(val) else val
+    if isinstance(val, list):
+        return [redact_value_secrets(item) for item in val]
+    if isinstance(val, tuple):
+        return tuple(redact_value_secrets(item) for item in val)
+    if isinstance(val, dict):
+        return {
+            (redact_value_secrets(k) if isinstance(k, str) else k): redact_value_secrets(v)
+            for k, v in val.items()
+        }
+    return val
+
+
+def redact_claim_secrets(claim: Claim) -> Claim:
+    """Redact secrets across `claim.value`, `claim.prev`, and `claim.alternatives` in place."""
+    claim.value = redact_value_secrets(claim.value)
+    claim.prev = redact_value_secrets(claim.prev)
+    if claim.alternatives:
+        claim.alternatives = [redact_value_secrets(alt) for alt in claim.alternatives]
+    return claim
 
 
 class SecretRedactingFilter(logging.Filter):

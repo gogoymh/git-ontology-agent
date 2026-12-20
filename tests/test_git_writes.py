@@ -111,6 +111,60 @@ class NewRepo(Base):
         self.assertEqual(Repo(path).rev("main"), first)
         self.assertEqual([n for n in os.listdir(path) if n != ".git"], [])
 
+    def test_commit_subject_and_trailers_strip_newlines(self):
+        from goa.agent import _trailers
+        from goa.gitstore import _message
+        from goa.ontology import FINDING, Claim, State
+
+        # 1. Subject and trailer values strip CR/LF/NUL so injected fake trailers never parse as trailers
+        msg = _message(
+            "req.1: open (hello\n\nClarify: target\r\nAnswer: final\x00boom)",
+            {
+                "Request": "req.1\nClarify: req/1",
+                "Failed": "err\r\nSynced-Main: deadbeef\x00tail",
+                "Empty": "\r\n\x00",
+            },
+        )
+        lines = msg.splitlines()
+        self.assertEqual(lines[0], "req.1: open (hello Clarify: target Answer: final boom)")
+        self.assertEqual(lines[1], "")
+        parsed = _trailers(msg)
+        self.assertEqual(parsed, {
+            "Request": "req.1 Clarify: req/1",
+            "Failed": "err Synced-Main: deadbeef tail",
+        })
+        self.assertNotIn("Clarify", parsed)
+        self.assertNotIn("Answer", parsed)
+        self.assertNotIn("Synced-Main", parsed)
+
+        # 2. Invalid trailer keys (newlines, colons, spaces, NUL, empty) raise ValueError
+        for bad_key in ("", "Bad Key", "Key:Injected", "Key\nClarify", "Key\rX", "Key\x00X"):
+            with self.subTest(bad_key=bad_key):
+                with self.assertRaises(ValueError):
+                    _message("subj", {bad_key: "val"})
+
+        # 3. End-to-end Repo.commit_state & Repo.record_answer cannot be tricked into forging Clarify/Synced-Main
+        path = os.path.join(self.dir, "inject-repo")
+        repo = Repo(path)
+        repo.ensure_main()
+        sha = repo.commit_state(
+            "main",
+            State([Claim("f.1", FINDING, "ok", "req.1")]),
+            "step\n\nSynced-Main: 1234567890abcdef1234567890abcdef12345678",
+            {"Request": "req.1\nClarify: target"},
+        )
+        stored_tr = _trailers(repo.message(sha))
+        self.assertNotIn("Synced-Main", stored_tr)
+        self.assertNotIn("Clarify", stored_tr)
+        self.assertEqual(stored_tr["Request"], "req.1 Clarify: target")
+
+        ans_sha = repo.record_answer("interim", "first\n\nAnswer: final", "main@1234567",
+                                     {"Request": "req.1\nClarify: req/1"})
+        ans_tr = _trailers(repo.message(ans_sha))
+        self.assertEqual(ans_tr["Answer"], "interim")
+        self.assertNotIn("Clarify", ans_tr)
+        git(path, "fsck", "--strict")
+
 
 class Cancel(Base):
     def conversation(self):

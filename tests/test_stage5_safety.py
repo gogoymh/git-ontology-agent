@@ -294,6 +294,100 @@ class Stage5SafetyTests(unittest.TestCase):
         self.assertEqual(res["counterfactual_impact"][f"d.{n - 2}"], [f"d.{n - 1}"])
         self.assertLess(dt, 0.1, f"audit_assumptions n=400 took {dt:.4f}s")
 
+    def test_structured_claim_secret_redaction_and_stacked_constraints(self):
+        import os
+        from goa.ontology import CONFLICT, SUPERSEDED, merge3
+        from goa.safety import redact_claim_secrets, redact_value_secrets
+
+        openai_sec = "sk-proj-" + ("B" * 24)
+        gh_sec = "ghp_" + ("C" * 24)
+        aws_sec = "AKIA" + ("D" * 16)
+        assign_sec = "API_KEY='super_secret_token_98765'"
+
+        # 1. Recursive redact_value_secrets & redact_claim_secrets across list/dict/tuple, prev, alternatives
+        nested = {
+            "tokens": [f"first={openai_sec}", ("tuple", gh_sec)],
+            "env": {"auth": assign_sec, "clean": 42},
+        }
+        red_val = redact_value_secrets(nested)
+        for raw_sec in (openai_sec, gh_sec, "super_secret_token_98765"):
+            self.assertNotIn(raw_sec, repr(red_val))
+        self.assertEqual(red_val["env"]["clean"], 42)
+
+        rich_claim = Claim(
+            "cfg.auth",
+            DECISION,
+            value={"list": [openai_sec]},
+            from_="req.2",
+            status=CONFLICT,
+            prev={"old": gh_sec},
+            alternatives=[{"a": aws_sec}, ["safe", openai_sec]],
+        )
+        redact_claim_secrets(rich_claim)
+        for raw_sec in (openai_sec, gh_sec, aws_sec):
+            self.assertNotIn(raw_sec, repr(rich_claim.to_dict()))
+
+        # 2. Agent._merge scrubs structured value, prev, alternatives, and SUPERSEDED claims before committing to main
+        class _StructuredLeakySkill(Skill):
+            name = "struct-leaky"
+
+            def owns(self, text):
+                return True
+
+            def next_step(self, state, req, at):
+                if state.get("cfg.item") and state.get("cfg.item").at >= 2:
+                    return None
+                state.put(Claim("cfg.item", ASSUMPTION, {"k": [gh_sec]}, "req.0", at=1))
+                state.correct(Claim("cfg.item", ASSUMPTION, {"k": [openai_sec]}, req, at=2))
+                held = Claim(
+                    "cfg.choice",
+                    DECISION,
+                    value=["opt", aws_sec],
+                    from_=req,
+                    status=CONFLICT,
+                    alternatives=[{"alt1": gh_sec}, ["alt2", aws_sec]],
+                    at=2,
+                )
+                return [state.get("cfg.item"), state.get("cfg.item#req.0"), held]
+
+        repo_dir = os.path.join(self.tmp, "redact-repo")
+        agent = Agent(repo_dir, llm="offline", decision="local", lang="en",
+                      skills=[_StructuredLeakySkill("en")])
+        agent.submit("audit secrets")
+        agent.run(max_ticks=10)
+        raw_yaml = agent.repo.show("main", "state.yaml")
+        for raw_sec in (openai_sec, gh_sec, aws_sec):
+            self.assertNotIn(raw_sec, raw_yaml)
+        main_st = agent.repo.read_state("main")
+        self.assertEqual(main_st.get("cfg.item#req.0").status, SUPERSEDED)
+
+        # 3. Stacked constraints (via merge3 list), tuple, dict, and compound strings detect every banned token
+        b = State()
+        o = State([Claim("constraint.proto", CONSTRAINT, "exclude telnet", "req.1", at=1)])
+        t = State([
+            Claim("constraint.proto", CONSTRAINT, "forbid ftp", "req.2", at=2),
+            Claim("constraint.compound", CONSTRAINT, "disallow rsh and no tftp", "req.2", at=2),
+            Claim("constraint.dict", CONSTRAINT, {"rule": "exclude gopher"}, "req.2", at=2),
+            Claim("plan.net", DECISION, ["enable telnet", "allow ftp and tftp and gopher"], "req.2",
+                  depends_on=["constraint.*"], at=3),
+        ])
+        merged, _ = merge3(b, o, t)
+        self.assertEqual(merged.get("constraint.proto").value, ["exclude telnet", "forbid ftp"])
+        sem = detect_semantic_conflicts(merged)
+        details = [(c["constraint"], c["decision"], c["detail"]) for c in sem if c["kind"] == "constraint_violation"]
+        self.assertEqual(len(details), 4)
+        for expected_tok in ("'telnet'", "'ftp'", "'tftp'", "'gopher'"):
+            self.assertTrue(any(expected_tok in d[2] for d in details), (expected_tok, details))
+
+        # 4. Out-of-range confidence (< 0, > 1, NaN, Inf) flagged in audit_assumptions; default 0.0 allowed
+        st_default = State([Claim("a.def", ASSUMPTION, "ok", "req.1", evidence="user", confidence=0.0)])
+        self.assertTrue(audit_assumptions(st_default)["ok"])
+        for bad_conf in (-0.25, 1.25, float("nan"), float("inf"), True):
+            st_bad = State([Claim("a.bad", ASSUMPTION, "v", "req.1", evidence="user", confidence=bad_conf)])
+            rep_bad = audit_assumptions(st_bad, min_confidence=0.7)
+            self.assertFalse(rep_bad["ok"], bad_conf)
+            self.assertEqual([x["id"] for x in rep_bad["low_confidence"]], ["a.bad"])
+
 
 if __name__ == "__main__":
     unittest.main()

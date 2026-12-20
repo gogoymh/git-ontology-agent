@@ -580,3 +580,80 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(rep["semantic_conflicts"][0]["constraint"], "c.0")
         self.assertEqual(len(rep["assumptions"]["counterfactual_impact"]["a.0"]), n + 1)
         self.assertLess(dt, 0.15)
+
+    def test_merge3_claim_same_and_sparse_redundant_audit_scale(self):
+        import time
+        import tracemalloc
+
+        # 1. Exact Claim.same equivalence across empty optional fields, mutables, and distinct values
+        empties = [None, "", [], 0, False]
+        for v1 in empties + [{}, {"k": [1, 2]}, [1, 2], "Busan", 1, True]:
+            for v2 in empties + [{}, {"k": [1, 2]}, [1, 3], "Busan", 1, True]:
+                c1 = Claim("x.1", FINDING, value=v1, prev=v1, from_="req.1", depends_on=["a"], at=2)
+                c2 = Claim("x.1", FINDING, value=v2, prev=v2, from_="req.1", depends_on=["a"], at=2)
+                self.assertEqual(c1.same(c2), c1.to_dict() == c2.to_dict(), (v1, v2))
+        c_self = Claim("x.self", DECISION, {"items": [1, 2, 3]})
+        self.assertTrue(c_self.same(c_self))
+        self.assertFalse(c_self.same(None))
+
+        # 2. 3,000-claim State.copy + 3-way merge3 in <= 15 ms (10x+ faster than 166.43 ms baseline)
+        base = State(
+            Claim(f"c.{i}", FINDING, {"items": list(range(40)), "i": i}, "req.1", at=1)
+            for i in range(3000)
+        )
+        ours = base.copy()
+        theirs = base.copy()
+        # Mutating copy does not mutate base
+        ours.get("c.0").value["items"].append(999)
+        self.assertEqual(len(base.get("c.0").value["items"]), 40)
+        ours.get("c.0").value["items"].pop()
+
+        for i in range(0, 3000, 2):
+            ours.put(Claim(f"c.{i}", FINDING, {"items": list(range(40)), "i": i + 10000}, "req.2", at=2))
+        for i in range(1, 3000, 2):
+            theirs.put(Claim(f"c.{i}", FINDING, {"items": list(range(40)), "i": i + 20000}, "req.3", at=3))
+
+        best_ms = min(
+            (lambda t0: (merge3(base, ours, theirs), (time.process_time() - t0) * 1000)[1])(time.process_time())
+            for _ in range(3)
+        )
+        merged, conflicts = merge3(base, ours, theirs)
+        self.assertEqual(conflicts, [])
+        self.assertEqual(len(merged), 3000)
+        self.assertEqual(merged.get("c.0").value["i"], 10000)
+        self.assertEqual(merged.get("c.1").value["i"], 20001)
+        self.assertLessEqual(best_ms, 15.0, f"3000-claim merge3 took {best_ms:.2f} ms (> 15 ms)")
+
+        # 3. 27,000 sparse diamond claims (9,000 redundant edges) peak tracemalloc < 20 MiB (vs 172.10 MiB baseline)
+        diamonds = []
+        expected_redundant = []
+        for g in range(9000):
+            a, b, c = f"g{g}.a", f"g{g}.b", f"g{g}.c"
+            diamonds.append(Claim(a, FINDING, g))
+            diamonds.append(Claim(b, FINDING, g, depends_on=[a]))
+            diamonds.append(Claim(c, DECISION, g, depends_on=[a, b]))
+            expected_redundant.append((c, a))
+        st_sparse = State(diamonds)
+        tracemalloc.start()
+        try:
+            rep = st_sparse.audit_dependencies(include_redundant=True)
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        peak_mib = peak_bytes / (1024 * 1024)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["redundant"], expected_redundant)
+        self.assertLess(peak_mib, 20.0, f"27k sparse audit peak memory {peak_mib:.2f} MiB >= 20 MiB")
+
+        # 4. Hybrid tuple->bitmask promotion equivalence on dense wildcard hub + cycle + self-loop
+        dense_claims = [Claim(f"hub.{i}", FINDING, i) for i in range(16)]
+        dense_claims.append(Claim("cyc.1", FINDING, 1, depends_on=["cyc.2", "hub.*"]))
+        dense_claims.append(Claim("cyc.2", FINDING, 2, depends_on=["cyc.1", "hub.0"]))
+        dense_claims.append(Claim("self.loop", FINDING, 3, depends_on=["self.loop"]))
+        dense_claims.append(Claim("top", DECISION, 4, depends_on=["cyc.1", "hub.3", "self.loop"]))
+        rep_dense = State(dense_claims).audit_dependencies(include_redundant=True)
+        self.assertFalse(rep_dense["ok"])
+        self.assertEqual(len(rep_dense["cycles"]), 2)
+        self.assertIn(("cyc.2", "hub.0"), rep_dense["redundant"])
+        self.assertIn(("top", "hub.3"), rep_dense["redundant"])
+        self.assertNotIn(("top", "self.loop"), rep_dense["redundant"])

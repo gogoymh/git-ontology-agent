@@ -362,6 +362,94 @@ class Serve(Case):
         self.assertEqual(reopened.policy, pol_before)
         self.assertEqual(reopened.repo.git("show-ref"), refs_before)
 
+    def test_simulate_trace_and_recheck_events(self):
+        from goa import verify
+        from goa.agent import Agent
+        from goa.ontology import DECISION, INVALID, Claim
+        from goa.skills import Skill
+
+        conv = os.path.join(self.tmp, "conv")
+        agent = Agent(conv, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.run()
+        agent.submit("Actually, not Busan but Daegu")
+        agent.run()
+        refs_before = agent.repo.git("show-ref")
+
+        events = self.piped([
+            json.dumps({
+                "type": "simulate",
+                "ref": "main",
+                "mode": "supplement",
+                "merge_into": "main",
+                "changes": [{"id": "constraint.budget", "value": "₩500,000"}],
+            }),
+            json.dumps({"type": "trace", "ref": "main"}),
+            json.dumps({"type": "trace", "ref": "main", "claim_id": "trip.city", "history": 10}),
+            json.dumps({"type": "simulate", "changes": []}),
+            json.dumps({"type": "simulate", "changes": [{"id": "trip.city", "value": "Seoul"}], "mode": None}),
+            json.dumps({"type": "trace", "history": True}),
+            json.dumps({"type": "recheck", "extra": 1}),
+            json.dumps({"type": "quit"}),
+        ], "--llm", "offline", "--decision", "local")
+
+        sim_ev = next(e for e in events if e["type"] == "simulate")
+        self.assertEqual(sim_ev["mode"], "supplement")
+        self.assertEqual(sim_ev["applied"][0]["id"], "constraint.budget")
+        self.assertIn("plan.hotel", sim_ev["invalidated"])
+        self.assertEqual(sim_ev["kept"], ["plan.train"])
+        self.assertEqual(sim_ev["merge_preview"]["into"], "main")
+
+        trace_evs = [e for e in events if e["type"] == "trace"]
+        self.assertEqual(len(trace_evs), 2)
+        self.assertIn("summary", trace_evs[0])
+        self.assertEqual(trace_evs[1]["type"], "trace")
+        self.assertEqual(trace_evs[1]["claim_type"], "Assumption")
+        self.assertEqual(trace_evs[1]["id"], "trip.city")
+        self.assertTrue(any(item["action"] == "changed" for item in trace_evs[1]["timeline"]))
+
+        err_evs = [e for e in events if e["type"] == "error"]
+        self.assertEqual(len(err_evs), 4)
+        self.assertEqual(agent.repo.git("show-ref"), refs_before)
+
+        # Recheck command over serve unblocks a held task and emits `rechecked`
+        gate = {"ok": False}
+
+        def fake_checker(cmd, cwd, timeout, cid):
+            return verify.CheckResult(cid, cmd, gate["ok"], 0 if gate["ok"] else 1, "verify out", False)
+
+        class _HeldSkill(Skill):
+            name = "held-skill"
+
+            def owns(self, text):
+                return True
+
+            def next_step(self, state, req, at):
+                c = state.get("d.gate")
+                if c is not None and c.status != INVALID:
+                    return None
+                return [Claim("d.gate", DECISION, "ship it", req, check="check-gate", label="gate", at=at)]
+
+        held_dir = os.path.join(self.tmp, "held-conv")
+        held_agent = Agent(held_dir, llm="offline", decision="local", lang="en",
+                           skills=[_HeldSkill("en")], checker=fake_checker)
+        held_agent.submit("run gated task")
+        held_agent.run()
+        self.assertTrue(held_agent.held_on_checks())
+
+        gate["ok"] = True
+        inp = io.StringIO(json.dumps({"type": "recheck"}) + "\n" + json.dumps({"type": "quit"}) + "\n")
+        out = io.StringIO()
+        srv = serve.Server(lambda on_a, on_s: held_agent, inp, out)
+        held_agent.on_answer = srv.ev.answer
+        held_agent.on_step = lambda b, s: srv.ev.emit("step", branch=b, subject=s)
+        self.assertEqual(srv.run(), 0)
+        recheck_events = [json.loads(l) for l in out.getvalue().splitlines() if l.strip()]
+        rechecked = next(e for e in recheck_events if e["type"] == "rechecked")
+        self.assertFalse(rechecked["in_progress"])
+        self.assertFalse(rechecked["held_on_checks"])
+        self.assertTrue(any(e["type"] == "answer" and e["kind"] == "final" for e in recheck_events))
+
 
 class Stub:
     """What `Server` reads from an agent, with no request open."""

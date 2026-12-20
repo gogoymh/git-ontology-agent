@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import asdict
 from functools import cached_property
@@ -11,7 +12,7 @@ from . import __version__, log
 from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
-from .snapshot_audit import audit_snapshots, safety_request, safety_snapshots
+from .snapshot_audit import audit_snapshots, clean_ref, safety_request, safety_snapshots
 
 _log = log.get("mcp")
 VERSIONS = ("2025-11-25", "2025-06-18")
@@ -168,7 +169,83 @@ SAFETY_AUDIT = {
     },
     "annotations": {"readOnlyHint": True},
 }
-TOOLS = (ASK, HISTORY, STATE, PREVIEW_MERGE, IMPACT, AUDIT, DIFF, STOP, RESTORE, SAFETY_AUDIT)
+SIMULATE = {
+    "name": "goa_simulate",
+    "description": "Run a read-only counterfactual ontology change simulation at a ref or commit without modifying Git refs, returning applied changes, invalidated and kept claims, semantic conflicts, dependency diagnostics, and an optional 3-way merge preview.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "changes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "pattern": r"\S"},
+                        "value": {},
+                        "type": {"type": "string", "enum": ["Constraint", "Assumption", "Finding", "Decision"]},
+                        "depends_on": {"type": "array", "items": {"type": "string", "pattern": r"\S"}},
+                        "label": {"type": "string"},
+                    },
+                    "required": ["id", "value"],
+                    "additionalProperties": False,
+                },
+                "description": "Ordered counterfactual claim changes to apply in memory.",
+            },
+            "ref": {"type": "string", "pattern": r"\S", "default": "main",
+                    "description": "Branch name or commit SHA to simulate from (default: main)."},
+            "mode": {"type": "string", "enum": ["correct", "supplement"], "default": "correct",
+                     "description": "Simulation mode: correct (retract/supersede) or supplement (stack/add)."},
+            "merge_into": {"type": "string", "pattern": r"\S",
+                           "description": "Optional target branch or commit (e.g. main) for a 3-way merge preview."},
+        },
+        "required": ["changes"],
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+TRACE = {
+    "name": "goa_trace",
+    "description": "Build the end-to-end requirement-to-verification traceability graph at a ref, or trace a specific claim's upstream/downstream causes and first-parent Git commit lineage.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "ref": {"type": "string", "pattern": r"\S", "default": "main",
+                    "description": "Branch name or commit SHA to inspect (default: main)."},
+            "claim_id": {"type": "string", "pattern": r"\S",
+                         "description": "Optional claim ID to trace with its first-parent commit timeline; omit for the full traceability graph."},
+            "history": {"type": "integer", "minimum": 1, "default": 50,
+                        "description": "Maximum number of first-parent commits to scan for claim lineage (default: 50)."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+POLICY = {
+    "name": "goa_policy",
+    "description": "Read decision policy thresholds (when called with no arguments) or update a git-versioned threshold in policy.yaml on main.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "key": {"type": "string", "enum": ["relation_confidence", "intent_change"],
+                    "description": "Policy threshold key to update."},
+            "value": {"type": "number", "minimum": 0.0, "maximum": 1.0,
+                      "description": "New threshold value between 0.0 and 1.0."},
+        },
+        "additionalProperties": False,
+    },
+}
+RECHECK = {
+    "name": "goa_recheck",
+    "description": "Re-run claim verification checks on open tasks held after a failed check and merge those that now pass.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    },
+}
+TOOLS = (ASK, HISTORY, STATE, PREVIEW_MERGE, IMPACT, AUDIT, DIFF, STOP, RESTORE, SAFETY_AUDIT,
+         SIMULATE, TRACE, POLICY, RECHECK)
 
 
 class RPCError(Exception):
@@ -274,6 +351,10 @@ class Server:
             STOP["name"]: self.stop,
             RESTORE["name"]: self.restore,
             SAFETY_AUDIT["name"]: self.safety_audit,
+            SIMULATE["name"]: self.simulate,
+            TRACE["name"]: self.trace,
+            POLICY["name"]: self.policy,
+            RECHECK["name"]: self.recheck,
         }
         if name not in tools:
             raise RPCError(-32602, "Unknown tool")
@@ -405,9 +486,13 @@ class Server:
     def audit(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if arguments.keys() - {"refs", "history", "redundant"}:
             raise ToolInputError("Pass optional refs, history, and redundant arguments.")
-        refs = arguments.get("refs", ["main"])
-        if not isinstance(refs, list) or not refs or any(not isinstance(r, str) or not r.strip() for r in refs):
+        raw_refs = arguments.get("refs", ["main"])
+        if not isinstance(raw_refs, list) or not raw_refs:
             raise ToolInputError("Provide refs as a nonempty array of nonblank strings.")
+        try:
+            refs = [clean_ref(r) for r in raw_refs]
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
         history = None
         if "history" in arguments:
             raw_hist = arguments["history"]
@@ -490,6 +575,96 @@ class Server:
         if row["sha"] is None:
             raise ToolInputError(f"Unknown ref {refs[0]!r}.")
         return row
+
+    def simulate(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"changes", "ref", "mode", "merge_into"} or "changes" not in arguments:
+            raise ToolInputError("Pass required changes and optional ref, mode, and merge_into arguments.")
+        changes = arguments["changes"]
+        if not isinstance(changes, list) or not changes:
+            raise ToolInputError("Provide changes as a nonempty array of change objects.")
+        for item in changes:
+            if not isinstance(item, dict):
+                raise ToolInputError("Each change must be an object.")
+            for opt_key, expected_type in (("type", str), ("depends_on", list), ("label", str)):
+                if opt_key in item and not isinstance(item[opt_key], expected_type):
+                    raise ToolInputError(f"Invalid {opt_key} in change object.")
+        ref = "main"
+        if "ref" in arguments:
+            try:
+                ref = clean_ref(arguments["ref"])
+            except ValueError as exc:
+                raise ToolInputError(str(exc)) from exc
+        mode = arguments.get("mode", "correct")
+        if not isinstance(mode, str) or mode not in ("correct", "supplement"):
+            raise ToolInputError("Pass mode as 'correct' or 'supplement'.")
+        merge_into = ""
+        if "merge_into" in arguments:
+            try:
+                merge_into = clean_ref(arguments["merge_into"])
+            except ValueError as exc:
+                raise ToolInputError(str(exc)) from exc
+        try:
+            return self.agent.simulate(changes, ref=ref, mode=mode, merge_into=merge_into)
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
+
+    def trace(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"ref", "claim_id", "history"}:
+            raise ToolInputError("Pass optional ref, claim_id, and history arguments.")
+        ref = "main"
+        if "ref" in arguments:
+            try:
+                ref = clean_ref(arguments["ref"])
+            except ValueError as exc:
+                raise ToolInputError(str(exc)) from exc
+        claim_id = ""
+        if "claim_id" in arguments:
+            raw_cid = arguments["claim_id"]
+            if not isinstance(raw_cid, str) or not raw_cid.strip() or any(ch in raw_cid for ch in "\r\n\0"):
+                raise ToolInputError("Provide claim_id as a nonblank string.")
+            claim_id = raw_cid.strip()
+        history = 50
+        if "history" in arguments:
+            raw_hist = arguments["history"]
+            if type(raw_hist) is not int or raw_hist < 1:
+                raise ToolInputError("Pass history as a positive integer.")
+            history = raw_hist
+        try:
+            return self.agent.trace(claim_id, ref=ref, history=history)
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
+
+    def policy(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"key", "value"}:
+            raise ToolInputError("Pass either no arguments to read policy or both key and value to update it.")
+        if not arguments:
+            with self.agent.lock:
+                return {"policy": dict(self.agent.policy), "changed": ""}
+        if "key" not in arguments or "value" not in arguments:
+            raise ToolInputError("Pass both key and value to update policy, or neither to read it.")
+        raw_key = arguments["key"]
+        raw_val = arguments["value"]
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ToolInputError("Provide key as a nonblank string.")
+        if type(raw_val) not in (int, float) or not math.isfinite(raw_val) or not (0.0 <= float(raw_val) <= 1.0):
+            raise ToolInputError("Provide value as a number between 0.0 and 1.0.")
+        key = raw_key.strip()
+        try:
+            updated = self.agent.set_policy(key, float(raw_val))
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
+        return {"policy": updated, "changed": key}
+
+    def recheck(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments:
+            raise ToolInputError("goa_recheck takes no arguments.")
+        agent = self.agent
+        answers = agent.recheck()
+        return {
+            "answers": [asdict(a) for a in answers],
+            "in_progress": agent.busy(),
+            "held_on_checks": agent.held_on_checks(),
+        }
 
 
 def serve_mcp(make_agent: Callable[[], Agent], stdin: BinaryIO, stdout: BinaryIO) -> int:

@@ -143,6 +143,89 @@ class Stage3AnalysisReviewTests(unittest.TestCase):
         self.assertIn("cpu_delta_ms", cmp)
         self.assertIn("wall_delta_ms", cmp)
 
+    def test_traceability_graph_linear_scale_and_equivalence(self):
+        import random
+        import time
+        from goa.ontology import PROGRESS
+
+        def legacy_build(state: State):
+            nodes = {}
+            edges = []
+            for c in state:
+                if c.type == "Progress":
+                    continue
+                nodes[c.id] = {
+                    "id": c.id,
+                    "type": c.type,
+                    "status": c.status,
+                    "from": c.from_,
+                    "evidence": c.evidence,
+                    "source_ref": c.source_ref,
+                    "check": c.check,
+                    "verified_at": c.verified_at,
+                }
+                if c.from_ and c.from_ != c.id and state.get(c.from_) is not None:
+                    edges.append((c.from_, c.id))
+                for dep in c.depends_on:
+                    for cand in state:
+                        if cand.id != c.id and (
+                            dep == cand.id or (dep.endswith(".*") and cand.id.startswith(dep[:-1]))
+                        ):
+                            edges.append((cand.id, c.id))
+            req_links = {}
+            for c in state.of(REQUEST):
+                downstream = state.dependents([c.id])
+                by_from = [x.id for x in state if x.from_ == c.id and x.id != c.id and x.type != "Progress"]
+                linked = list(dict.fromkeys(downstream + by_from))
+                req_links[c.id] = {
+                    "constraints": [i for i in linked if state.get(i) and state.get(i).type == CONSTRAINT],
+                    "assumptions": [i for i in linked if state.get(i) and state.get(i).type == ASSUMPTION],
+                    "decisions": [i for i in linked if state.get(i) and state.get(i).type == DECISION],
+                    "findings": [i for i in linked if state.get(i) and state.get(i).type == FINDING],
+                    "verified": [i for i in linked if state.get(i) and state.get(i).verified_at],
+                }
+            return {"nodes": nodes, "edges": list(dict.fromkeys(edges)), "requests": req_links}
+
+        # 1. 100% output equivalence across randomized graphs with wildcards, Progress, and direct Request deps
+        rng = random.Random(20261220)
+        ids = ["req.1", "req.2", "c.a", "c.b", "a.sub.1", "a.sub.2", "d.1", "f.1", "p.1"]
+        pats = ids + ["req.*", "c.*", "a.*", "a.sub.*", "missing.*"]
+        types = [REQUEST, CONSTRAINT, ASSUMPTION, DECISION, FINDING, PROGRESS]
+        for trial in range(40):
+            claims = []
+            for cid in ids:
+                typ = REQUEST if cid.startswith("req.") else (PROGRESS if cid.startswith("p.") else rng.choice(types[1:5]))
+                frm = rng.choice(["", "req.1", "req.2", "missing.req"])
+                deps = rng.sample(pats, rng.randint(0, 3))
+                ver = "sha1" if rng.random() < 0.3 else ""
+                claims.append(Claim(cid, typ, cid, frm, depends_on=deps, verified_at=ver))
+            st = State(claims)
+            self.assertEqual(TraceabilityGraph().build(st), legacy_build(st), f"mismatch on trial {trial}")
+
+        # 2. Scale: 800 requests (3,200 claims, 5,600 edges) in < 30 ms (60x+ faster than 1,856.49 ms baseline)
+        scale_claims = []
+        for r in range(800):
+            rid = f"req.{r}"
+            cid, aid, did = f"c.{r}", f"a.{r}", f"d.{r}"
+            scale_claims.append(Claim(rid, REQUEST, f"request {r}", rid))
+            scale_claims.append(Claim(cid, CONSTRAINT, f"constraint {r}", rid))
+            scale_claims.append(Claim(aid, ASSUMPTION, f"assumption {r}", rid,
+                                      depends_on=[cid, f"c.{(r + 1) % 800}"]))
+            scale_claims.append(Claim(did, DECISION, f"decision {r}", rid, depends_on=[cid, aid], verified_at="ok"))
+        st_scale = State(scale_claims)
+        tg = TraceabilityGraph()
+        best_ms = 1e9
+        built = None
+        for _ in range(3):
+            t0 = time.process_time()
+            built = tg.build(st_scale)
+            best_ms = min(best_ms, (time.process_time() - t0) * 1000)
+        self.assertEqual(len(built["nodes"]), 3200)
+        self.assertEqual(len(built["edges"]), 5600)
+        self.assertEqual(len(built["requests"]), 800)
+        self.assertEqual(built["requests"]["req.799"]["verified"], ["d.799"])
+        self.assertLess(best_ms, 30.0, f"TraceabilityGraph.build(3200) took {best_ms:.2f} ms (>= 30 ms)")
+
 
 if __name__ == "__main__":
     unittest.main()
