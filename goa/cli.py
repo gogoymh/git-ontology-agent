@@ -1176,7 +1176,15 @@ def cmd_install(args) -> int:
 
 def cmd_tools(args) -> int:
     """Show active built-in tools, write/guard mode, and connected MCP servers (never prints secrets)."""
-    from .specskill import describe
+    from .specskill import check_spec_files, describe
+    if args.check_specs is not None:
+        passed, fails = check_spec_files(args.check_specs)
+        for line in passed:
+            print(f"  ✓ {line}")
+        for line in fails:
+            print(f"  ✗ {_c('31', line)}")
+        print(f"{len(passed)} spec(s) passed, {len(fails)} failure(s)")
+        return 1 if fails or not passed else 0
     info = oauth.tools_info()
     info["skills"] = describe()
     if args.json:
@@ -1325,6 +1333,8 @@ def main(argv=None) -> int:
     tl = sub.add_parser("tools", help="show active built-in tools and connected MCP servers")
     tl.add_argument("--mcp-config", default="", metavar="PATH", help="MCP servers JSON file (env GOA_MCP_CONFIG)")
     tl.add_argument("--json", action="store_true", help="machine-readable JSON")
+    tl.add_argument("--check-specs", nargs="*", default=None, metavar="PATH",
+                    help="check that each JSON spec reads its own `examples` as expected (default: built-in and GOA_SPECS)")
     tl.set_defaults(fn=cmd_tools)
     args = p.parse_args(argv)
     raw_theme = getattr(args, "theme", "") or ""

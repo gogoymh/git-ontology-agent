@@ -1,0 +1,247 @@
+{
+ "name": "onboarding",
+ "title": {
+  "en": "Customer onboarding",
+  "ko": "고객 온보딩"
+ },
+ "triggers": [
+  "customer onboarding",
+  "onboarding",
+  "onboard",
+  "온보딩"
+ ],
+ "inputs": [
+  {
+   "id": "onboarding.seats",
+   "type": "Constraint",
+   "label": {
+    "en": "seats",
+    "ko": "좌석"
+   },
+   "default": 20,
+   "parse": "number",
+   "keywords": [
+    "seats",
+    "seat",
+    "users",
+    "licenses",
+    "좌석",
+    "라이선스"
+   ]
+  },
+  {
+   "id": "onboarding.sessions",
+   "type": "Constraint",
+   "label": {
+    "en": "training sessions",
+    "ko": "교육 세션"
+   },
+   "default": 2,
+   "parse": "number",
+   "keywords": [
+    "sessions",
+    "session",
+    "trainings",
+    "세션"
+   ]
+  },
+  {
+   "id": "onboarding.plan",
+   "type": "Assumption",
+   "label": {
+    "en": "plan",
+    "ko": "요금제"
+   },
+   "default": "Business",
+   "parse": "choice",
+   "options": [
+    "Starter",
+    "Business",
+    "Enterprise"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "onboarding.seat_price",
+   "type": "Finding",
+   "label": {
+    "en": "seat price",
+    "ko": "좌석 단가"
+   },
+   "depends_on": [
+    "onboarding.plan"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "onboarding.plan"
+    },
+    "table": {
+     "Starter": 10000,
+     "Business": 25000,
+     "Enterprise": 40000
+    },
+    "default": 25000
+   }
+  },
+  {
+   "id": "onboarding.fee",
+   "type": "Finding",
+   "label": {
+    "en": "monthly fee",
+    "ko": "월 이용료"
+   },
+   "depends_on": [
+    "onboarding.seats",
+    "onboarding.seat_price"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "onboarding.seats"
+     },
+     {
+      "ref": "onboarding.seat_price"
+     }
+    ]
+   }
+  },
+  {
+   "id": "onboarding.manager",
+   "type": "Decision",
+   "label": {
+    "en": "success manager",
+    "ko": "담당 매니저"
+   },
+   "depends_on": [
+    "onboarding.plan"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "onboarding.plan"
+    },
+    "table": {
+     "Starter": "self-serve docs",
+     "Business": "a shared success manager",
+     "Enterprise": "a dedicated success manager"
+    },
+    "default": "a shared success manager"
+   }
+  },
+  {
+   "id": "onboarding.hours",
+   "type": "Finding",
+   "label": {
+    "en": "training hours",
+    "ko": "교육 시간"
+   },
+   "depends_on": [
+    "onboarding.sessions"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "onboarding.sessions"
+     },
+     2
+    ]
+   }
+  },
+  {
+   "id": "onboarding.invites",
+   "type": "Decision",
+   "label": {
+    "en": "invites",
+    "ko": "초대"
+   },
+   "depends_on": [
+    "onboarding.seats"
+   ],
+   "value": {
+    "format": "Invite {n} users in two waves",
+    "args": {
+     "n": {
+      "ref": "onboarding.seats"
+     }
+    }
+   }
+  },
+  {
+   "id": "onboarding.kickoff",
+   "type": "Decision",
+   "label": {
+    "en": "kickoff",
+    "ko": "킥오프"
+   },
+   "depends_on": [
+    "onboarding.manager",
+    "onboarding.hours",
+    "onboarding.fee"
+   ],
+   "value": {
+    "format": "Kickoff with {m}, {h} hours of training, ₩{f} a month",
+    "args": {
+     "m": {
+      "ref": "onboarding.manager"
+     },
+     "h": {
+      "ref": "onboarding.hours"
+     },
+     "f": {
+      "ref": "onboarding.fee"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "고객 온보딩: 좌석 50개, 교육 세션 3회",
+   "lang": "ko",
+   "expect": {
+    "onboarding.seats": 50,
+    "onboarding.sessions": 3
+   }
+  },
+  {
+   "text": "Customer onboarding for 80 users with 4 sessions",
+   "lang": "en",
+   "expect": {
+    "onboarding.seats": 80,
+    "onboarding.sessions": 4
+   }
+  },
+  {
+   "text": "Enterprise 고객 온보딩",
+   "lang": "ko",
+   "expect": {
+    "onboarding.plan": "Enterprise"
+   }
+  },
+  {
+   "text": "Onboard the new Starter customer",
+   "lang": "en",
+   "expect": {
+    "onboarding.plan": "Starter"
+   }
+  },
+  {
+   "text": "온보딩 진행 상황 알려줘",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Onboarding with 120 seats",
+   "lang": "en",
+   "expect": {
+    "onboarding.seats": 120
+   }
+  },
+  {
+   "text": "온보딩 담당 매니저 바꿔",
+   "lang": "ko",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}

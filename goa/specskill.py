@@ -23,6 +23,17 @@ A value is a JSON literal or one operation from a small fixed set (OPS below): c
 products, differences, min/max, counts, list filters, joins, lookups, comparisons, `if`, and `format` with
 `{name}` placeholders. Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
 
+Optional `examples` say how the spec should read its own sentences; `goa tools --check-specs` checks them (never the
+loader, so loading costs nothing more). Each text must read exactly the inputs its `expect` names and nothing else;
+`"mentions": true` also asks that the spec notices the text:
+
+      "examples": [{"text": "행사 60명, 예산 200만원", "lang": "ko",
+                    "expect": {"event.guests": 60, "event.budget": 2000000}}]
+
+Numbers ("2,000,000", "200만", "1억 5천만", "2m", "15k") bind to a keyword next to them in the same clause, one
+number to one input: a unit word (원, won, 명, %) only to the number right before it, and never across another
+number, another input's keyword, a comma, "and" or "그리고". A tie between two readings reads neither.
+
 A spec is checked when it loads: unknown operations, ids that do not exist, references a claim does not list in
 `depends_on`, and dependency cycles are refused with an English error naming the file and the claim.
 
@@ -348,6 +359,109 @@ def evaluate(e: Any, env: Dict[str, Any]) -> Any:
     raise SpecError(f"unknown operation {op!r}")  # checked at load: never reached
 
 
+# --- reading numbers ----------------------------------------------------------------
+# A number: digits with thousands commas or a decimal part, then a scale (Korean 천/만/억, k, m, thousand, million).
+_NUMBER = re.compile(r"(?<![a-z0-9.,])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
+                     r"(천만|백만|십만|만|천|억|k(?![a-z])|m(?![a-z])|thousand\b|million\b|mil\b)?")
+_SCALE = {"천": 1e3, "만": 1e4, "십만": 1e5, "백만": 1e6, "천만": 1e7, "억": 1e8,
+          "k": 1e3, "thousand": 1e3, "m": 1e6, "mil": 1e6, "million": 1e6}
+_KO_SCALE = ("천", "만", "십만", "백만", "천만", "억")
+# Unit words name what the number right before them counts: "60명", "2,000,000 won". They bind to nothing else.
+UNITS = frozenset(("원", "won", "krw", "명", "%", "percent", "달러", "usd", "dollars", "개", "건", "개월", "시간",
+                   "hours", "주", "weeks", "일", "days", "명분", "인분"))
+# Words that close a clause: a number never binds to a keyword across one.
+_CLAUSE = re.compile(r"[,;.!?\n]|\band\b|\bbut\b|\bthen\b|\bplus\b|그리고|하고|이고|및|또한")
+_GAP_MAX = 24  # characters between a keyword and its number, as before
+
+
+def _tokens(t: str) -> List[Tuple[int, int, float]]:
+    """(start, end, value) of every number in `t`; "1억 5천만" is one number."""
+    out: List[Tuple[int, int, float, str]] = []
+    for m in _NUMBER.finditer(t):
+        scale = (m.group(2) or "").strip()
+        val = float(m.group(1).replace(",", "")) * _SCALE.get(scale, 1)
+        end = m.end(2) if m.group(2) else m.end(1)
+        prev = out[-1] if out else None
+        if prev and prev[3] in _KO_SCALE and scale in _KO_SCALE and _SCALE[scale] < _SCALE[prev[3]] \
+                and not t[prev[1]:m.start()].strip():
+            out[-1] = (prev[0], end, prev[2] + val, scale)
+            continue
+        out.append((m.start(), end, val, scale))
+    return [(s, e, v) for s, e, v, _ in out]
+
+
+def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[int, int, str, bool]]:
+    """(start, end, input id, is unit) of every keyword in `t`; a hit inside a longer one is dropped."""
+    hits = []
+    for cid, words in keywords:
+        for w in words:
+            if re.search(r"[a-z0-9]", w):
+                pat = rf"(?<![a-z]){re.escape(w)}(?![a-z])"
+            else:
+                pat = re.escape(w)
+            for m in re.finditer(pat, t):
+                hits.append((m.start(), m.end(), cid, w in UNITS))
+    hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
+    kept: List[Tuple[int, int, str, bool]] = []
+    for h in hits:
+        if kept and h[0] < kept[-1][1]:
+            continue
+        kept.append(h)
+    return kept
+
+
+def read_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Any]:
+    """Input id -> value for the number inputs `t` names, each number given to one input only.
+
+    A number binds to a keyword next to it in the same clause, with no other number or keyword between: a unit
+    word ("명", "won") only to the number right before it, any other keyword on either side. The closest binding
+    wins; when two bindings tie and disagree, neither is read (ambiguous -> None)."""
+    nums = _tokens(t)
+    if not nums:
+        return {}
+    hits = _keyword_hits(t, keywords)
+    # a number token must not be inside a keyword ("2m" read as a keyword) or vice versa
+    hits = [h for h in hits if not any(s < h[1] and h[0] < e for s, e, _ in nums)]
+    marks = sorted([(s, e) for s, e, _ in nums] + [(h[0], h[1]) for h in hits])
+    cands = []  # (rank, gap, number index, input id)
+    for ni, (s, e, _) in enumerate(nums):
+        for ks, ke, cid, unit in hits:
+            if ks >= e:
+                gap_s, gap_e = e, ks
+            elif ke <= s and not unit:
+                gap_s, gap_e = ke, s
+            else:
+                continue
+            gap = t[gap_s:gap_e]
+            if len(gap) > _GAP_MAX or _CLAUSE.search(gap) or re.search(r"\d", gap):
+                continue
+            if any(gap_s <= a and b <= gap_e for a, b in marks):
+                continue  # another number or keyword stands between
+            if unit and gap.strip():
+                continue
+            rank = 0 if unit else (1 if not gap.strip() or len(gap.strip()) <= 2 else 2)
+            cands.append((rank, len(gap.strip()), ni, cid))
+    cands.sort()
+    out: Dict[str, Any] = {}
+    used_n: Set[int] = set()
+    used_i: Set[str] = set()
+    for rank, gap, ni, cid in cands:
+        if ni in used_n or cid in used_i:
+            continue
+        rivals = [c for c in cands if c[:2] == (rank, gap) and c[2] not in used_n and c[3] not in used_i
+                  and ((c[3] == cid and nums[c[2]][2] != nums[ni][2]) or (c[2] == ni and c[3] != cid))]
+        used_n.add(ni)
+        used_i.add(cid)
+        if rivals:
+            for c in rivals:
+                used_n.add(c[2])
+                used_i.add(c[3])
+            _log.debug("number %r is ambiguous between %s; not read", nums[ni][2], sorted({cid, *[c[3] for c in rivals]}))
+            continue
+        out[cid] = _tidy(nums[ni][2])
+    return out
+
+
 # --- the skill ------------------------------------------------------------------------
 class SpecSkill(Skill):
     """A Skill defined by a checked JSON spec (see the module docstring)."""
@@ -365,8 +479,13 @@ class SpecSkill(Skill):
         for i in self.inputs:
             words.update(k.lower() for k in i.get("keywords", []))
             words.update(o.lower() for o in i.get("options", []))
-        words.update(str(c.get("label", "")).lower() for c in spec["claims"] if c.get("label"))
-        self._mention_words = sorted(w for w in words if w)
+        for item in self.inputs + spec["claims"]:
+            lab = item.get("label")
+            words.update(str(v).lower() for v in (lab.values() if isinstance(lab, dict) else [lab]) if v)
+        self._mention_words = sorted(w.strip() for w in words if w and w.strip())
+        self._num_keywords = [(i["id"], [k.lower() for k in i["keywords"]]) for i in self.inputs
+                              if i["parse"] == "number"]
+        self._num_cache: Tuple[Optional[str], Dict[str, Any]] = (None, {})
         # values stored as text that hold a list: an input with several options, or a filtered list
         self._lists = {i["id"] for i in self.inputs if i["parse"] == "choices"} | {
             c["id"] for c in spec["claims"] if isinstance(c["value"], dict) and "filter" in c["value"]}
@@ -406,14 +525,7 @@ class SpecSkill(Skill):
     def _read(self, item: Dict[str, Any], text: str) -> Optional[Any]:
         t, parse = text.lower(), item["parse"]
         if parse == "number":
-            kws = "|".join(re.escape(k.lower()) for k in sorted(item["keywords"], key=len, reverse=True))
-            num = r"(\d[\d,]*(?:\.\d+)?)\s*(만)?"
-            m = re.search(rf"{num}\s*(?:[^\d\s]+\s+){{0,2}}?(?:{kws})", t) or \
-                re.search(rf"(?:{kws})[^\d]{{0,24}}?{num}", t)
-            if not m:
-                return None
-            value = float(m.group(1).replace(",", "")) * (10000 if m.group(2) else 1)
-            return _tidy(value)
+            return self._numbers(t).get(item["id"])
         if parse == "pattern":
             m = re.search(item["pattern"], text, re.IGNORECASE)
             return m.group(1) if m else None
@@ -423,6 +535,13 @@ class SpecSkill(Skill):
         if parse == "choice":
             return min(hits)[1]
         return [o for o in item["options"] if any(o == h for _, h in hits)]
+
+    def _numbers(self, t: str) -> Dict[str, Any]:
+        """Input id -> number for every number input `t` (lowercased) names; one number goes to one input only."""
+        cache = self._num_cache  # one tuple, swapped whole: safe when steps of two requests read at once
+        if cache[0] != t:
+            cache = self._num_cache = (t, read_numbers(t, self._num_keywords))
+        return cache[1]
 
     def _store(self, cid: str, value: Any) -> Any:
         return ", ".join(_show(x) for x in value) if cid in self._lists and isinstance(value, list) else value
@@ -473,6 +592,67 @@ class SpecSkill(Skill):
 
     def pending(self, state: State) -> List[str]:
         return [self.label(c) for c in self._todo(state)]
+
+
+# --- checking a spec's own examples -------------------------------------------------
+def _same(got: Any, want: Any) -> bool:
+    if isinstance(want, (int, float)) and not isinstance(want, bool) and isinstance(got, (int, float)):
+        return float(got) == float(want)
+    return got == want
+
+
+def check_examples(spec: Dict[str, Any], name: str = "spec") -> Tuple[int, List[str]]:
+    """(examples checked, English failures) for a spec's `examples`: each text must read exactly the inputs its
+    `expect` names, with those values, and nothing else; `"mentions": true` also asks that the spec notices it.
+    Run by `goa tools --check-specs`, never when a spec loads."""
+    examples = spec.get("examples", [])
+    if not isinstance(examples, list):
+        return 0, [f"spec {name}: `examples` must be a list"]
+    fails: List[str] = []
+    ids = {i["id"] for i in spec.get("inputs", [])}
+    skills: Dict[str, SpecSkill] = {}
+    for n, ex in enumerate(examples, 1):
+        if not isinstance(ex, dict) or not isinstance(ex.get("text"), str) or not isinstance(ex.get("expect", {}), dict):
+            fails.append(f"spec {name}: example {n} must be an object with `text` and an `expect` object")
+            continue
+        unknown = sorted(set(ex.get("expect", {})) - ids)
+        if unknown:
+            fails.append(f"spec {name}: example {n} {ex['text']!r}: expects unknown input {unknown[0]!r}")
+            continue
+        lang = str(ex.get("lang") or "en")
+        skill = skills.get(lang) or skills.setdefault(lang, SpecSkill(spec, lang, name))
+        for item in skill.inputs:
+            want = ex.get("expect", {}).get(item["id"])
+            got = skill._read(item, ex["text"])
+            if not _same(got, want):
+                fails.append(f"spec {name}: example {n} {ex['text']!r}: {item['id']} got {got!r}, expected {want!r}")
+        if ex.get("mentions") and not skill.mentions(ex["text"]):
+            fails.append(f"spec {name}: example {n} {ex['text']!r}: not noticed by mentions(), expected it to be")
+    return len(examples), fails
+
+
+def check_spec_files(paths: List[str]) -> Tuple[List[str], List[str]]:
+    """(passed lines, failures) for spec files and folders; empty `paths` checks the built-in and GOA_SPECS specs."""
+    files: List[str] = []
+    for p in paths or spec_paths():
+        p = os.path.abspath(os.path.expanduser(p))
+        files += [os.path.join(p, f) for f in sorted(os.listdir(p)) if f.endswith(".json")] if os.path.isdir(p) else [p]
+    passed: List[str] = []
+    fails: List[str] = []
+    for path in files:
+        base = os.path.basename(path)
+        try:
+            spec = load_spec(path)
+        except SpecError as e:
+            fails.append(str(e))
+            continue
+        count, bad = check_examples(spec, f"{base} ({spec['name']})")
+        if bad:
+            fails += bad
+        else:
+            passed.append(f"{spec['name']}: {count} example{'s' if count != 1 else ''} read as expected")
+        _log.info("check-specs %s: %d examples, %d failures", base, count, len(bad))
+    return passed, fails
 
 
 # --- finding specs ------------------------------------------------------------------
@@ -539,4 +719,4 @@ def describe() -> List[Dict[str, Any]]:
     return rows
 
 
-__all__ = ["SpecSkill", "SpecError", "check_spec", "load_spec", "spec_skills", "describe", "evaluate", "OPS"]
+__all__ = ["SpecSkill", "SpecError", "check_spec", "check_examples", "check_spec_files", "read_numbers", "load_spec", "spec_skills", "describe", "evaluate", "OPS"]

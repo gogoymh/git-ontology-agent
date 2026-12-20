@@ -138,10 +138,10 @@ class Specs(Base):
 
     def test_builtin_specs_load_and_route(self):
         names = [s.name for s in spec_skills("en")]
-        self.assertGreaterEqual(len(names), 2)
-        self.assertEqual(names[:2], ["event", "release"])
+        self.assertGreaterEqual(len(names), 10)
+        self.assertLessEqual({"event", "release", "invoice", "hiring"}, set(names))
         a = self.agent()
-        self.assertEqual([s.name for s in a.skills], ["trip", "calendar", "event", "release", "unowned"])
+        self.assertEqual([s.name for s in a.skills], ["trip", "calendar", *names, "unowned"])
         self.assertEqual(a._route("Plan my Busan business trip next week").name, "trip")
         self.assertEqual(a._route("Write a release note").name, "unowned")  # one word alone is no checklist
 
@@ -196,7 +196,8 @@ class Specs(Base):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["tools"]), 0)
         self.assertIn("spec a_bad.json: claim x.y: unknown operation 'eval'", "\n".join(logs.output))
-        self.assertEqual([r.get("name") for r in rows], ["event", "release", None, "garden"])
+        self.assertEqual([r.get("name") for r in rows][-2:], [None, "garden"])
+        self.assertLessEqual({"event", "release"}, {r.get("name") for r in rows})
         self.assertEqual(a.repo.read_state("main").get("garden.soil").value, 12)
         self.assertIn("garden", out.getvalue())
         self.assertIn("✗ spec a_bad.json: claim x.y: unknown operation 'eval'", out.getvalue())

@@ -1,0 +1,257 @@
+{
+ "name": "hiring",
+ "title": {
+  "en": "Hiring plan",
+  "ko": "채용 계획"
+ },
+ "triggers": [
+  "hiring plan",
+  "hiring",
+  "recruit",
+  "채용"
+ ],
+ "inputs": [
+  {
+   "id": "hiring.headcount",
+   "type": "Constraint",
+   "label": {
+    "en": "headcount",
+    "ko": "채용 인원"
+   },
+   "default": 3,
+   "parse": "number",
+   "keywords": [
+    "hires",
+    "engineers",
+    "people",
+    "headcount",
+    "명",
+    "인원"
+   ]
+  },
+  {
+   "id": "hiring.salary",
+   "type": "Constraint",
+   "label": {
+    "en": "salary",
+    "ko": "연봉"
+   },
+   "default": 60000000,
+   "parse": "number",
+   "keywords": [
+    "salary",
+    "won",
+    "연봉",
+    "원"
+   ]
+  },
+  {
+   "id": "hiring.role",
+   "type": "Assumption",
+   "label": {
+    "en": "role",
+    "ko": "직무"
+   },
+   "default": "Engineer",
+   "parse": "choice",
+   "options": [
+    "Engineer",
+    "Designer",
+    "Sales"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "hiring.payroll",
+   "type": "Finding",
+   "label": {
+    "en": "annual payroll",
+    "ko": "연간 인건비"
+   },
+   "depends_on": [
+    "hiring.headcount",
+    "hiring.salary"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "hiring.headcount"
+     },
+     {
+      "ref": "hiring.salary"
+     }
+    ]
+   }
+  },
+  {
+   "id": "hiring.agency_fee",
+   "type": "Finding",
+   "label": {
+    "en": "agency fee",
+    "ko": "헤드헌팅 수수료"
+   },
+   "depends_on": [
+    "hiring.payroll"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "hiring.payroll"
+     },
+     0.2
+    ]
+   }
+  },
+  {
+   "id": "hiring.interviews",
+   "type": "Finding",
+   "label": {
+    "en": "interview slots",
+    "ko": "면접 슬롯"
+   },
+   "depends_on": [
+    "hiring.headcount"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "hiring.headcount"
+     },
+     5
+    ]
+   }
+  },
+  {
+   "id": "hiring.weeks",
+   "type": "Finding",
+   "label": {
+    "en": "time to hire",
+    "ko": "채용 기간"
+   },
+   "depends_on": [
+    "hiring.role"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "hiring.role"
+    },
+    "table": {
+     "Engineer": 8,
+     "Designer": 6,
+     "Sales": 4
+    },
+    "default": 6
+   }
+  },
+  {
+   "id": "hiring.panel",
+   "type": "Decision",
+   "label": {
+    "en": "interview panel",
+    "ko": "면접관 구성"
+   },
+   "depends_on": [
+    "hiring.role"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "hiring.role"
+    },
+    "table": {
+     "Engineer": "two engineers and the CTO",
+     "Designer": "a designer and the PM",
+     "Sales": "the sales lead and the CEO"
+    },
+    "default": "the hiring manager"
+   }
+  },
+  {
+   "id": "hiring.plan",
+   "type": "Decision",
+   "label": {
+    "en": "hiring plan",
+    "ko": "채용안"
+   },
+   "depends_on": [
+    "hiring.headcount",
+    "hiring.role",
+    "hiring.weeks",
+    "hiring.payroll",
+    "hiring.agency_fee"
+   ],
+   "value": {
+    "format": "Hire {n} {r} in {w} weeks: ₩{p} payroll plus ₩{f} agency fee",
+    "args": {
+     "n": {
+      "ref": "hiring.headcount"
+     },
+     "r": {
+      "ref": "hiring.role"
+     },
+     "w": {
+      "ref": "hiring.weeks"
+     },
+     "p": {
+      "ref": "hiring.payroll"
+     },
+     "f": {
+      "ref": "hiring.agency_fee"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "채용 계획: 개발자 3명, 연봉 6000만원",
+   "lang": "ko",
+   "expect": {
+    "hiring.headcount": 3,
+    "hiring.salary": 60000000
+   }
+  },
+  {
+   "text": "Hiring plan for 4 engineers at a salary of 70,000,000 won",
+   "lang": "en",
+   "expect": {
+    "hiring.headcount": 4,
+    "hiring.salary": 70000000
+   }
+  },
+  {
+   "text": "Designer 2명 채용 준비해줘",
+   "lang": "ko",
+   "expect": {
+    "hiring.headcount": 2,
+    "hiring.role": "Designer"
+   }
+  },
+  {
+   "text": "Start hiring for Sales",
+   "lang": "en",
+   "expect": {
+    "hiring.role": "Sales"
+   }
+  },
+  {
+   "text": "채용 일정 잡아줘",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Recruit 5 people, salary 55m",
+   "lang": "en",
+   "expect": {
+    "hiring.headcount": 5,
+    "hiring.salary": 55000000
+   }
+  },
+  {
+   "text": "Change the hiring agency fee",
+   "lang": "en",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}

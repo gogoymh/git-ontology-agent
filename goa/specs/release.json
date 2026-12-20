@@ -35,5 +35,14 @@
      "value": {"format": "{n} checks and {b} builds before v{v}",
                "args": {"n": {"count": {"ref": "checklist.items"}}, "b": {"count": {"ref": "release.platforms"}},
                         "v": {"ref": "release.version"}}}}
+  ],
+  "examples": [
+    {"text": "Write the release checklist for 2.0.0 on macOS and Linux", "lang": "en", "expect": {"release.version": "2.0.0", "release.platforms": ["macOS", "Linux"]}},
+    {"text": "Prepare the release checklist for v3.1", "lang": "en", "expect": {"release.version": "3.1"}},
+    {"text": "릴리스 준비: 버전 2.4.1, 3개 플랫폼 모두", "lang": "ko", "expect": {"release.version": "2.4.1"}},
+    {"text": "릴리스 체크리스트 beta 1.2 Windows", "lang": "ko", "expect": {"release.version": "1.2", "release.channel": "beta", "release.platforms": ["Windows"]}},
+    {"text": "릴리스 준비해줘", "lang": "ko", "expect": {}},
+    {"text": "Release prep for the stable channel", "lang": "en", "expect": {"release.channel": "stable"}},
+    {"text": "Release checklist: update the git tag", "lang": "en", "expect": {}, "mentions": true}
   ]
 }

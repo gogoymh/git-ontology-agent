@@ -329,10 +329,13 @@ A new offline domain is one JSON file: the claims, what each `depends_on`, and h
 
 ```bash
 GOA_SPECS=~/my-specs goa ask "Plan the garden with 4 beds"   # soil bags: 12
-goa tools                                                     # built-in specs (event, release) and yours
+goa tools                                                     # built-in specs and yours
+goa tools --check-specs ~/my-specs                            # does each spec read its own examples? exit 1 if not
 ```
 
-Built-in examples live in [`goa/specs`](goa/specs): event preparation and a release checklist. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
+Give a spec `examples` and it grades itself: `{"text": "행사 60명, 예산 200만원", "lang": "ko", "expect": {"event.guests": 60, "event.budget": 2000000}}` must read exactly those inputs and nothing else (add `"mentions": true` to require the spec notices the text). `goa tools --check-specs` prints the spec, the example, and got vs. expected for every mismatch. Numbers like `2,000,000`, `200만`, `2m` or `15k` bind one-to-one to the nearest keyword in the same clause; unit words (`원`, `won`, `명`, `%`) bind only to the number right before them. The test suite also grades every spec automatically: changing any one input recomputes exactly its transitive `depends_on` closure.
+
+Ten built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, monthly expense report, office move, product launch, customer onboarding, and quote/invoice (quantity, unit price, discount, VAT → subtotal, tax, total). Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
 
 ### Auditing committed state
 
