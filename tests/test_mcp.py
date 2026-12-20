@@ -78,14 +78,20 @@ class MCP(unittest.TestCase):
                     "goa_impact",
                     "goa_audit",
                     "goa_diff",
+                    "goa_stop",
+                    "goa_restore",
+                    "goa_safety_audit",
                 }
                 self.assertEqual(set(tools), expected_tools)
                 self.assertEqual(tools["goa_ask"]["inputSchema"]["required"], ["messages"])
                 self.assertEqual(tools["goa_impact"]["inputSchema"]["required"], ["claim_id"])
+                self.assertEqual(tools["goa_restore"]["inputSchema"]["required"], ["branch"])
                 for name in expected_tools:
                     self.assertIs(tools[name]["inputSchema"]["additionalProperties"], False)
-                for ro_name in expected_tools - {"goa_ask"}:
+                for ro_name in expected_tools - {"goa_ask", "goa_stop", "goa_restore"}:
                     self.assertTrue(tools[ro_name]["annotations"]["readOnlyHint"])
+                for mut_name in ("goa_ask", "goa_stop", "goa_restore"):
+                    self.assertNotIn("annotations", tools[mut_name])
                 self.assertFalse(self.repo.exists())
 
     def test_ask_merges_request_and_follow_up(self):
@@ -155,6 +161,9 @@ class MCP(unittest.TestCase):
             "goa_impact",
             "goa_audit",
             "goa_diff",
+            "goa_stop",
+            "goa_restore",
+            "goa_safety_audit",
         }
         self.assertEqual({entry["name"] for entry in listed["result"]["tools"]}, expected_tools)
         for tool_name in expected_tools:
@@ -253,3 +262,83 @@ class MCP(unittest.TestCase):
             self.assertTrue(err_reply["result"]["isError"], err_reply)
 
         self.assertEqual(agent.repo.git("show-ref"), refs_before)
+
+    def test_stop_restore_safety_audit_and_explicit_null_rejections(self):
+        from goa.agent import Agent
+        from goa.ontology import ASSUMPTION, CONSTRAINT, DECISION, Claim, State
+
+        agent = Agent(str(self.repo), llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.tick()
+        agent.submit("By the way, what time is tomorrow's meeting?")
+
+        agent.repo.branch("check/unsafe", "main")
+        agent.repo.commit_state("check/unsafe", State([
+            Claim("a.low", ASSUMPTION, "guess", "req.1", evidence="inferred", confidence=0.4),
+            Claim("c.ban", CONSTRAINT, "exclude luxury", "req.1"),
+            Claim("d.pick", DECISION, "luxury suite", "req.1", depends_on=["a.low", "c.ban"]),
+        ]), "unsafe snapshot", {})
+
+        replies = self.exchange([
+            *handshake(),
+            # 1. goa_stop latest ("") -> stops req/2, then goa_stop("all") -> stops req/1
+            tool(1, "goa_stop"),
+            tool(2, "goa_stop", branch="all"),
+            # 2. goa_restore by cancelled/req/1 and by number "2"
+            tool(3, "goa_restore", branch="cancelled/req/1"),
+            tool(4, "goa_restore", branch="2"),
+            # 3. goa_safety_audit clean main vs unsafe branch
+            tool(5, "goa_safety_audit"),
+            tool(6, "goa_safety_audit", ref="check/unsafe", min_confidence=0.7, required_ids=["missing.id"]),
+            # 4. Explicit null / bool / dash-ref rejections across all tools
+            tool(10, "goa_history", limit=None),
+            tool(11, "goa_history", before=None),
+            tool(12, "goa_state", ref=None),
+            tool(13, "goa_preview_merge", branch=None),
+            tool(14, "goa_impact", claim_id="plan.train", ref=None),
+            tool(15, "goa_audit", refs=None),
+            tool(16, "goa_audit", history=None),
+            tool(17, "goa_audit", redundant=None),
+            tool(18, "goa_diff", ref=None),
+            tool(19, "goa_stop", branch=None),
+            tool(20, "goa_stop", branch="--bad"),
+            tool(21, "goa_restore", branch=None),
+            tool(22, "goa_restore", branch="cancelled/req/999"),
+            tool(23, "goa_safety_audit", ref=None),
+            tool(24, "goa_safety_audit", ref="--bad"),
+            tool(25, "goa_safety_audit", min_confidence=None),
+            tool(26, "goa_safety_audit", min_confidence=True),
+            tool(27, "goa_safety_audit", required_ids=None),
+            tool(28, "goa_safety_audit", required_ids=[""]),
+        ])
+
+        stop1 = self.tool_result(replies[1])
+        self.assertEqual(stop1["target"], "")
+        self.assertEqual([t["branch"] for t in stop1["stopped"]], ["req/2"])
+
+        stop_all = self.tool_result(replies[2])
+        self.assertEqual(stop_all["target"], "all")
+        self.assertEqual([t["branch"] for t in stop_all["stopped"]], ["req/1"])
+
+        rest1 = self.tool_result(replies[3])
+        self.assertEqual((rest1["n"], rest1["branch"], rest1["title"]), (1, "req/1", "Busan trip plan"))
+        self.assertRegex(rest1["base"], r"^[0-9a-f]{7}$")
+
+        rest2 = self.tool_result(replies[4])
+        self.assertEqual((rest2["n"], rest2["branch"]), (2, "req/2"))
+
+        safe_main = self.tool_result(replies[5])
+        self.assertEqual(safe_main["ref"], "main")
+        self.assertTrue(safe_main["ok"])
+        self.assertEqual(safe_main["semantic_conflicts"], [])
+
+        safe_bad = self.tool_result(replies[6])
+        self.assertEqual(safe_bad["ref"], "check/unsafe")
+        self.assertFalse(safe_bad["ok"])
+        self.assertEqual(len(safe_bad["semantic_conflicts"]), 1)
+        self.assertEqual(safe_bad["assumptions"]["missing_required"], ["missing.id"])
+        self.assertEqual(len(safe_bad["assumptions"]["low_confidence"]), 1)
+        self.assertEqual(safe_bad["assumptions"]["counterfactual_impact"]["a.low"], ["d.pick"])
+
+        for err_reply in replies[7:]:
+            self.assertTrue(err_reply["result"]["isError"], err_reply)

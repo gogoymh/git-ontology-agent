@@ -558,3 +558,25 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(synced, ["src.0"])
         self.assertEqual(branch_copy.get("out.0").status, INVALID)
         self.assertLess(dt_sync, 0.08)
+
+    def test_safety_audit_state_shared_dependency_paths_scale_linearly(self):
+        import time
+        from goa.safety import safety_audit_state
+
+        n = 400
+        claims = [Claim(f"c.{i}", CONSTRAINT, f"exclude tok{i}", "req.1") for i in range(n)]
+        claims += [Claim(f"a.{i}", ASSUMPTION, f"v{i}", "req.1", evidence="user", confidence=0.9) for i in range(n)]
+        for i in range(n):
+            deps = ([f"c.{j}" for j in range(n)] + ["a.*"]) if i == 0 else [f"hub.{i - 1}"]
+            claims.append(Claim(f"hub.{i}", DECISION, f"step {i}", "req.1", depends_on=deps))
+        claims.append(Claim("out.0", DECISION, "use tok0", "req.1", depends_on=[f"hub.{n - 1}"]))
+        st = State(claims)
+
+        t0 = time.process_time()
+        rep = safety_audit_state(st)
+        dt = time.process_time() - t0
+        self.assertFalse(rep["ok"])
+        self.assertEqual(len(rep["semantic_conflicts"]), 1)
+        self.assertEqual(rep["semantic_conflicts"][0]["constraint"], "c.0")
+        self.assertEqual(len(rep["assumptions"]["counterfactual_impact"]["a.0"]), n + 1)
+        self.assertLess(dt, 0.15)

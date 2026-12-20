@@ -214,6 +214,86 @@ class Stage5SafetyTests(unittest.TestCase):
         ask2, _ = qf.should_ask(irreversible=True, confidence=0.85, has_safe_default=False)
         self.assertTrue(ask2)
 
+    def test_constraint_walk_does_not_revisit_shared_exact_chain_per_rule(self):
+        import time
+        from unittest.mock import patch
+        import goa.safety as safety_mod
+
+        for mode in ("exact", "wildcard"):
+            for n in (200, 400):
+                claims = [Claim(f"c.{i}", CONSTRAINT, f"exclude tok{i}", "req.1") for i in range(n)]
+                for i in range(n):
+                    if i == 0:
+                        deps = [f"c.{j}" for j in range(n)] if mode == "exact" else ["c.*"]
+                    else:
+                        deps = [f"hub.{i - 1}"]
+                    claims.append(Claim(f"hub.{i}", FINDING, f"h{i}", "req.1", depends_on=deps))
+                claims.append(Claim("out.0", DECISION, f"use tok0 and tok{n - 1}", "req.1",
+                                    depends_on=[f"hub.{n - 1}"]))
+                st = State(claims)
+                with patch.object(safety_mod, "_tarjan_scc", wraps=safety_mod._tarjan_scc) as scc_spy:
+                    t0 = time.process_time()
+                    found = detect_semantic_conflicts(st)
+                    dt = time.process_time() - t0
+                self.assertEqual(scc_spy.call_count, 1)
+                self.assertEqual(
+                    [(v["constraint"], v["decision"]) for v in found],
+                    [("c.0", "out.0"), (f"c.{n - 1}", "out.0")],
+                )
+                self.assertLess(dt, 0.08, f"mode={mode} n={n} took {dt:.4f}s")
+
+    def test_audit_assumptions_counterfactual_impact_exact_equivalence_and_scale(self):
+        import random
+        import time
+        from goa.ontology import CONFLICT, IN_PROGRESS, PROGRESS, SUPERSEDED
+
+        rng = random.Random(20261220)
+        ids = ["a.0", "a.1", "a.sub.0", "b.0", "b.1", "c.0", "d.0", "d.1", "solo", "old#req.0"]
+        pats = ids + ["a.*", "a.sub.*", "b.*", "c.*", "d.*", "absent.*", "missing"]
+        types = [ASSUMPTION, DECISION, FINDING, CONSTRAINT, PROGRESS, REQUEST]
+        statuses = [CONFIRMED, CONFIRMED, INVALID, CONFLICT, IN_PROGRESS, SUPERSEDED]
+        for trial in range(200):
+            chosen = rng.sample(ids, rng.randint(4, len(ids)))
+            claims = []
+            for cid in chosen:
+                typ = rng.choice(types)
+                st_val = SUPERSEDED if "#" in cid else rng.choice(statuses)
+                deps = [rng.choice(pats) for _ in range(rng.randint(0, 5))]
+                ev = rng.choice(["", "user", "inferred"])
+                conf = rng.choice([0.0, 0.5, 0.9])
+                claims.append(Claim(cid, typ, "v", "req.1", status=st_val, depends_on=deps,
+                                    evidence=ev, confidence=conf))
+            st = State(claims)
+            got = audit_assumptions(st, required_ids=["a.0", "missing.req"], min_confidence=0.7)
+            expect_cf = {}
+            for c in st:
+                if c.type == ASSUMPTION and c.status == CONFIRMED:
+                    expect_cf[c.id] = st.dependents([c.id])
+                elif c.type == DECISION and c.status == CONFIRMED:
+                    deps_list = st.dependents([c.id])
+                    if deps_list:
+                        expect_cf[c.id] = deps_list
+            self.assertEqual(list(got["counterfactual_impact"].items()), list(expect_cf.items()),
+                             f"mismatch on trial {trial}")
+
+        n = 400
+        scale_claims = [
+            Claim(f"a.{i}", ASSUMPTION, f"v{i}", "req.1", evidence="user", confidence=0.9)
+            for i in range(n)
+        ]
+        for i in range(n):
+            deps = ["a.*"] if i == 0 else [f"d.{i - 1}"]
+            scale_claims.append(Claim(f"d.{i}", DECISION, f"dv{i}", "req.1", depends_on=deps))
+        st_scale = State(scale_claims)
+        t0 = time.process_time()
+        res = audit_assumptions(st_scale)
+        dt = time.process_time() - t0
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["counterfactual_impact"]), 2 * n - 1)
+        self.assertEqual(len(res["counterfactual_impact"]["a.0"]), n)
+        self.assertEqual(res["counterfactual_impact"][f"d.{n - 2}"], [f"d.{n - 1}"])
+        self.assertLess(dt, 0.1, f"audit_assumptions n=400 took {dt:.4f}s")
+
 
 if __name__ == "__main__":
     unittest.main()

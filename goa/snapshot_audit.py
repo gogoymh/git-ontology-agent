@@ -63,6 +63,49 @@ def _diagnostics(repo, blobs, include_redundant=False):
     return results
 
 
+def _has_history_overrides(gitdir: str) -> bool:
+    """True when shallow, grafts, or replace refs may alter commit parent history."""
+    if "GIT_GRAFT_FILE" in os.environ or "GIT_REPLACE_REF_BASE" in os.environ:
+        return True
+    dirs = [gitdir]
+    commondir_file = os.path.join(gitdir, "commondir")
+    if os.path.isfile(commondir_file):
+        try:
+            with open(commondir_file, encoding="utf-8") as f:
+                rel = f.read().strip()
+            if rel:
+                common = os.path.normpath(os.path.join(gitdir, rel))
+                if common not in dirs:
+                    dirs.append(common)
+        except OSError:
+            return True
+    env_common = os.environ.get("GIT_COMMON_DIR", "").strip()
+    if env_common and env_common not in dirs:
+        dirs.append(env_common)
+
+    for d in dirs:
+        if os.path.exists(os.path.join(d, "shallow")) or os.path.exists(os.path.join(d, "info", "grafts")):
+            return True
+        replace_dir = os.path.join(d, "refs", "replace")
+        if os.path.isdir(replace_dir):
+            for _, _, files in os.walk(replace_dir):
+                if files:
+                    return True
+        packed_refs = os.path.join(d, "packed-refs")
+        if os.path.isfile(packed_refs):
+            try:
+                with open(packed_refs, encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if not line or line[0] in ("#", "^"):
+                            continue
+                        _, _, refname = line.strip().partition(" ")
+                        if refname.startswith("refs/replace/"):
+                            return True
+            except OSError:
+                return True
+    return False
+
+
 def audit_snapshots(repo, refs, history, include_redundant=False):
     def _empty_row(ref):
         row = dict(ref=ref, sha=None, missing=None, cycles=None)
@@ -92,7 +135,7 @@ def audit_snapshots(repo, refs, history, include_redundant=False):
             use_python_walk = (
                 len(unique_tips) >= 2
                 and bool(gitdir)
-                and not os.path.exists(os.path.join(gitdir, "shallow"))
+                and not _has_history_overrides(gitdir)
             )
             read_ctx = repo.reading() if use_python_walk else contextlib.nullcontext()
             with read_ctx:

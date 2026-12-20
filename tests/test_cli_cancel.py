@@ -539,6 +539,34 @@ class ScopedAndLifecycleCancel(_CLIBase):
         self.assertTrue(any(a.kind == "final" for a in answers))
         self.assertEqual(agent.open_tasks(), [])
 
+    def test_mcp_stop_restore_and_cli_safety_audit_lifecycle(self):
+        import contextlib
+        from goa import cli
+        from goa.mcp import Server
+
+        repo_dir = os.path.join(self.tmp, "mcp-lifecycle")
+        agent = Agent(repo_dir, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.tick()
+
+        mcp_srv = Server(lambda: agent)
+        stopped = mcp_srv.stop({"branch": "1"})
+        self.assertEqual(stopped["target"], "1")
+        self.assertEqual([s["cancelled_ref"] for s in stopped["stopped"]], ["cancelled/req/1"])
+        self.assertEqual(agent.open_tasks(), [])
+
+        restored = mcp_srv.restore({"branch": "cancelled/req/1"})
+        self.assertEqual(restored["branch"], "req/1")
+        agent.run()
+
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            rc = cli.main(["state", "--repo", repo_dir, "--safety", "--json"])
+        self.assertEqual(rc, 0)
+        report = json.loads(out_buf.getvalue())
+        self.assertTrue(report["ok"])
+        self.assertIn("trip.city", report["assumptions"]["counterfactual_impact"])
+
 
 if __name__ == "__main__":
     unittest.main()

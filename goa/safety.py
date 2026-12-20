@@ -21,26 +21,169 @@ from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FI
 
 _log = log.get("safety")
 
+_BYTE_BITS: Tuple[Tuple[int, ...], ...] = tuple(
+    tuple(i for i in range(8) if m & (1 << i)) for m in range(256)
+)
+
 
 # --- Assumption Provenance, Missing Requirements, Counterfactual Impact ------
+
+def _tarjan_scc(adj: Sequence[Sequence[int]]) -> Tuple[List[List[int]], List[int]]:
+    """Iterative Tarjan SCC in O(V + E). Returned SCC list is in reverse topological order."""
+    n = len(adj)
+    t_index = [-1] * n
+    t_low = [0] * n
+    on_stack = bytearray(n)
+    scc_id = [-1] * n
+    sccs: List[List[int]] = []
+    t_stack: List[int] = []
+    next_idx = 0
+    for start in range(n):
+        if t_index[start] != -1:
+            continue
+        t_index[start] = t_low[start] = next_idx
+        next_idx += 1
+        t_stack.append(start)
+        on_stack[start] = 1
+        cs_node = [start]
+        cs_pos = [0]
+        while cs_node:
+            v = cs_node[-1]
+            pos = cs_pos[-1]
+            nbrs = adj[v]
+            if pos < len(nbrs):
+                cs_pos[-1] = pos + 1
+                w = nbrs[pos]
+                if t_index[w] == -1:
+                    t_index[w] = t_low[w] = next_idx
+                    next_idx += 1
+                    t_stack.append(w)
+                    on_stack[w] = 1
+                    cs_node.append(w)
+                    cs_pos.append(0)
+                elif on_stack[w] and t_index[w] < t_low[v]:
+                    t_low[v] = t_index[w]
+            else:
+                cs_node.pop()
+                cs_pos.pop()
+                if cs_node:
+                    parent = cs_node[-1]
+                    if t_low[v] < t_low[parent]:
+                        t_low[parent] = t_low[v]
+                if t_low[v] == t_index[v]:
+                    sid = len(sccs)
+                    comp: List[int] = []
+                    while True:
+                        w = t_stack.pop()
+                        on_stack[w] = 0
+                        scc_id[w] = sid
+                        comp.append(w)
+                        if w == v:
+                            break
+                    sccs.append(comp)
+    return sccs, scc_id
+
 
 def audit_assumptions(state: State, required_ids: Sequence[str] = (),
                       min_confidence: float = 0.7) -> Dict[str, Any]:
     """Audit assumption provenance/confidence, missing required claims, and counterfactual blast radius."""
     low_confidence: List[Dict[str, Any]] = []
     unattributed: List[str] = []
-    counterfactual: Dict[str, List[str]] = {}
-    for c in state:
+    claims = list(state)
+    targets_to_query: List[Tuple[int, Claim]] = []
+    for idx, c in enumerate(claims):
         if c.type == ASSUMPTION and c.status == CONFIRMED:
             if not c.evidence:
                 unattributed.append(c.id)
             if 0.0 < c.confidence < min_confidence:
                 low_confidence.append({"id": c.id, "confidence": c.confidence, "evidence": c.evidence})
-            counterfactual[c.id] = state.dependents([c.id])
+            targets_to_query.append((idx, c))
         elif c.type == DECISION and c.status == CONFIRMED:
-            deps = state.dependents([c.id])
-            if deps:
-                counterfactual[c.id] = deps
+            targets_to_query.append((idx, c))
+
+    counterfactual: Dict[str, List[str]] = {}
+    if targets_to_query:
+        num_real = len(claims)
+        claim_ids = [c.id for c in claims]
+        bit_of = [1 << i for i in range(num_real)]
+
+        reverse: Dict[str, List[int]] = defaultdict(list)
+        for idx, c in enumerate(claims):
+            if c.depends_on:
+                for pat in dict.fromkeys(c.depends_on):
+                    reverse[pat].append(idx)
+
+        hub_of_pat: Dict[str, int] = {}
+        hub_lists: List[List[int]] = []
+        for pat, dep_indices in reverse.items():
+            if pat.endswith(".*"):
+                hub_of_pat[pat] = num_real + len(hub_lists)
+                hub_lists.append(dep_indices)
+
+        total_nodes = num_real + len(hub_lists)
+        adj: List[List[int]] = [[] for _ in range(total_nodes)]
+        for h_idx, dep_indices in enumerate(hub_lists):
+            adj[num_real + h_idx] = dep_indices
+
+        for u, cid in enumerate(claim_ids):
+            u_adj: List[int] = [v for v in reverse.get(cid, ()) if v != u]
+            if "." in cid and hub_of_pat:
+                for wpat in _wildcards(cid):
+                    h_node = hub_of_pat.get(wpat)
+                    if h_node is not None:
+                        u_adj.append(h_node)
+            adj[u] = u_adj
+
+        sccs, scc_id = _tarjan_scc(adj)
+        scc_real_mask = [0] * len(sccs)
+        for sid, comp in enumerate(sccs):
+            if len(comp) == 1:
+                v = comp[0]
+                mask = bit_of[v] if v < num_real else 0
+                for nxt in adj[v]:
+                    mask |= scc_real_mask[scc_id[nxt]]
+                scc_real_mask[sid] = mask
+            else:
+                mask = 0
+                for v in comp:
+                    if v < num_real:
+                        mask |= bit_of[v]
+                    for nxt in adj[v]:
+                        nsid = scc_id[nxt]
+                        if nsid != sid:
+                            mask |= scc_real_mask[nsid]
+                scc_real_mask[sid] = mask
+
+        mask_cache: Dict[int, Tuple[str, ...]] = {0: ()}
+        block_cache: Dict[int, Tuple[str, ...]] = {}
+        bc_get = block_cache.get
+        for u, c in targets_to_query:
+            reach_u = scc_real_mask[scc_id[u]] & ~bit_of[u]
+            cached = mask_cache.get(reach_u)
+            if cached is None:
+                if not (reach_u & (reach_u - 1)):
+                    cached = (claim_ids[reach_u.bit_length() - 1],)
+                else:
+                    first_byte = ((reach_u & -reach_u).bit_length() - 1) >> 3
+                    shifted = reach_u >> (first_byte << 3)
+                    raw = shifted.to_bytes((shifted.bit_length() + 7) >> 3, "little")
+                    acc: List[str] = []
+                    ext = acc.extend
+                    for off, bval in enumerate(raw, first_byte):
+                        if bval:
+                            key = (off << 8) | bval
+                            chunk = bc_get(key)
+                            if chunk is None:
+                                base = off << 3
+                                chunk = tuple(claim_ids[base + i] for i in _BYTE_BITS[bval])
+                                block_cache[key] = chunk
+                            ext(chunk)
+                    cached = tuple(acc)
+                mask_cache[reach_u] = cached
+            if cached:
+                counterfactual[c.id] = list(cached)
+            elif c.type == ASSUMPTION:
+                counterfactual[c.id] = []
 
     missing_required = [rid for rid in required_ids if state.get(rid) is None]
     return {
@@ -187,10 +330,9 @@ def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
                     "dependency_status": target.status,
                 })
 
-    # 2. Wildcard & transitive constraint violations in O(C + D + E)
+    # 2. Wildcard & transitive constraint violations in O(V + E)
     active_constraints: List[Tuple[int, Claim, str]] = []
     banned_vocab: Set[str] = set()
-    cons_by_prefix_tok: Dict[str, Dict[str, List[Tuple[int, Claim]]]] = defaultdict(lambda: defaultdict(list))
     for con in state:
         if con.type != CONSTRAINT or con.status != CONFIRMED:
             continue
@@ -201,15 +343,14 @@ def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
         c_idx = len(active_constraints)
         active_constraints.append((c_idx, con, banned))
         banned_vocab.add(banned)
-        cons_by_prefix_tok[con.id.split(".", 1)[0]][banned].append((c_idx, con))
 
     if not active_constraints:
         return conflicts
 
-    dec_index_by_id: Dict[str, int] = {}
     decisions: List[Claim] = []
-    dec_hit_tokens: List[List[str]] = []
-    violations: Dict[Tuple[int, int], str] = {}
+    dec_bit_by_id: Dict[str, int] = {}
+    dec_mask_by_tok: Dict[str, int] = defaultdict(int)
+    dec_mask_by_prefix: Dict[str, int] = defaultdict(int)
 
     for dec in state:
         if dec.type != DECISION or dec.status != CONFIRMED:
@@ -225,75 +366,105 @@ def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
         if not hits:
             continue
         d_idx = len(decisions)
-        dec_index_by_id[dec.id] = d_idx
+        d_bit = 1 << d_idx
         decisions.append(dec)
-        dec_hit_tokens.append(hits)
-        prefix_map = cons_by_prefix_tok.get(dec.id.split(".", 1)[0])
-        if prefix_map:
-            for tok in hits:
-                for c_idx, _ in prefix_map.get(tok, ()):
-                    violations[(c_idx, d_idx)] = tok
+        dec_bit_by_id[dec.id] = d_bit
+        dec_mask_by_prefix[dec.id.split(".", 1)[0]] |= d_bit
+        for tok in hits:
+            dec_mask_by_tok[tok] |= d_bit
 
     if not decisions:
         return conflicts
 
-    hub_cons: Dict[str, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
-    for c_idx, con, banned in active_constraints:
-        for pat in _wildcards(con.id):
-            if pat in reverse:
-                hub_cons[pat][banned].append(c_idx)
-        if con.id in reverse:
-            seen_exact = {con.id}
-            exact_q = deque([con.id])
-            while exact_q:
-                cur = exact_q.popleft()
-                for nxt in reverse.get(cur, ()):
-                    if nxt in superseded or nxt in seen_exact:
-                        continue
-                    seen_exact.add(nxt)
-                    d_idx = dec_index_by_id.get(nxt)
-                    if d_idx is not None and banned in dec_hit_tokens[d_idx]:
-                        violations[(c_idx, d_idx)] = banned
-                    for wpat in _wildcards(nxt):
-                        if wpat in reverse:
-                            hub_cons[wpat][banned].append(c_idx)
-                    if nxt in reverse:
-                        exact_q.append(nxt)
+    active_claims = [c for c in state if c.status != SUPERSEDED]
+    num_real = len(active_claims)
+    idx_of = {c.id: i for i, c in enumerate(active_claims)}
+    node_dec_bit = [dec_bit_by_id.get(c.id, 0) for c in active_claims]
 
-    for hub_pat, tok_map in list(hub_cons.items()):
-        seen_nodes: Set[str] = set()
-        expanded_pats: Set[str] = {hub_pat}
-        hub_q = deque()
-        for nxt in reverse.get(hub_pat, ()):
-            if nxt not in superseded and nxt not in seen_nodes:
-                seen_nodes.add(nxt)
-                hub_q.append(nxt)
-        while hub_q:
-            cur = hub_q.popleft()
-            d_idx = dec_index_by_id.get(cur)
-            if d_idx is not None:
-                for tok in dec_hit_tokens[d_idx]:
-                    for c_idx in tok_map.get(tok, ()):
-                        violations[(c_idx, d_idx)] = tok
-            for pat in (cur, *_wildcards(cur)):
-                if pat in expanded_pats:
-                    continue
-                expanded_pats.add(pat)
-                for nxt in reverse.get(pat, ()):
-                    if nxt not in superseded and nxt not in seen_nodes:
-                        seen_nodes.add(nxt)
-                        hub_q.append(nxt)
+    hub_of_pat: Dict[str, int] = {}
+    hub_targets: List[List[int]] = []
+    for pat, dep_cids in reverse.items():
+        if pat.endswith(".*"):
+            hub_of_pat[pat] = num_real + len(hub_targets)
+            hub_targets.append(list(dict.fromkeys(idx_of[cid] for cid in dep_cids)))
 
-    for (c_idx, d_idx), banned in sorted(violations.items()):
-        con = active_constraints[c_idx][1]
-        dec = decisions[d_idx]
-        conflicts.append({
-            "kind": "constraint_violation",
-            "constraint": con.id,
-            "decision": dec.id,
-            "detail": f"decision {dec.id} mentions forbidden token {banned!r}",
-        })
+    total_nodes = num_real + len(hub_targets)
+    adj: List[List[int]] = [[] for _ in range(total_nodes)]
+    for h_idx, dep_indices in enumerate(hub_targets):
+        adj[num_real + h_idx] = dep_indices
+
+    for u, c in enumerate(active_claims):
+        cid = c.id
+        exact_deps = reverse.get(cid)
+        u_adj: List[int] = (
+            list(dict.fromkeys(idx_of[dep_id] for dep_id in exact_deps if dep_id != cid))
+            if exact_deps else []
+        )
+        if "." in cid and hub_of_pat:
+            for wpat in _wildcards(cid):
+                h_node = hub_of_pat.get(wpat)
+                if h_node is not None:
+                    u_adj.append(h_node)
+        adj[u] = u_adj
+
+    sccs, scc_id = _tarjan_scc(adj)
+    scc_dec_mask = [0] * len(sccs)
+    for sid, comp in enumerate(sccs):
+        if len(comp) == 1:
+            v = comp[0]
+            mask = node_dec_bit[v] if v < num_real else 0
+            for nxt in adj[v]:
+                mask |= scc_dec_mask[scc_id[nxt]]
+            scc_dec_mask[sid] = mask
+        else:
+            mask = 0
+            for v in comp:
+                if v < num_real:
+                    mask |= node_dec_bit[v]
+                for nxt in adj[v]:
+                    nsid = scc_id[nxt]
+                    if nsid != sid:
+                        mask |= scc_dec_mask[nsid]
+            scc_dec_mask[sid] = mask
+
+    for _, con, banned in active_constraints:
+        tok_mask = dec_mask_by_tok.get(banned, 0)
+        if not tok_mask:
+            continue
+        con_u = idx_of[con.id]
+        hit_mask = (
+            scc_dec_mask[scc_id[con_u]]
+            | dec_mask_by_prefix.get(con.id.split(".", 1)[0], 0)
+        ) & tok_mask
+        while hit_mask:
+            lsb = hit_mask & -hit_mask
+            dec = decisions[lsb.bit_length() - 1]
+            hit_mask ^= lsb
+            conflicts.append({
+                "kind": "constraint_violation",
+                "constraint": con.id,
+                "decision": dec.id,
+                "detail": f"decision {dec.id} mentions forbidden token {banned!r}",
+            })
     return conflicts
+
+
+def safety_audit_state(
+    state: State,
+    required_ids: Sequence[str] = (),
+    min_confidence: float = 0.7,
+) -> Dict[str, Any]:
+    """Run semantic conflict detection, counterfactual assumption audit, and unresolved issue checks."""
+    semantic_conflicts = detect_semantic_conflicts(state)
+    assumptions = audit_assumptions(state, required_ids=required_ids, min_confidence=min_confidence)
+    unresolved = state.unresolved_issues()
+    ok = not semantic_conflicts and assumptions["ok"] and not any(unresolved.values())
+    return {
+        "ok": ok,
+        "semantic_conflicts": semantic_conflicts,
+        "assumptions": assumptions,
+        "unresolved": unresolved,
+    }
 
 
 def is_verification_stale(claim: Claim, current_target_fp: str) -> bool:

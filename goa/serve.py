@@ -11,6 +11,7 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "preview_merge", "branch": "..."}  read-only 3-way merge preview against main (emits merge_preview)
     {"type": "impact", "claim_id": "...", "ref": "main"}  upstream causes, provenance, and downstream impact (emits impact)
     {"type": "audit", "refs": [...], "history": N, "redundant": false}  read-only snapshot audit (emits audit)
+    {"type": "safety_audit", "ref": "main", "min_confidence": 0.7, "required_ids": [...]}  semantic & assumption safety audit (emits safety_audit)
     {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
     {"type": "restore", "branch": "cancelled/req/1"}  reopen a cancelled request branch (emits restored + tasks)
     {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
@@ -302,10 +303,15 @@ class Server:
         if kind == "log":
             self.ev.emit("log", text=self.agent.repo.git("log", "--graph", "--all", "--format=%h %d %s", "-n", "40"))
         elif kind == "state":
-            ref = str(cmd.get("ref") or "main")
-            if ref.startswith("-"):
-                self.ev.emit("error", message=f"invalid ref {ref!r}")
-                return True
+            if "ref" not in cmd:
+                ref = "main"
+            else:
+                raw_ref = cmd["ref"]
+                if (not isinstance(raw_ref, str) or not raw_ref.strip()
+                        or raw_ref.strip().startswith("-") or any(ch in raw_ref for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"invalid ref {raw_ref!r}")
+                    return True
+                ref = raw_ref.strip()
             try:
                 sha = self.agent.repo.git("rev-parse", "-q", "--verify", f"{self.agent.repo._ref(ref)}^{{commit}}")
             except RuntimeError:
@@ -317,13 +323,24 @@ class Server:
                          cancelled=sorted(self.agent.repo.branches("cancelled/")),
                          policy=dict(self.agent.policy))
         elif kind == "history":
-            try:
-                limit = int(cmd.get("limit") or self.history_limit or HISTORY_LIMIT)
-            except (TypeError, ValueError):
-                self.ev.emit("error", message=f"bad history limit {cmd.get('limit')!r}")
-                return True
-            before = cmd.get("before")
-            self.history(limit=max(1, limit), before=str(before) if before else None)
+            if "limit" not in cmd:
+                limit = max(1, int(self.history_limit or HISTORY_LIMIT))
+            else:
+                raw_limit = cmd["limit"]
+                if type(raw_limit) is not int or raw_limit < 1:
+                    self.ev.emit("error", message=f"bad history limit {raw_limit!r}")
+                    return True
+                limit = raw_limit
+            if "before" not in cmd:
+                before = None
+            else:
+                raw_before = cmd["before"]
+                if (not isinstance(raw_before, str) or not raw_before.strip()
+                        or raw_before.strip().startswith("-") or any(ch in raw_before for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"bad history cursor {raw_before!r}")
+                    return True
+                before = raw_before.strip()
+            self.history(limit=limit, before=before)
         elif kind == "tune":
             self.tune(cmd)
         elif kind == "theme":
@@ -335,7 +352,15 @@ class Server:
         elif kind == "branches":
             self.ev.emit("branches", **self.agent.branches_info())
         elif kind == "diff":
-            ref = str(cmd.get("ref") or "")
+            if "ref" not in cmd:
+                ref = ""
+            else:
+                raw_ref = cmd["ref"]
+                if (not isinstance(raw_ref, str) or raw_ref.strip().startswith("-")
+                        or any(ch in raw_ref for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"invalid ref {raw_ref!r}")
+                    return True
+                ref = raw_ref.strip()
             try:
                 info = self.agent.diff_ref(ref)
             except ValueError as e:
@@ -343,7 +368,15 @@ class Server:
                 return True
             self.ev.emit("diff", **info)
         elif kind == "preview_merge":
-            branch = str(cmd.get("branch") or "")
+            if "branch" not in cmd:
+                branch = ""
+            else:
+                raw_branch = cmd["branch"]
+                if (not isinstance(raw_branch, str) or raw_branch.strip().startswith("-")
+                        or any(ch in raw_branch for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"invalid branch {raw_branch!r}")
+                    return True
+                branch = raw_branch.strip()
             try:
                 info = self.agent.preview_merge(branch)
             except ValueError as e:
@@ -351,14 +384,20 @@ class Server:
                 return True
             self.ev.emit("merge_preview", **info)
         elif kind == "impact":
-            claim_id = str(cmd.get("claim_id") or "").strip()
-            if not claim_id:
+            raw_cid = cmd.get("claim_id")
+            if not isinstance(raw_cid, str) or not raw_cid.strip() or any(ch in raw_cid for ch in "\r\n\0"):
                 self.ev.emit("error", message="missing claim_id")
                 return True
-            ref = str(cmd.get("ref") or "main").strip()
-            if ref.startswith("-") or any(ch in ref for ch in "\r\n\0"):
-                self.ev.emit("error", message=f"invalid ref {ref!r}")
-                return True
+            claim_id = raw_cid.strip()
+            if "ref" not in cmd:
+                ref = "main"
+            else:
+                raw_ref = cmd["ref"]
+                if (not isinstance(raw_ref, str) or not raw_ref.strip()
+                        or raw_ref.strip().startswith("-") or any(ch in raw_ref for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"invalid ref {raw_ref!r}")
+                    return True
+                ref = raw_ref.strip()
             with self.agent.lock, self.agent.repo.reading():
                 sha = self.agent.repo.rev(ref)
                 if not sha:
@@ -374,26 +413,31 @@ class Server:
                 trace["claim_type"] = trace.pop("type")
             self.ev.emit("impact", ref=ref, sha=sha, short=short, **trace)
         elif kind == "audit":
-            raw_refs = cmd.get("refs")
-            if raw_refs is None:
+            if "refs" not in cmd:
                 refs = ["main"]
-            elif isinstance(raw_refs, list) and raw_refs and all(isinstance(r, str) and r.strip() for r in raw_refs):
-                refs = raw_refs
             else:
-                self.ev.emit("error", message="refs must be a non-empty list of strings")
-                return True
-            raw_history = cmd.get("history")
-            if raw_history is None:
+                raw_refs = cmd["refs"]
+                if isinstance(raw_refs, list) and raw_refs and all(isinstance(r, str) and r.strip() for r in raw_refs):
+                    refs = raw_refs
+                else:
+                    self.ev.emit("error", message="refs must be a non-empty list of strings")
+                    return True
+            if "history" not in cmd:
                 history = None
-            elif type(raw_history) is int and raw_history >= 1:
-                history = raw_history
             else:
-                self.ev.emit("error", message=f"bad audit history {raw_history!r}")
-                return True
-            raw_redundant = cmd.get("redundant", False)
-            if type(raw_redundant) is not bool:
-                self.ev.emit("error", message=f"bad redundant flag {raw_redundant!r}")
-                return True
+                raw_history = cmd["history"]
+                if type(raw_history) is int and raw_history >= 1:
+                    history = raw_history
+                else:
+                    self.ev.emit("error", message=f"bad audit history {raw_history!r}")
+                    return True
+            if "redundant" not in cmd:
+                raw_redundant = False
+            else:
+                raw_redundant = cmd["redundant"]
+                if type(raw_redundant) is not bool:
+                    self.ev.emit("error", message=f"bad redundant flag {raw_redundant!r}")
+                    return True
             from .snapshot_audit import audit_snapshots
             with self.agent.lock:
                 raw_rows = audit_snapshots(self.agent.repo, refs, history, include_redundant=raw_redundant)
@@ -406,8 +450,61 @@ class Server:
                     item["redundant"] = [list(pair) for pair in item["redundant"]]
                 rows.append(item)
             self.ev.emit("audit", rows=rows, ok=all(r["ok"] for r in rows), redundant=raw_redundant)
+        elif kind == "safety_audit":
+            if "ref" not in cmd:
+                ref = "main"
+            else:
+                raw_ref = cmd["ref"]
+                if (not isinstance(raw_ref, str) or not raw_ref.strip()
+                        or raw_ref.strip().startswith("-") or any(ch in raw_ref for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"invalid ref {raw_ref!r}")
+                    return True
+                ref = raw_ref.strip()
+            if "min_confidence" not in cmd:
+                min_conf = 0.7
+            else:
+                raw_mc = cmd["min_confidence"]
+                if isinstance(raw_mc, bool) or not isinstance(raw_mc, (int, float)):
+                    self.ev.emit("error", message=f"bad min_confidence {raw_mc!r}")
+                    return True
+                min_conf = float(raw_mc)
+                if min_conf != min_conf or min_conf < 0.0 or min_conf > 1.0:
+                    self.ev.emit("error", message=f"min_confidence must be between 0.0 and 1.0, got {raw_mc!r}")
+                    return True
+            if "required_ids" not in cmd:
+                req_ids = []
+            else:
+                raw_req_ids = cmd["required_ids"]
+                if not isinstance(raw_req_ids, list) or any(
+                    not isinstance(rid, str) or not rid.strip() for rid in raw_req_ids
+                ):
+                    self.ev.emit("error", message="required_ids must be a list of non-empty strings")
+                    return True
+                req_ids = [rid.strip() for rid in raw_req_ids]
+            from .safety import safety_audit_state
+            with self.agent.lock, self.agent.repo.reading():
+                sha = self.agent.repo.rev(ref) or self.agent.repo.resolve(ref)
+                if not sha:
+                    try:
+                        sha = self.agent.repo.git("rev-parse", "-q", "--verify",
+                                                  f"{self.agent.repo._ref(ref)}^{{commit}}")
+                    except RuntimeError:
+                        self.ev.emit("error", message=f"unknown ref {ref!r}")
+                        return True
+                state = self.agent.repo.read_state(sha)
+                short = self.agent.repo.short(sha)
+            report = safety_audit_state(state, required_ids=req_ids, min_confidence=min_conf)
+            self.ev.emit("safety_audit", ref=ref, sha=sha, short=short, **report)
         elif kind in ("stop", "cancel"):
-            branch = str(cmd.get("branch") or "")
+            if "branch" not in cmd:
+                branch = ""
+            else:
+                raw_branch = cmd["branch"]
+                if (not isinstance(raw_branch, str) or raw_branch.strip().startswith("-")
+                        or any(ch in raw_branch for ch in "\r\n\0")):
+                    self.ev.emit("error", message=f"invalid branch {raw_branch!r}")
+                    return True
+                branch = raw_branch.strip()
             with self.inbox.message():
                 try:
                     stopped = self.agent.stop_tasks(branch)
@@ -418,8 +515,15 @@ class Server:
             self.tasks()
             self._notify()
         elif kind == "restore":
-            raw_branch = cmd.get("branch")
-            branch = "" if raw_branch is None or isinstance(raw_branch, bool) else str(raw_branch).strip()
+            if "branch" not in cmd:
+                self.ev.emit("error", message="missing branch")
+                return True
+            raw_branch = cmd["branch"]
+            if (not isinstance(raw_branch, str) or not raw_branch.strip()
+                    or raw_branch.strip().startswith("-") or any(ch in raw_branch for ch in "\r\n\0")):
+                self.ev.emit("error", message=f"invalid branch {raw_branch!r}")
+                return True
+            branch = raw_branch.strip()
             with self.inbox.message():
                 try:
                     restored = self.agent.restore_task(branch)
@@ -431,11 +535,27 @@ class Server:
             self.tasks()
             self._notify()
         elif kind == "policy":
-            key = str(cmd.get("key") or "").strip()
-            if not key:
+            if "key" not in cmd and "value" not in cmd:
                 self.ev.emit("policy", policy=dict(self.agent.policy), changed="")
                 return True
-            raw_val = cmd.get("value")
+            raw_key = cmd.get("key")
+            if not isinstance(raw_key, str):
+                self.ev.emit("error", message=f"invalid policy key {raw_key!r}")
+                return True
+            key = raw_key.strip()
+            if not key:
+                if "value" not in cmd:
+                    self.ev.emit("policy", policy=dict(self.agent.policy), changed="")
+                    return True
+                self.ev.emit("error", message="missing policy key")
+                return True
+            if "value" not in cmd:
+                self.ev.emit("error", message="missing policy value")
+                return True
+            raw_val = cmd["value"]
+            if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+                self.ev.emit("error", message=f"invalid policy value {raw_val!r}")
+                return True
             try:
                 val = float(raw_val)
                 updated = self.agent.set_policy(key, val)
