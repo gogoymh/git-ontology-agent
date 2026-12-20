@@ -10,6 +10,7 @@ from typing import Any, BinaryIO, Callable, Dict, Optional
 from . import __version__, log
 from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
+from .safety import safety_audit_state
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
 from .snapshot_audit import audit_snapshots
 
@@ -119,7 +120,51 @@ DIFF = {
     },
     "annotations": {"readOnlyHint": True},
 }
-TOOLS = (ASK, HISTORY, STATE, PREVIEW_MERGE, IMPACT, AUDIT, DIFF)
+STOP = {
+    "name": "goa_stop",
+    "description": "Cancel the latest open request branch, a named request branch (req/<n> or <n>), or \"all\" open requests into cancelled/req/<n> without merging into main.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "branch": {"type": "string", "pattern": r"\S",
+                       "description": "Open request branch to stop (e.g. req/1, 1, or \"all\"); omit to stop the latest open request."},
+        },
+        "additionalProperties": False,
+    },
+}
+RESTORE = {
+    "name": "goa_restore",
+    "description": "Reopen a cancelled request branch (cancelled/req/<n>, req/<n>, or <n>) back to req/<n> while preserving its Git history.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "branch": {"type": "string", "pattern": r"\S",
+                       "description": "Cancelled request branch to restore (e.g. cancelled/req/1, req/1, or 1)."},
+        },
+        "required": ["branch"],
+        "additionalProperties": False,
+    },
+}
+SAFETY_AUDIT = {
+    "name": "goa_safety_audit",
+    "description": "Audit a committed ontology state for semantic conflicts, low-confidence or missing required assumptions with counterfactual blast radius, and unresolved issues.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "ref": {"type": "string", "pattern": r"\S", "default": "main",
+                    "description": "Branch name or commit SHA to audit (default: main)."},
+            "min_confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7,
+                               "description": "Minimum confidence threshold in [0.0, 1.0] for confirmed assumptions (default: 0.7)."},
+            "required_ids": {"type": "array",
+                             "items": {"type": "string", "pattern": r"\S"},
+                             "default": [],
+                             "description": "Required claim IDs that must exist in the state."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+TOOLS = (ASK, HISTORY, STATE, PREVIEW_MERGE, IMPACT, AUDIT, DIFF, STOP, RESTORE, SAFETY_AUDIT)
 
 
 class RPCError(Exception):
@@ -222,6 +267,9 @@ class Server:
             IMPACT["name"]: self.impact,
             AUDIT["name"]: self.audit,
             DIFF["name"]: self.diff,
+            STOP["name"]: self.stop,
+            RESTORE["name"]: self.restore,
+            SAFETY_AUDIT["name"]: self.safety_audit,
         }
         if name not in tools:
             raise RPCError(-32602, "Unknown tool")
@@ -336,7 +384,7 @@ class Server:
         if arguments.keys() - {"claim_id", "ref"} or "claim_id" not in arguments:
             raise ToolInputError("Pass a required claim_id and an optional ref.")
         claim_id = arguments.get("claim_id")
-        if not isinstance(claim_id, str) or not claim_id.strip():
+        if not isinstance(claim_id, str) or not claim_id.strip() or any(c in claim_id for c in "\r\n\0"):
             raise ToolInputError("Provide claim_id as a nonblank string.")
         claim_id = claim_id.strip()
         ref = arguments.get("ref", "main")
@@ -391,6 +439,65 @@ class Server:
             return self.agent.diff_ref(ref)
         except ValueError as exc:
             raise ToolInputError(str(exc))
+
+    def stop(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"branch"}:
+            raise ToolInputError("Pass an optional branch (e.g. req/1, 1, or \"all\").")
+        target = ""
+        if "branch" in arguments:
+            raw = arguments["branch"]
+            if not isinstance(raw, str) or not raw.strip() or raw.strip().startswith("-") or any(c in raw for c in "\r\n\0"):
+                raise ToolInputError(f"Invalid branch {raw!r}.")
+            target = raw.strip()
+        try:
+            stopped = self.agent.stop_tasks(target)
+        except ValueError as exc:
+            raise ToolInputError(str(exc))
+        return {"stopped": stopped, "target": target}
+
+    def restore(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() != {"branch"}:
+            raise ToolInputError("Pass a required branch (e.g. cancelled/req/1, req/1, or 1).")
+        raw = arguments["branch"]
+        if not isinstance(raw, str) or not raw.strip() or raw.strip().startswith("-") or any(c in raw for c in "\r\n\0"):
+            raise ToolInputError(f"Invalid branch {raw!r}.")
+        branch = raw.strip()
+        agent = self.agent
+        try:
+            restored = agent.restore_task(branch)
+        except ValueError as exc:
+            raise ToolInputError(str(exc))
+        base_short = agent.repo.short(restored.base) if restored.base else ""
+        return {"n": restored.n, "branch": restored.branch, "title": restored.title, "base": base_short}
+
+    def safety_audit(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"ref", "min_confidence", "required_ids"}:
+            raise ToolInputError("Pass optional ref, min_confidence, and required_ids arguments.")
+        ref = arguments.get("ref", "main")
+        if not isinstance(ref, str) or not ref.strip() or ref.strip().startswith("-") or any(c in ref for c in "\r\n\0"):
+            raise ToolInputError(f"Invalid ref {ref!r}.")
+        ref = ref.strip()
+        min_conf = 0.7
+        if "min_confidence" in arguments:
+            raw_mc = arguments["min_confidence"]
+            if isinstance(raw_mc, bool) or not isinstance(raw_mc, (int, float)):
+                raise ToolInputError("Pass min_confidence as a number between 0.0 and 1.0.")
+            min_conf = float(raw_mc)
+            if min_conf != min_conf or min_conf < 0.0 or min_conf > 1.0:
+                raise ToolInputError("Pass min_confidence between 0.0 and 1.0.")
+        req_ids = []
+        if "required_ids" in arguments:
+            raw_req = arguments["required_ids"]
+            if not isinstance(raw_req, list) or any(not isinstance(r, str) or not r.strip() for r in raw_req):
+                raise ToolInputError("Pass required_ids as an array of nonblank strings.")
+            req_ids = [r.strip() for r in raw_req]
+        agent = self.agent
+        with agent.lock, agent.repo.reading():
+            sha = self._resolve_ref_sha(ref)
+            state = agent.repo.read_state(sha)
+            short = agent.repo.short(sha)
+        report = safety_audit_state(state, required_ids=req_ids, min_confidence=min_conf)
+        return {"ref": ref, "sha": sha, "short": short, **report}
 
 
 def serve_mcp(make_agent: Callable[[], Agent], stdin: BinaryIO, stdout: BinaryIO) -> int:

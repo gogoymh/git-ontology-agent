@@ -278,6 +278,88 @@ class Serve(Case):
         self.assertEqual(len(finals), 1)
         self.assertIn("Busan", finals[0]["text"])
 
+    def test_explicit_null_and_bool_bypass_rejected_and_safety_audit_event(self):
+        from goa.agent import Agent
+        from goa.ontology import ASSUMPTION, CONSTRAINT, DECISION, Claim, State
+
+        conv = os.path.join(self.tmp, "conv")
+        agent = Agent(conv, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.run()
+
+        agent.repo.branch("check/unsafe", "main")
+        agent.repo.commit_state("check/unsafe", State([
+            Claim("a.guess", ASSUMPTION, "tentative", "req.1", evidence="inferred", confidence=0.4),
+            Claim("c.rule", CONSTRAINT, "exclude luxury", "req.1"),
+            Claim("d.pick", DECISION, "book luxury suite", "req.1", depends_on=["a.guess", "c.rule"]),
+        ]), "unsafe fixture", {})
+        refs_before = agent.repo.git("show-ref")
+        pol_before = dict(agent.policy)
+
+        bad_cmds = [
+            {"type": "audit", "history": None},
+            {"type": "audit", "history": True},
+            {"type": "audit", "refs": None},
+            {"type": "audit", "refs": []},
+            {"type": "audit", "redundant": None},
+            {"type": "history", "limit": None},
+            {"type": "history", "limit": True},
+            {"type": "history", "limit": 0},
+            {"type": "history", "limit": -5},
+            {"type": "history", "limit": "5"},
+            {"type": "history", "before": None},
+            {"type": "policy", "key": "intent_change", "value": True},
+            {"type": "policy", "key": "intent_change", "value": False},
+            {"type": "policy", "key": "intent_change", "value": None},
+            {"type": "policy", "key": None, "value": 0.5},
+            {"type": "state", "ref": None},
+            {"type": "diff", "ref": None},
+            {"type": "preview_merge", "branch": None},
+            {"type": "impact", "claim_id": "plan.hotel", "ref": None},
+            {"type": "stop", "branch": None},
+            {"type": "restore", "branch": None},
+            {"type": "safety_audit", "ref": None},
+            {"type": "safety_audit", "ref": "--bad"},
+            {"type": "safety_audit", "ref": "no/such/ref"},
+            {"type": "safety_audit", "min_confidence": None},
+            {"type": "safety_audit", "min_confidence": True},
+            {"type": "safety_audit", "min_confidence": 1.2},
+            {"type": "safety_audit", "required_ids": None},
+            {"type": "safety_audit", "required_ids": [""]},
+        ]
+        events = self.piped([
+            *(json.dumps(c) for c in bad_cmds),
+            json.dumps({"type": "safety_audit"}),
+            json.dumps({"type": "safety_audit", "ref": "check/unsafe", "min_confidence": 0.7,
+                        "required_ids": ["missing.req"]}),
+            json.dumps({"type": "quit"}),
+        ], "--llm", "offline", "--decision", "local")
+
+        errors = [e for e in events if e["type"] == "error"]
+        self.assertEqual(len(errors), len(bad_cmds), [e["message"] for e in errors])
+        self.assertEqual([e for e in events if e["type"] == "audit"], [])
+        self.assertEqual([e for e in events if e["type"] == "policy"], [])
+
+        safety_events = [e for e in events if e["type"] == "safety_audit"]
+        self.assertEqual(len(safety_events), 2)
+        clean_ev, unsafe_ev = safety_events
+        self.assertEqual(clean_ev["ref"], "main")
+        self.assertTrue(clean_ev["ok"])
+        self.assertEqual(clean_ev["semantic_conflicts"], [])
+        self.assertTrue(clean_ev["assumptions"]["ok"])
+        self.assertFalse(any(clean_ev["unresolved"].values()))
+
+        self.assertEqual(unsafe_ev["ref"], "check/unsafe")
+        self.assertFalse(unsafe_ev["ok"])
+        self.assertEqual(len(unsafe_ev["semantic_conflicts"]), 1)
+        self.assertEqual(unsafe_ev["assumptions"]["missing_required"], ["missing.req"])
+        self.assertEqual(len(unsafe_ev["assumptions"]["low_confidence"]), 1)
+        self.assertEqual(unsafe_ev["assumptions"]["counterfactual_impact"]["a.guess"], ["d.pick"])
+
+        reopened = Agent(conv, llm="offline", decision="local", lang="en")
+        self.assertEqual(reopened.policy, pol_before)
+        self.assertEqual(reopened.repo.git("show-ref"), refs_before)
+
 
 class Stub:
     """What `Server` reads from an agent, with no request open."""

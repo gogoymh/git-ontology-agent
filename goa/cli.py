@@ -826,11 +826,12 @@ def cmd_state(args) -> int:
     redundant = bool(getattr(args, "redundant", False))
     merge_preview = getattr(args, "merge_preview", None)
     impact = getattr(args, "impact", None)
+    safety = bool(getattr(args, "safety", False))
     if redundant and not args.audit:
         print("goa state: --redundant requires --audit", file=sys.stderr)
         return 1
-    if sum([bool(args.audit), merge_preview is not None, bool(impact)]) > 1:
-        print("goa state: --audit, --merge-preview, and --impact are mutually exclusive", file=sys.stderr)
+    if sum([bool(args.audit), merge_preview is not None, bool(impact), safety]) > 1:
+        print("goa state: --audit, --merge-preview, --impact, and --safety are mutually exclusive", file=sys.stderr)
         return 1
     refs = args.ref or ["main"]
     if args.history is not None and (not args.audit or args.history < 1):
@@ -915,6 +916,22 @@ def cmd_state(args) -> int:
             if trace["history"]:
                 print(f"  history: {[h['id'] for h in trace['history']]}")
             return 0
+        if safety:
+            from .safety import safety_audit_state
+            report = safety_audit_state(state)
+            payload = {"ref": ref, "sha": sha, "short": repo.short(sha), **report}
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+                return 0 if report["ok"] else 1
+            verdict = "ok" if report["ok"] else "issues found"
+            print(_c("1", f"Safety audit {ref}@{repo.short(sha)}") + _c("2", f"  ({verdict})"))
+            print(f"  semantic_conflicts: {report['semantic_conflicts']}")
+            print(f"  unresolved: {report['unresolved']}")
+            assump = report["assumptions"]
+            print(f"  low_confidence: {assump['low_confidence']}")
+            print(f"  missing_required: {assump['missing_required']}")
+            print(f"  counterfactual_impact: {assump['counterfactual_impact']}")
+            return 0 if report["ok"] else 1
         try:
             pol_text = repo.show(sha, "policy.yaml")
         except RuntimeError:
@@ -1113,6 +1130,8 @@ def main(argv=None) -> int:
                     help="preview 3-way merge of a request branch into main without changing Git refs")
     st.add_argument("--impact", metavar="CLAIM_ID",
                     help="trace upstream causes, provenance, and downstream impact of a claim")
+    st.add_argument("--safety", action="store_true",
+                    help="audit semantic conflicts, counterfactual assumption impact, and unresolved issues")
     st.add_argument("--ref", action="append", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)

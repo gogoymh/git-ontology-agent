@@ -368,3 +368,120 @@ class SnapshotAudit(unittest.TestCase):
             self.assertEqual(len(fallback_rows), 10)
             self.assertTrue(all(r["ok"] for r in fallback_rows))
             self.assertEqual(repo.git("show-ref"), before)
+
+    def test_git_replace_and_graft_history_overrides_match_rev_list(self):
+        from goa.snapshot_audit import _has_history_overrides, audit_snapshots
+
+        # 1. Loose refs/replace and packed refs/replace in multi-branch history audit
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            c0 = repo.ensure_main()
+            st = State([Claim("item", DECISION, "ok")])
+            c1 = repo.commit_state("main", st, "step 1", {})
+            c2 = repo.commit_state("main", st, "step 2", {})
+            repo.branch("req/1", "main")
+            c3 = repo.commit_state("req/1", st, "branch step", {})
+            self.assertFalse(_has_history_overrides(repo._gitdir))
+
+            tree = repo.git("rev-parse", f"{c2}^{{tree}}")
+            repl = repo.git("commit-tree", tree, "-p", c0, "-m", "replace c2 parent with c0")
+            repo.git("replace", c2, repl)
+            self.assertTrue(_has_history_overrides(repo._gitdir))
+
+            expected_main = repo.git("rev-list", "--first-parent", "--max-count=10", "main").splitlines()
+            expected_req1 = repo.git("rev-list", "--first-parent", "--max-count=10", "req/1").splitlines()
+            self.assertNotIn(c1, expected_main)
+            self.assertEqual(expected_main, [c2, c0])
+            self.assertEqual(expected_req1, [c3, c2, c0])
+
+            rows = audit_snapshots(repo, ["main", "req/1"], 10)
+            self.assertEqual([r["sha"] for r in rows if r["ref"] == "main"], expected_main)
+            self.assertEqual([r["sha"] for r in rows if r["ref"] == "req/1"], expected_req1)
+
+            # Pack refs so refs/replace/<c2> moves into packed-refs
+            repo.git("pack-refs", "--all")
+            self.assertTrue(_has_history_overrides(repo._gitdir))
+            rows_packed = audit_snapshots(repo, ["main", "req/1"], 10)
+            self.assertEqual([r["sha"] for r in rows_packed if r["ref"] == "main"], expected_main)
+            self.assertEqual([r["sha"] for r in rows_packed if r["ref"] == "req/1"], expected_req1)
+
+        # 2. info/grafts, commondir, and GIT_GRAFT_FILE / GIT_REPLACE_REF_BASE detection
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            repo.ensure_main()
+            gitdir = repo._gitdir
+            self.assertFalse(_has_history_overrides(gitdir))
+
+            with patch.dict(os.environ, {"GIT_GRAFT_FILE": os.path.join(path, "custom-grafts")}):
+                self.assertTrue(_has_history_overrides(gitdir))
+            with patch.dict(os.environ, {"GIT_REPLACE_REF_BASE": "refs/custom-replace/"}):
+                self.assertTrue(_has_history_overrides(gitdir))
+
+            grafts = os.path.join(gitdir, "info", "grafts")
+            os.makedirs(os.path.dirname(grafts), exist_ok=True)
+            with open(grafts, "w", encoding="utf-8") as f:
+                f.write("")
+            self.assertTrue(_has_history_overrides(gitdir))
+            os.unlink(grafts)
+            self.assertFalse(_has_history_overrides(gitdir))
+
+            wt_gitdir = os.path.join(path, "fake-wt-gitdir")
+            os.makedirs(wt_gitdir, exist_ok=True)
+            with open(os.path.join(wt_gitdir, "commondir"), "w", encoding="utf-8") as f:
+                f.write(gitdir + "\n")
+            self.assertFalse(_has_history_overrides(wt_gitdir))
+            with open(grafts, "w", encoding="utf-8") as f:
+                f.write("")
+            self.assertTrue(_has_history_overrides(wt_gitdir))
+
+    def test_cli_state_safety_option(self):
+        from goa.ontology import ASSUMPTION, CONSTRAINT
+
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            repo.ensure_main()
+            clean = State([
+                Claim("a.city", ASSUMPTION, "Busan", "req.1", evidence="user", confidence=0.95),
+                Claim("d.train", DECISION, "08:00 KTX", "req.1", depends_on=["a.city"]),
+            ])
+            repo.commit_state("main", clean, "clean state", {})
+
+            unsafe = State([
+                Claim("a.low", ASSUMPTION, "guess", "req.2", evidence="inferred", confidence=0.3),
+                Claim("c.ban", CONSTRAINT, "exclude luxury", "req.2"),
+                Claim("d.hotel", DECISION, "luxury suite", "req.2", depends_on=["a.low", "c.ban"]),
+            ])
+            repo.commit_state("req/1", unsafe, "unsafe branch", {})
+            before = repo.git("show-ref")
+
+            out_ok = io.StringIO()
+            with redirect_stdout(out_ok):
+                self.assertEqual(main(["state", "--repo", path, "--safety", "--json"]), 0)
+            payload_ok = json.loads(out_ok.getvalue())
+            self.assertTrue(payload_ok["ok"])
+            self.assertEqual(payload_ok["ref"], "main")
+            self.assertEqual(payload_ok["assumptions"]["counterfactual_impact"]["a.city"], ["d.train"])
+
+            txt_ok = io.StringIO()
+            with redirect_stdout(txt_ok):
+                self.assertEqual(main(["state", "--repo", path, "--safety"]), 0)
+            self.assertIn("Safety audit main@", txt_ok.getvalue())
+
+            out_bad = io.StringIO()
+            with redirect_stdout(out_bad):
+                self.assertEqual(main(["state", "--repo", path, "--safety", "--ref", "req/1", "--json"]), 1)
+            payload_bad = json.loads(out_bad.getvalue())
+            self.assertFalse(payload_bad["ok"])
+            self.assertEqual(len(payload_bad["semantic_conflicts"]), 1)
+            self.assertEqual(len(payload_bad["assumptions"]["low_confidence"]), 1)
+
+            txt_bad = io.StringIO()
+            with redirect_stdout(txt_bad):
+                self.assertEqual(main(["state", "--repo", path, "--safety", "--ref", "req/1"]), 1)
+            self.assertIn("issues found", txt_bad.getvalue())
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["state", "--repo", path, "--safety", "--audit"]), 1)
+                self.assertEqual(main(["state", "--repo", path, "--safety", "--ref=--bad"]), 1)
+                self.assertEqual(main(["state", "--repo", path, "--safety", "--ref", "no/such"]), 1)
+            self.assertEqual(repo.git("show-ref"), before)

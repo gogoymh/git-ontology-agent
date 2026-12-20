@@ -385,7 +385,7 @@ class Agent:
             if not want:
                 open_ = self.open_tasks()
                 want = open_[-1].branch if open_ else "main"
-            if want.startswith("-"):
+            if want.startswith("-") or any(ch in want for ch in "\r\n\0"):
                 raise ValueError(f"invalid ref {want!r}")
             try:
                 head = self.repo.git("rev-parse", "-q", "--verify", f"{self.repo._ref(want)}^{{commit}}")
@@ -2335,8 +2335,10 @@ def _strip_conflicting_target_city(text: str, title: str, state: State) -> str:
     trip_noun = r"(?:\s*(?:출장\s*일정|출장|여행|trip\s*plan|trip))?"
     target_particle = r"(?:(?:'s|’s)|\s*(?:쪽|건)(?![가-힣]))?(?:(?:에서만|에서|의|은|는)(?![가-힣]))?"
     paren_pat = re.compile(
-        r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s*\(\s*(?:" + cities + r")" + trip_noun
-        + r"(?!" + _CITY_CHANGE_FOLLOW + r")" + target_particle + r"\s*\)",
+        r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s*(?:\(\s*(?:" + cities + r")" + trip_noun
+        + r"(?!" + _CITY_CHANGE_FOLLOW + r")" + target_particle + r"\s*\)"
+        + r"|（\s*(?:" + cities + r")" + trip_noun
+        + r"(?!" + _CITY_CHANGE_FOLLOW + r")" + target_particle + r"\s*）)",
         re.I,
     )
     cleaned = paren_pat.sub(r"\1", text)
@@ -2345,10 +2347,13 @@ def _strip_conflicting_target_city(text: str, title: str, state: State) -> str:
     pat = re.compile(
         r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s+(?:" + cities + r")" + trip_noun
         + r"(?!" + _CITY_CHANGE_FOLLOW + r")" + target_particle
-        + r"(?!" + _CITY_CHANGE_FOLLOW + r")(?=[,:;)\]\}.!?]|\s|$)",
+        + r"(?!" + _CITY_CHANGE_FOLLOW + r")(?=[,:;)\]\}.!?\-–—/·，：；（）]|\s|$)",
         re.I,
     )
-    return pat.sub(r"\1", text)
+    return pat.sub(
+        lambda m: m.group(1) + (" " if m.end() < len(text) and text[m.end()] in "-–—/·" else ""),
+        text,
+    )
 
 
 def _sync_drift_to_branch(branch_state: State, merged: State, drift_stale: Sequence[str]) -> List[str]:
