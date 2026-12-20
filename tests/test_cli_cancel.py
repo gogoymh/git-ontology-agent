@@ -570,6 +570,94 @@ class ScopedAndLifecycleCancel(_CLIBase):
         self.assertEqual(report["stale"], [])
         self.assertIn("trip.city", report["assumptions"]["counterfactual_impact"])
 
+    def test_cli_state_simulate_trace_and_safety_options(self):
+        import contextlib
+        from goa import cli
+        from goa.mcp import Server as MCPServer
+
+        repo_dir = os.path.join(self.tmp, "cli-sim-trace")
+        agent = Agent(repo_dir, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.run()
+        agent.submit("Actually, not Busan but Daegu")
+        agent.run()
+        refs_before = agent.repo.git("show-ref")
+
+        def run_state(*flags):
+            out_b, err_b = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_b), contextlib.redirect_stderr(err_b):
+                code = cli.main(["state", "--repo", repo_dir, *flags])
+            return code, out_b.getvalue(), err_b.getvalue()
+
+        # 1. --simulate JSON & text (JSON literal vs string fallback, Type:id=value, mode, merge-into, MCP parity)
+        rc, sim_out, sim_err = run_state(
+            "--simulate", "Constraint:constraint.budget=500000",
+            "--simulate", "trip.city=Daegu",
+            "--mode", "supplement",
+            "--merge-into", "main",
+            "--json",
+        )
+        self.assertEqual(rc, 0, sim_err)
+        cli_sim = json.loads(sim_out)
+        mcp_sim = MCPServer(lambda: agent).simulate({
+            "changes": [
+                {"id": "constraint.budget", "type": "Constraint", "value": 500000},
+                {"id": "trip.city", "value": "Daegu"},
+            ],
+            "mode": "supplement",
+            "merge_into": "main",
+        })
+        self.assertEqual(cli_sim, mcp_sim)
+        self.assertEqual(cli_sim["applied"][0]["new_value"], 500000)
+        self.assertEqual(cli_sim["applied"][1]["action"], "restated")
+        self.assertEqual(cli_sim["kept"], ["plan.train"])
+
+        rc_txt, sim_txt, _ = run_state("--simulate", "trip.city=Busan", "--merge-into", "main")
+        self.assertEqual(rc_txt, 0)
+        self.assertIn("Simulate (correct)", sim_txt)
+        self.assertIn("merge_preview -> main", sim_txt)
+
+        # 2. --trace graph mode & claim_id lineage mode (JSON + plain text + parity with MCP)
+        rc_tg, tg_out, tg_err = run_state("--trace", "--json")
+        self.assertEqual(rc_tg, 0, tg_err)
+        cli_tg = json.loads(tg_out)
+        mcp_tg = MCPServer(lambda: agent).trace({})
+        self.assertEqual(cli_tg, mcp_tg)
+
+        rc_tc, tc_out, tc_err = run_state("--trace", "trip.city", "--history", "8", "--json")
+        self.assertEqual(rc_tc, 0, tc_err)
+        cli_tc = json.loads(tc_out)
+        mcp_tc = MCPServer(lambda: agent).trace({"claim_id": "trip.city", "history": 8})
+        self.assertEqual(cli_tc, mcp_tc)
+        self.assertTrue(any(e["action"] == "changed" for e in cli_tc["timeline"]))
+
+        rc_tg_txt, tg_txt, _ = run_state("--trace")
+        self.assertEqual(rc_tg_txt, 0)
+        self.assertIn("Traceability main@", tg_txt)
+        rc_tc_txt, tc_txt, _ = run_state("--trace", "trip.city")
+        self.assertEqual(rc_tc_txt, 0)
+        self.assertIn("Trace trip.city@main", tc_txt)
+
+        # Missing claim in --trace returns exit code 1
+        rc_miss, _, _ = run_state("--trace", "missing.claim", "--json")
+        self.assertEqual(rc_miss, 1)
+
+        # 3. Mutual exclusivity & invalid option combinations exit with status 1
+        for bad_flags in (
+            ("--simulate", "trip.city=Busan", "--trace"),
+            ("--simulate", "trip.city=Busan", "--safety"),
+            ("--simulate", "trip.city=Busan", "--audit"),
+            ("--simulate", "bad_spec_without_equals"),
+            ("--simulate", "trip.city=Busan", "--mode", "invalid"),
+            ("--mode", "supplement"),
+            ("--merge-into", "main"),
+            ("--trace", "--impact", "trip.city"),
+        ):
+            code, _, _ = run_state(*bad_flags)
+            self.assertEqual(code, 1, bad_flags)
+
+        self.assertEqual(agent.repo.git("show-ref"), refs_before)
+
 
 if __name__ == "__main__":
     unittest.main()

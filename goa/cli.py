@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -817,8 +818,40 @@ def cmd_log(args) -> int:
     return 0
 
 
+def _parse_simulate_spec(spec: str) -> dict:
+    from .ontology import _STRICT_JSON
+
+    if "=" not in spec:
+        raise ValueError(f"invalid --simulate spec {spec!r}; expected [Type:]claim.id=value")
+    lhs, _, rhs = spec.partition("=")
+    lhs = lhs.strip()
+    if not lhs:
+        raise ValueError(f"invalid --simulate spec {spec!r}; missing claim ID")
+    ctype = None
+    if ":" in lhs:
+        raw_type, _, raw_id = lhs.partition(":")
+        ctype = raw_type.strip()
+        cid = raw_id.strip()
+        if not ctype or not cid:
+            raise ValueError(f"invalid --simulate spec {spec!r}; expected Type:claim.id=value")
+    else:
+        cid = lhs
+    rhs_stripped = rhs.strip()
+    if rhs_stripped:
+        try:
+            val = _STRICT_JSON.decode(rhs_stripped)
+        except ValueError:
+            val = rhs
+    else:
+        val = ""
+    out = {"id": cid, "value": val}
+    if ctype is not None:
+        out["type"] = ctype
+    return out
+
+
 def cmd_state(args) -> int:
-    from .agent import DEFAULT_POLICY, _policy, preview_branch_merge
+    from .agent import DEFAULT_POLICY, _policy, _resolve_commit, preview_branch_merge, simulate_state, trace_lineage
     repo = _existing_repo(args.repo)
     safety = bool(getattr(args, "safety", False))
     if repo is None or (not (args.audit or safety) and not repo.rev("main")):
@@ -827,15 +860,41 @@ def cmd_state(args) -> int:
     redundant = bool(getattr(args, "redundant", False))
     merge_preview = getattr(args, "merge_preview", None)
     impact = getattr(args, "impact", None)
+    simulate_specs = getattr(args, "simulate", None)
+    sim_mode_raw = getattr(args, "mode", None)
+    merge_into = getattr(args, "merge_into", None)
+    trace = getattr(args, "trace", None)
+    min_confidence = getattr(args, "min_confidence", None)
+    required_raw = getattr(args, "required", None)
     if redundant and not args.audit:
         print("goa state: --redundant requires --audit", file=sys.stderr)
         return 1
-    if sum([bool(args.audit), merge_preview is not None, bool(impact), safety]) > 1:
-        print("goa state: --audit, --merge-preview, --impact, and --safety are mutually exclusive", file=sys.stderr)
+    if sum([
+        bool(args.audit),
+        merge_preview is not None,
+        bool(impact),
+        safety,
+        bool(simulate_specs),
+        trace is not None,
+    ]) > 1:
+        print("goa state: --audit, --safety, --merge-preview, --impact, --simulate, and --trace are mutually exclusive",
+              file=sys.stderr)
+        return 1
+    if sim_mode_raw is not None and not simulate_specs:
+        print("goa state: --mode requires --simulate", file=sys.stderr)
+        return 1
+    if merge_into is not None and not simulate_specs:
+        print("goa state: --merge-into requires --simulate", file=sys.stderr)
+        return 1
+    if min_confidence is not None and not safety:
+        print("goa state: --min-confidence requires --safety", file=sys.stderr)
+        return 1
+    if required_raw and not safety:
+        print("goa state: --required requires --safety", file=sys.stderr)
         return 1
     refs = args.ref or ["main"]
-    if args.history is not None and (not (args.audit or safety) or args.history < 1):
-        print("goa state: --history requires --audit or --safety and a positive count", file=sys.stderr)
+    if args.history is not None and (not (args.audit or safety or trace is not None) or args.history < 1):
+        print("goa state: --history requires --audit, --safety, or --trace and a positive count", file=sys.stderr)
         return 1
     if args.audit:
         from .snapshot_audit import audit_snapshots
@@ -856,8 +915,25 @@ def cmd_state(args) -> int:
     if safety:
         from .snapshot_audit import safety_snapshots
 
+        conf_val = 0.7 if min_confidence is None else float(min_confidence)
+        if not math.isfinite(conf_val) or not (0.0 <= conf_val <= 1.0):
+            print("goa state: --min-confidence must be between 0.0 and 1.0", file=sys.stderr)
+            return 1
+        req_ids: List[str] = []
+        for rid in required_raw or ():
+            if not isinstance(rid, str) or not rid.strip() or any(ch in rid for ch in "\r\n\0"):
+                print(f"goa state: invalid --required claim ID {rid!r}", file=sys.stderr)
+                return 1
+            req_ids.append(rid.strip())
+
         batch = len(refs) > 1 or args.history is not None
-        rows = safety_snapshots(repo, refs if batch else [refs[0] or "main"], args.history)
+        rows = safety_snapshots(
+            repo,
+            refs if batch else [refs[0] or "main"],
+            args.history,
+            required_ids=req_ids,
+            min_confidence=conf_val,
+        )
         if args.json:
             print(json.dumps(rows if batch else rows[0], ensure_ascii=False))
         else:
@@ -907,19 +983,88 @@ def cmd_state(args) -> int:
                 print(f"  semantic_conflicts: {info['semantic_conflicts']}")
             return 0
         if len(refs) > 1:
-            print("goa state: repeated --ref requires --audit", file=sys.stderr)
+            print("goa state: repeated --ref requires --audit or --safety", file=sys.stderr)
             return 1
-        ref = refs[0] or "main"
-        if ref.startswith("-") or any(ch in ref for ch in "\r\n\0"):
-            print(f"goa state: invalid ref {ref!r}", file=sys.stderr)
+        raw_ref = refs[0] if refs[0] is not None else "main"
+        if not isinstance(raw_ref, str) or any(ch in raw_ref for ch in "\r\n\0"):
+            print(f"goa state: invalid ref {raw_ref!r}", file=sys.stderr)
             return 1
-        sha = repo.rev(ref)
-        if not sha:
+        ref = raw_ref.strip() if args.ref else (raw_ref.strip() or "main")
+        if not ref or ref.startswith("-"):
+            print(f"goa state: invalid ref {raw_ref!r}", file=sys.stderr)
+            return 1
+        if simulate_specs:
+            sim_mode = sim_mode_raw if sim_mode_raw is not None else "correct"
             try:
-                sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
-            except RuntimeError:
-                print(f"goa state: unknown ref {ref!r} in {args.repo}", file=sys.stderr)
+                parsed_changes = [_parse_simulate_spec(s) for s in simulate_specs]
+                sim_res = simulate_state(
+                    repo,
+                    parsed_changes,
+                    ref=ref,
+                    mode=sim_mode,
+                    merge_into=merge_into or "",
+                )
+            except ValueError as e:
+                print(f"goa state: {e}", file=sys.stderr)
                 return 1
+            if args.json:
+                print(json.dumps(sim_res, ensure_ascii=False))
+                return 0
+            print(_c("1", f"Simulate ({sim_res['mode']}) {sim_res['ref']}@{sim_res['short']}"))
+            for item in sim_res["applied"]:
+                print(f"  {item['action']:<10} {item['type']:<11} {item['id']}: "
+                      f"{item['old_value']!r} -> {item['new_value']!r}")
+            print(f"  invalidated: {', '.join(sim_res['invalidated']) or 'none'}")
+            print(f"  kept: {', '.join(sim_res['kept']) or 'none'}")
+            if sim_res["semantic_conflicts"]:
+                print(f"  semantic_conflicts: {sim_res['semantic_conflicts']}")
+            if not sim_res["dependencies"]["ok"]:
+                print(f"  dependencies: {sim_res['dependencies']}")
+            if "merge_preview" in sim_res:
+                mp = sim_res["merge_preview"]
+                verdict = "ready" if mp["ready_to_merge"] else "blocked"
+                print(f"  merge_preview -> {mp['into']} ({verdict}): "
+                      f"conflicts={[c['id'] for c in mp['conflicts']]}, stale={mp['stale']}")
+            return 0
+        if trace is not None:
+            hist_n = 50 if args.history is None else args.history
+            try:
+                trace_res = trace_lineage(repo, ref=ref, claim_id=trace, history=hist_n)
+            except ValueError as e:
+                print(f"goa state: {e}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(trace_res, ensure_ascii=False))
+                if trace and not trace_res.get("found") and not trace_res.get("timeline"):
+                    return 1
+                return 0
+            if not trace:
+                summ = trace_res["summary"]
+                print(_c("1", f"Traceability {trace_res['ref']}@{trace_res['short']}")
+                      + _c("2", f"  requests={summ['requests']} nodes={summ['nodes']} "
+                                f"edges={summ['edges']} verified={summ['verified']}"))
+                if summ["unverified"]:
+                    print(f"  unverified: {', '.join(summ['unverified'])}")
+                for rid, links in trace_res["requests"].items():
+                    print(f"  {rid}: decisions={links['decisions']} findings={links['findings']} "
+                          f"verified={links['verified']}")
+                return 0
+            if not trace_res.get("found") and not trace_res.get("timeline"):
+                print(f"goa state: claim {trace!r} not found at {ref}@{trace_res['short']}", file=sys.stderr)
+                return 1
+            status_lbl = trace_res.get("status", "removed")
+            print(_c("1", f"Trace {trace_res['id']}@{trace_res['ref']} ({trace_res['short']})")
+                  + f"  [{status_lbl}]")
+            print(f"  upstream: {', '.join(trace_res['upstream']) or 'none'}")
+            print(f"  downstream: {', '.join(trace_res['downstream']) or 'none'}")
+            for entry in trace_res["timeline"]:
+                print(f"  {entry['short']} {entry['action']:<8} [{entry['status']}] "
+                      f"value={entry['value']!r} ({entry['subject']})")
+            return 0
+        sha = _resolve_commit(repo, ref)
+        if not sha:
+            print(f"goa state: unknown ref {ref!r} in {args.repo}", file=sys.stderr)
+            return 1
         state = repo.read_state(sha)
         if impact:
             trace = state.trace_causes(impact)
@@ -1140,8 +1285,20 @@ def main(argv=None) -> int:
                     help="preview 3-way merge of a request branch into main without changing Git refs")
     st.add_argument("--impact", metavar="CLAIM_ID",
                     help="trace upstream causes, provenance, and downstream impact of a claim")
+    st.add_argument("--simulate", action="append", metavar="SPEC",
+                    help="simulate counterfactual claim changes ([Type:]claim.id=value, repeatable) without editing Git")
+    st.add_argument("--mode", default=None, metavar="MODE",
+                    help="simulation mode for --simulate: correct or supplement (default: correct)")
+    st.add_argument("--merge-into", default=None, metavar="REF",
+                    help="preview 3-way merge of --simulate result into REF (e.g. main)")
+    st.add_argument("--trace", nargs="?", const="", default=None, metavar="CLAIM_ID",
+                    help="trace requirement-to-verification graph, or first-parent Git commit lineage of CLAIM_ID")
     st.add_argument("--safety", action="store_true",
                     help="audit dependencies, semantic conflicts, counterfactual assumption impact, and unresolved issues")
+    st.add_argument("--min-confidence", type=float, default=None, metavar="FLOAT",
+                    help="minimum confidence threshold in [0.0, 1.0] for --safety (default: 0.7)")
+    st.add_argument("--required", action="append", metavar="CLAIM_ID",
+                    help="required claim ID that must exist for --safety (repeatable)")
     st.add_argument("--ref", action="append", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)

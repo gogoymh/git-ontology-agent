@@ -1003,9 +1003,27 @@ def _probe_precompose(folder: str) -> str:
             os.unlink(nfc)
 
 
+_CTRL_LINE_RE = re.compile(r"[\r\n\x00]+")
+
+
+def _clean_line(text: object) -> str:
+    return _CTRL_LINE_RE.sub(" ", str(text)).strip()
+
+
 def _message(subject: str, trailers: Dict[str, str]) -> str:
-    body = "\n".join(f"{k}: {v}" for k, v in trailers.items() if v not in (None, ""))
-    return f"{subject}\n\n{body}\n" if body else subject + "\n"
+    clean_subject = _clean_line(subject)
+    lines: List[str] = []
+    for k, v in trailers.items():
+        if (not isinstance(k, str) or not k
+                or ":" in k or any(ch.isspace() or ch == "\x00" for ch in k)):
+            raise ValueError(f"invalid trailer key {k!r}")
+        if v in (None, ""):
+            continue
+        clean_v = _clean_line(v)
+        if clean_v:
+            lines.append(f"{k}: {clean_v}")
+    body = "\n".join(lines)
+    return f"{clean_subject}\n\n{body}\n" if body else clean_subject + "\n"
 
 
 def _batch_entry(stream) -> Optional[Tuple[str, bytes]]:

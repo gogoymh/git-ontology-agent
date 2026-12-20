@@ -117,6 +117,60 @@ class DependencyGraph(unittest.TestCase):
         self.assertEqual(rich.alternatives, [{"k": "v"}, ["x"]])
         self.assertEqual(Claim.from_dict(rich.to_dict()).to_dict(), rich.to_dict())
 
+    def test_unicode_line_separators_and_strict_schema_guards(self):
+        # 1. U+2028, U+2029, U+0085 round-trip cleanly via to_yaml() and from_yaml(strict=True)
+        tricky_text = "line1\u2028line2\u2029line3\x85line4 and literal \\u2028"
+        st = State([
+            Claim("f.uni", FINDING, {"msg": tricky_text, "list": ["a\u2028b", "c\u2029d", "e\x85f"]},
+                  "req.1", label="lbl\u2028x", prev="old\x85val", alternatives=["alt\u20291"]),
+        ])
+        yaml_out = st.to_yaml()
+        self.assertNotIn("\u2028", yaml_out)
+        self.assertNotIn("\u2029", yaml_out)
+        self.assertNotIn("\x85", yaml_out)
+        self.assertEqual(len(yaml_out.split("\n")), 3)  # header + 1 claim + trailing empty
+
+        for strict_flag in (False, True):
+            restored = State.from_yaml(yaml_out, strict=strict_flag)
+            got = restored.get("f.uni")
+            self.assertEqual(got.value["msg"], tricky_text)
+            self.assertEqual(got.value["list"], ["a\u2028b", "c\u2029d", "e\x85f"])
+            self.assertEqual(got.label, "lbl\u2028x")
+            self.assertEqual(got.prev, "old\x85val")
+            self.assertEqual(got.alternatives, ["alt\u20291"])
+
+        # 2. Legacy already-committed YAML containing raw unescaped U+2028/U+2029/U+0085 and CRLF still parses
+        legacy_yaml = (
+            "# Git Ontology Agent state: one claim per line\r\n"
+            '- {"id": "legacy.1", "type": "Finding", "value": "raw\u2028sep\u2029par\x85nel", "status": "confirmed"}\r\n'
+        )
+        for strict_flag in (False, True):
+            leg = State.from_yaml(legacy_yaml, strict=strict_flag)
+            self.assertEqual(leg.get("legacy.1").value, "raw\u2028sep\u2029par\x85nel")
+
+        # 3. Strict schema guards reject `from_`, negative `at`, out-of-range `confidence`, and unknown `evidence`
+        bad_records = [
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "from_": "req.1"}\n',
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "at": -1}\n',
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "confidence": -0.01}\n',
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "confidence": 1.01}\n',
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "confidence": true}\n',
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "evidence": "rumor"}\n',
+        ]
+        for rec in bad_records:
+            with self.subTest(rec=rec.strip()):
+                with self.assertRaises(ValueError):
+                    State.from_yaml("# Git Ontology Agent state: one claim per line\n" + rec, strict=True)
+
+        valid_rec = (
+            "# Git Ontology Agent state: one claim per line\n"
+            '- {"id": "x", "type": "Assumption", "status": "confirmed", "at": 0, '
+            '"confidence": 1.0, "evidence": "verified", "from": "req.1"}\n'
+        )
+        ok_state = State.from_yaml(valid_rec, strict=True)
+        self.assertEqual(ok_state.get("x").from_, "req.1")
+        self.assertEqual(ok_state.get("x").evidence, "verified")
+
 
 def three(cid, typ, base, ours, theirs, **kw):
     mk = lambda v, frm, at: State([Claim(cid, typ, v, frm, at=at, **kw)]) if v is not None else State()  # noqa

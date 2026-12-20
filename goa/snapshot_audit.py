@@ -1,6 +1,7 @@
 """Read-only, batched inspection of committed conversation states."""
 import contextlib
 import io
+import math
 import os
 import re
 import subprocess
@@ -162,26 +163,32 @@ def safety_snapshots(repo, refs, history=None, *, required_ids=(), min_confidenc
     return rows
 
 
+def clean_ref(raw):
+    """Validate and trim a ref input, rejecting blanks, option flags, and control characters."""
+    if not isinstance(raw, str) or any(ch in raw for ch in "\r\n\0"):
+        raise ValueError(f"invalid ref {raw!r}")
+    cleaned = raw.strip()
+    if not cleaned or cleaned.startswith("-"):
+        raise ValueError(f"invalid ref {raw!r}")
+    return cleaned
+
+
 def safety_request(arguments):
     """Validate the safety audit options shared by serve and MCP."""
     if "refs" in arguments:
         if "ref" in arguments:
             raise ValueError("Pass either ref or refs.")
-        refs = arguments["refs"]
-        if not isinstance(refs, list) or not refs or any(
-                not isinstance(ref, str) or not ref.strip() for ref in refs):
+        raw_refs = arguments["refs"]
+        if not isinstance(raw_refs, list) or not raw_refs:
             raise ValueError("refs must be a non-empty list of nonblank strings")
+        refs = [clean_ref(ref) for ref in raw_refs]
     else:
-        ref = arguments.get("ref", "main")
-        if (not isinstance(ref, str) or not ref.strip() or ref.strip().startswith("-")
-                or any(ch in ref for ch in "\r\n\0")):
-            raise ValueError(f"invalid ref {ref!r}")
-        refs = [ref.strip()]
+        refs = [clean_ref(arguments.get("ref", "main"))]
     history = arguments.get("history")
     if "history" in arguments and (type(history) is not int or history < 1):
         raise ValueError("history must be a positive integer")
     confidence = arguments.get("min_confidence", 0.7)
-    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+    if type(confidence) not in (int, float) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
         raise ValueError("min_confidence must be a number between 0.0 and 1.0")
     required = arguments.get("required_ids", [])
     if not isinstance(required, list) or any(not isinstance(r, str) or not r.strip() for r in required):
@@ -193,8 +200,8 @@ def safety_request(arguments):
 def _audit_snapshots(repo, refs, history, diagnose, empty, *, keep_history_ref=False):
     rows = [dict(ref=ref, sha=None, ok=False, **empty) for ref in refs]
     try:
-        valid = {ref for ref in refs if ref and not ref.startswith("-")
-                 and not any(c in ref for c in "\r\n\0")}
+        valid = {ref for ref in refs if isinstance(ref, str) and ref and ref == ref.strip()
+                 and not ref.startswith("-") and not any(c in ref for c in "\r\n\0")}
         # Preserve branch precedence over tags and other revision expressions.
         branches = {ref: f"refs/heads/{ref}^{{commit}}" for ref in valid}
         revisions = {ref: f"{ref}^{{commit}}" for ref in valid}
@@ -263,3 +270,9 @@ def _audit_snapshots(repo, refs, history, diagnose, empty, *, keep_history_ref=F
         for row in rows:
             row.update(ok=False, error=str(exc))
     return rows
+
+
+def trace_lineage(repo, ref="main", claim_id="", history=50):
+    from .agent import trace_lineage as _trace_lineage
+
+    return _trace_lineage(repo, ref=ref, claim_id=claim_id, history=history)

@@ -42,6 +42,10 @@ def _copy_val(v: object) -> object:
     return copy.deepcopy(v)
 
 
+def _opt_val(v: object) -> object:
+    return None if (v is None or v == "" or v == [] or v == 0) else v
+
+
 @dataclass
 class Claim:
     id: str
@@ -118,8 +122,63 @@ class Claim:
         d["from_"] = d.pop("from", "")
         return cls(**d)
 
+    def clone(self) -> "Claim":
+        c = Claim.__new__(Claim)
+        c.id = self.id
+        c.type = self.type
+        c.value = _copy_val(self.value)
+        c.from_ = self.from_
+        c.status = self.status
+        c.depends_on = list(self.depends_on) if self.depends_on else []
+        c.label = self.label
+        c.at = self.at
+        c.corrects = self.corrects
+        c.prev = _copy_val(self.prev)
+        c.alternatives = [_copy_val(x) for x in self.alternatives] if self.alternatives else []
+        c.noted = self.noted
+        c.check = self.check
+        c.evidence = self.evidence
+        c.source_ref = self.source_ref
+        c.confidence = self.confidence
+        c.verified_at = self.verified_at
+        return c
+
     def same(self, other: Optional["Claim"]) -> bool:
-        return other is not None and self.to_dict() == other.to_dict()
+        if other is None:
+            return False
+        if self is other:
+            return True
+        if (self.id != other.id
+                or self.type != other.type
+                or self.status != other.status
+                or (self.at or 0) != (other.at or 0)
+                or (self.from_ or "") != (other.from_ or "")
+                or (self.label or "") != (other.label or "")
+                or (self.corrects or "") != (other.corrects or "")
+                or (self.noted or False) != (other.noted or False)
+                or (self.check or "") != (other.check or "")
+                or (self.evidence or "") != (other.evidence or "")
+                or (self.source_ref or "") != (other.source_ref or "")
+                or (self.confidence or 0.0) != (other.confidence or 0.0)
+                or (self.verified_at or "") != (other.verified_at or "")):
+            return False
+        s_deps, o_deps = self.depends_on, other.depends_on
+        if s_deps or o_deps:
+            if type(s_deps) is list and type(o_deps) is list:
+                if s_deps != o_deps:
+                    return False
+            elif list(s_deps or ()) != list(o_deps or ()):
+                return False
+        s_alts, o_alts = self.alternatives, other.alternatives
+        if s_alts or o_alts:
+            if type(s_alts) is list and type(o_alts) is list:
+                if s_alts != o_alts:
+                    return False
+            elif list(s_alts or ()) != list(o_alts or ()):
+                return False
+        if _opt_val(self.prev) != _opt_val(other.prev):
+            return False
+        return _opt_val(self.value) == _opt_val(other.value)
 
 
 def _strict_json_object(pairs):
@@ -176,7 +235,9 @@ class State:
         return max((c.at for c in self), default=0)
 
     def copy(self) -> "State":
-        return State(Claim.from_dict(c.to_dict()) for c in self)
+        st = State.__new__(State)
+        st.claims = {cid: c.clone() for cid, c in self.claims.items()}
+        return st
 
     # --- dependency graph -------------------------------------------------
     def dependents(self, changed: Iterable[str], keep: Iterable[str] = ()) -> List[str]:
@@ -434,53 +495,132 @@ class State:
         if not include_redundant:
             return dict(missing=missing, cycles=cycles, ok=not missing and not cycles)
 
-        # Redundant transitive edges via virtual-hub iterative Tarjan SCC + int bitmask reachability
+        del color, finished_patterns, neighbors
+
+        def _to_mask(indices) -> int:
+            m = 0
+            for idx in indices:
+                m |= 1 << idx
+            return m
+
+        def _union_reach(left, right):
+            if not left or left is right:
+                return right
+            if not right:
+                return left
+            if type(left) is tuple and type(right) is tuple:
+                merged = left + tuple(x for x in right if x not in left)
+                if len(merged) <= 8:
+                    return merged
+                return _to_mask(merged)
+            if type(left) is tuple:
+                m = right
+                for x in left:
+                    m |= 1 << x
+                return m
+            if type(right) is tuple:
+                m = left
+                for x in right:
+                    m |= 1 << x
+                return m
+            return left | right
+
+        def _intersect_reach(left, right):
+            if not left or not right:
+                return ()
+            if left is right:
+                return left
+            if type(left) is tuple and type(right) is tuple:
+                return tuple(x for x in left if x in right)
+            if type(left) is tuple:
+                return tuple(x for x in left if (right >> x) & 1)
+            if type(right) is tuple:
+                return tuple(x for x in right if (left >> x) & 1)
+            res = left & right
+            return res if res else ()
+
+        def _intersects_reach(left, right) -> bool:
+            if not left or not right:
+                return False
+            if type(left) is tuple and type(right) is tuple:
+                for x in left:
+                    if x in right:
+                        return True
+                return False
+            if type(left) is tuple:
+                for x in left:
+                    if (right >> x) & 1:
+                        return True
+                return False
+            if type(right) is tuple:
+                for x in right:
+                    if (left >> x) & 1:
+                        return True
+                return False
+            return bool(left & right)
+
+        def _in_reach(r, idx: int) -> bool:
+            if not r:
+                return False
+            if type(r) is tuple:
+                return idx in r
+            return bool((r >> idx) & 1)
+
+        # Redundant transitive edges via virtual-hub iterative Tarjan SCC + hybrid tuple/bitmask reachability
         real_ids = list(self.claims)
         num_real = len(real_ids)
         idx_of = {cid: i for i, cid in enumerate(real_ids)}
-        bit_of = [1 << i for i in range(num_real)]
 
         pat_uses: Counter = Counter()
         for deps_pats in patterns.values():
-            for pat in set(deps_pats):
-                if pat.endswith(".*") and len(targets(pat)) >= 4:
-                    pat_uses[pat] += 1
+            if deps_pats:
+                for pat in set(deps_pats):
+                    if pat.endswith(".*") and len(targets(pat)) >= 4:
+                        pat_uses[pat] += 1
 
         hub_of_pat: Dict[str, int] = {}
-        hub_members_list: List[List[int]] = []
-        hub_members_mask: List[int] = []
+        hub_members_list: List[Tuple[int, ...]] = []
+        hub_members_set: List[frozenset] = []
+        hub_members_reach: List[Any] = []
         for pat, count in pat_uses.items():
             if count >= 2:
                 h_idx = len(hub_members_list)
                 hub_of_pat[pat] = num_real + h_idx
-                members = [idx_of[cid] for cid in targets(pat)]
-                mask = 0
-                for w in members:
-                    mask |= bit_of[w]
+                members = tuple(idx_of[cid] for cid in targets(pat))
                 hub_members_list.append(members)
-                hub_members_mask.append(mask)
+                hub_members_set.append(frozenset(members))
+                hub_members_reach.append(members if len(members) <= 8 else _to_mask(members))
+        del pat_uses
 
         total_nodes = num_real + len(hub_members_list)
-        hub_adj: List[List[int]] = [[] for _ in range(total_nodes)]
+        hub_adj: List[Any] = [()] * total_nodes
         for h_idx, members in enumerate(hub_members_list):
             hub_adj[num_real + h_idx] = members
 
-        direct_mask = [0] * num_real
+        candidates: List[Tuple[str, int]] = []
+        cand_dm: Dict[int, Any] = {}
+        cand_has_hub: set = set()
         for cid, deps_pats in patterns.items():
             if not deps_pats:
                 continue
             u = idx_of[cid]
-            u_bit = bit_of[u]
+            if len(deps_pats) == 1:
+                pat0 = deps_pats[0]
+                if not pat0.endswith(".*"):
+                    m0 = targets(pat0)
+                    if m0:
+                        hub_adj[u] = (idx_of[m0[0]],)
+                    continue
             u_adj: List[int] = []
-            seen_real = 0
+            seen_real: set = set()
             seen_hubs: set = set()
-            dm = 0
+            dm: Any = ()
             for pat in deps_pats:
                 hub_node = hub_of_pat.get(pat)
                 if hub_node is not None:
-                    h_mask = hub_members_mask[hub_node - num_real]
-                    if not (u_bit & h_mask):
-                        dm |= h_mask
+                    hi = hub_node - num_real
+                    if u not in hub_members_set[hi]:
+                        dm = _union_reach(dm, hub_members_reach[hi])
                         if hub_node not in seen_hubs:
                             seen_hubs.add(hub_node)
                             u_adj.append(hub_node)
@@ -488,21 +628,31 @@ class State:
                 wildcard = pat.endswith(".*")
                 for target_cid in targets(pat):
                     w = idx_of[target_cid]
-                    if not (wildcard and w == u):
-                        wb = bit_of[w]
-                        dm |= wb
-                        if not (seen_real & wb):
-                            seen_real |= wb
-                            u_adj.append(w)
-            hub_adj[u] = u_adj
-            direct_mask[u] = dm
+                    if not (wildcard and w == u) and w not in seen_real:
+                        seen_real.add(w)
+                        u_adj.append(w)
+            if not u_adj:
+                continue
+            hub_adj[u] = tuple(u_adj)
+            if seen_hubs:
+                if seen_real:
+                    real_tuple = tuple(seen_real)
+                    dm = _union_reach(dm, real_tuple if len(real_tuple) <= 8 else _to_mask(real_tuple))
+                candidates.append((cid, u))
+                cand_dm[u] = dm
+                cand_has_hub.add(u)
+            elif len(seen_real) >= 2:
+                candidates.append((cid, u))
+                if len(u_adj) > 8:
+                    cand_dm[u] = _to_mask(u_adj)
+        del hub_members_set, hub_members_reach
 
         # Iterative Tarjan SCC (pop order is reverse topological order)
         t_index = [-1] * total_nodes
         t_low = [0] * total_nodes
         on_stack = bytearray(total_nodes)
         scc_id = [-1] * total_nodes
-        sccs: List[List[int]] = []
+        sccs: List[Any] = []
         t_stack: List[int] = []
         next_idx = 0
         for start in range(total_nodes):
@@ -539,90 +689,95 @@ class State:
                             t_low[parent] = t_low[v]
                     if t_low[v] == t_index[v]:
                         sid = len(sccs)
-                        comp: List[int] = []
-                        while True:
-                            w = t_stack.pop()
-                            on_stack[w] = 0
-                            scc_id[w] = sid
-                            comp.append(w)
-                            if w == v:
-                                break
-                        sccs.append(comp)
+                        w = t_stack.pop()
+                        on_stack[w] = 0
+                        scc_id[w] = sid
+                        if w == v:
+                            sccs.append(w)
+                        else:
+                            comp = [w]
+                            while True:
+                                w = t_stack.pop()
+                                on_stack[w] = 0
+                                scc_id[w] = sid
+                                comp.append(w)
+                                if w == v:
+                                    break
+                            sccs.append(tuple(comp))
+        del t_index, t_low, on_stack, t_stack
 
         num_sccs = len(sccs)
-        scc_reach_plus = [0] * num_sccs
-        scc_all = [0] * num_sccs
+        scc_reach_plus: List[Any] = [()] * num_sccs
+        scc_all: List[Any] = [()] * num_sccs
         for sid, comp in enumerate(sccs):
-            if len(comp) == 1:
-                v = comp[0]
-                own = bit_of[v] if v < num_real else 0
-                reach = 0
+            if type(comp) is int:
+                v = comp
+                own: Any = (v,) if v < num_real else ()
+                reach: Any = ()
                 self_loop = False
                 for nxt in hub_adj[v]:
                     if nxt == v:
                         self_loop = True
                     else:
-                        reach |= scc_all[scc_id[nxt]]
-                if self_loop:
-                    reach |= own
+                        reach = _union_reach(reach, scc_all[scc_id[nxt]])
+                if self_loop and own:
+                    reach = _union_reach(reach, own)
                 scc_reach_plus[sid] = reach
-                scc_all[sid] = own | reach
+                scc_all[sid] = _union_reach(own, reach) if own else reach
             else:
-                own = 0
-                reach = 0
+                real_comp = tuple(v for v in comp if v < num_real)
+                own = real_comp if len(real_comp) <= 8 else _to_mask(real_comp)
+                reach = own
                 for v in comp:
-                    if v < num_real:
-                        own |= bit_of[v]
                     for nxt in hub_adj[v]:
                         nsid = scc_id[nxt]
                         if nsid != sid:
-                            reach |= scc_all[nsid]
-                reach |= own
+                            reach = _union_reach(reach, scc_all[nsid])
                 scc_reach_plus[sid] = reach
                 scc_all[sid] = reach
+        del sccs
 
-        hub_dep_plus: List[Optional[int]] = [None] * len(hub_members_list)
+        hub_dep_plus: List[Any] = [None] * len(hub_members_list)
         redundant: List[Tuple[str, str]] = []
-        for cid, deps_pats in patterns.items():
-            u = idx_of[cid]
-            dm = direct_mask[u]
-            if not (dm & (dm - 1)):
-                continue
-            upper_plus = 0
+        for cid, u in candidates:
+            dm = cand_dm.get(u, hub_adj[u])
+            upper_plus: Any = ()
             for v in hub_adj[u]:
                 if v < num_real:
-                    upper_plus |= scc_reach_plus[scc_id[v]]
+                    upper_plus = _union_reach(upper_plus, scc_reach_plus[scc_id[v]])
                 else:
                     hi = v - num_real
                     hp = hub_dep_plus[hi]
                     if hp is None:
-                        hp = 0
+                        hp = ()
                         for w in hub_members_list[hi]:
-                            hp |= scc_reach_plus[scc_id[w]]
+                            hp = _union_reach(hp, scc_reach_plus[scc_id[w]])
                         hub_dep_plus[hi] = hp
-                    upper_plus |= hp
-            if not (dm & upper_plus):
+                    upper_plus = _union_reach(upper_plus, hp)
+            if not _intersects_reach(dm, upper_plus):
                 continue
-            deps: List[int] = []
-            seen_bits = 0
-            for pat in deps_pats:
-                wildcard = pat.endswith(".*")
-                for target_cid in targets(pat):
-                    w = idx_of[target_cid]
-                    if not (wildcard and w == u):
-                        wb = bit_of[w]
-                        if not (seen_bits & wb):
-                            seen_bits |= wb
-                            deps.append(w)
-            once = 0
-            twice = 0
+            if u in cand_has_hub:
+                deps_list: List[int] = []
+                seen_deps: set = set()
+                for pat in patterns[cid]:
+                    wildcard = pat.endswith(".*")
+                    for target_cid in targets(pat):
+                        w = idx_of[target_cid]
+                        if not (wildcard and w == u) and w not in seen_deps:
+                            seen_deps.add(w)
+                            deps_list.append(w)
+                deps: Any = deps_list
+            else:
+                deps = hub_adj[u]
+            once: Any = ()
+            twice: Any = ()
             for d in deps:
                 m = scc_all[scc_id[d]]
-                twice |= once & m
-                once |= m
+                twice = _union_reach(twice, _intersect_reach(once, m))
+                once = _union_reach(once, m)
             if twice:
                 for d in deps:
-                    if twice & bit_of[d]:
+                    if _in_reach(twice, d):
                         redundant.append((cid, real_ids[d]))
 
         return {
@@ -678,18 +833,189 @@ class State:
             "history": history,
         }
 
+    def _simulate_with_state(self, changes: Iterable[Dict[str, Any]], *, mode: str = "correct",
+                             req: str = "sim") -> Tuple["State", Dict[str, Any]]:
+        from .safety import detect_semantic_conflicts
+
+        if not isinstance(mode, str) or mode not in ("correct", "supplement"):
+            raise ValueError(f"invalid simulation mode {mode!r}; expected 'correct' or 'supplement'")
+        if not isinstance(req, str) or not req.strip() or any(ch in req for ch in "\r\n\0"):
+            raise ValueError("req must be a nonblank string")
+        req_id = req.strip()
+        if not isinstance(changes, (list, tuple)) or not changes:
+            raise ValueError("changes must be a non-empty list")
+
+        sim = self.copy()
+        clock = sim.clock() + 1
+        new_claims: List[Claim] = []
+        seen_ids: set = set()
+        allowed_keys = {"id", "value", "type", "depends_on", "label"}
+        sim_types = (CONSTRAINT, ASSUMPTION, FINDING, DECISION)
+
+        for item in changes:
+            if not isinstance(item, dict):
+                raise ValueError("each change must be an object")
+            extra_keys = set(item.keys()) - allowed_keys
+            if extra_keys:
+                raise ValueError(f"unknown change field(s): {', '.join(sorted(extra_keys))}")
+            if "id" not in item or "value" not in item:
+                raise ValueError("each change requires 'id' and 'value'")
+            raw_id = item["id"]
+            if not isinstance(raw_id, str) or not raw_id.strip() or any(ch in raw_id for ch in "\r\n\0"):
+                raise ValueError(f"invalid claim id {raw_id!r}")
+            cid = raw_id.strip()
+            if cid in seen_ids:
+                raise ValueError(f"duplicate change id {cid!r}")
+            seen_ids.add(cid)
+
+            old = sim.get(cid)
+            raw_type = item.get("type")
+            if raw_type is not None:
+                if not isinstance(raw_type, str) or raw_type not in sim_types:
+                    raise ValueError(f"invalid simulation claim type {raw_type!r}")
+                ctype = raw_type
+            elif old is not None:
+                if old.type not in sim_types:
+                    raise ValueError(f"cannot simulate change to {old.type} claim {cid!r}")
+                ctype = old.type
+            else:
+                ctype = CONSTRAINT if cid.startswith("constraint.") else ASSUMPTION
+
+            raw_deps = item.get("depends_on")
+            if raw_deps is not None:
+                if not isinstance(raw_deps, list) or any(
+                        not isinstance(d, str) or not d.strip() or any(ch in d for ch in "\r\n\0") for d in raw_deps):
+                    raise ValueError(f"invalid depends_on for {cid!r}")
+                deps = [d.strip() for d in raw_deps]
+            else:
+                deps = list(old.depends_on) if old is not None else []
+
+            raw_label = item.get("label")
+            if raw_label is not None:
+                if not isinstance(raw_label, str) or any(ch in raw_label for ch in "\r\n\0"):
+                    raise ValueError(f"invalid label for {cid!r}")
+                label = raw_label
+            else:
+                label = old.label if old is not None else ""
+
+            check = old.check if old is not None else ""
+            new_claims.append(Claim(
+                id=cid,
+                type=ctype,
+                value=_copy_val(item["value"]),
+                from_=req_id,
+                status=CONFIRMED,
+                depends_on=deps,
+                label=label,
+                at=clock,
+                check=check,
+            ))
+
+        existing_results = [
+            c.id for c in self
+            if c.type in (FINDING, DECISION) and c.status == CONFIRMED
+        ]
+        applied: List[Dict[str, Any]] = []
+        modified_ids: set = set()
+
+        if mode == "correct":
+            olds, invalidated = sim.correct_all(new_claims)
+            for claim, old in zip(new_claims, olds):
+                if old is None:
+                    action = "added"
+                    old_val = None
+                    modified_ids.add(claim.id)
+                elif sim.get(claim.id) is old:
+                    action = "restated"
+                    old_val = _copy_val(old.value)
+                else:
+                    action = "corrected"
+                    old_val = _copy_val(old.value)
+                    modified_ids.add(claim.id)
+                applied.append({
+                    "id": claim.id,
+                    "type": claim.type,
+                    "action": action,
+                    "old_value": old_val,
+                    "new_value": _copy_val(claim.value),
+                })
+        else:
+            olds_by_id = {c.id: sim.get(c.id) for c in new_claims}
+            kept_same = {c.id for c in new_claims if sim.restated(c)}
+            to_put = [c for c in new_claims if c.id not in kept_same]
+            for c in to_put:
+                sim.put(c)
+                modified_ids.add(c.id)
+            invalidated = sim.invalidate([c.id for c in to_put], keep=kept_same) if to_put else []
+            for claim in new_claims:
+                old = olds_by_id[claim.id]
+                if claim.id in kept_same and old is not None:
+                    action = "restated"
+                    old_val = _copy_val(old.value)
+                elif old is None:
+                    action = "added"
+                    old_val = None
+                else:
+                    action = "updated"
+                    old_val = _copy_val(old.value)
+                applied.append({
+                    "id": claim.id,
+                    "type": claim.type,
+                    "action": action,
+                    "old_value": old_val,
+                    "new_value": _copy_val(claim.value),
+                })
+
+        kept = [
+            cid for cid in existing_results
+            if cid not in modified_ids
+            and (cur := sim.get(cid)) is not None
+            and cur.status == CONFIRMED
+            and cur.type in (FINDING, DECISION)
+        ]
+        raw_deps_audit = sim.audit_dependencies(include_redundant=False)
+        dependencies = {
+            "missing": [list(pair) for pair in raw_deps_audit["missing"]],
+            "cycles": raw_deps_audit["cycles"],
+            "ok": raw_deps_audit["ok"],
+        }
+        report = {
+            "mode": mode,
+            "applied": applied,
+            "invalidated": invalidated,
+            "kept": kept,
+            "semantic_conflicts": detect_semantic_conflicts(sim),
+            "dependencies": dependencies,
+        }
+        return sim, report
+
+    def simulate_changes(self, changes: Iterable[Dict[str, Any]], *, mode: str = "correct",
+                         req: str = "sim") -> Dict[str, Any]:
+        """Pure in-memory counterfactual simulation of claim additions/corrections without mutating `self`."""
+        _, report = self._simulate_with_state(changes, mode=mode, req=req)
+        return report
+
     # --- serialization ----------------------------------------------------
     def to_yaml(self) -> str:
         lines = ["# Git Ontology Agent state: one claim per line"]
         for c in self:
-            lines.append("- " + json.dumps(c.to_dict(), ensure_ascii=False, sort_keys=False))
+            raw = (
+                json.dumps(c.to_dict(), ensure_ascii=False, sort_keys=False)
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029")
+                .replace("\x85", "\\u0085")
+            )
+            lines.append("- " + raw)
         return "\n".join(lines) + "\n"
 
     @classmethod
     def from_yaml(cls, text: str, *, strict: bool = False) -> "State":
         state = cls()
-        for number, line in enumerate(text.splitlines(), 1):
-            line = line.strip()
+        raw_lines = text.split("\n")
+        if raw_lines and raw_lines[-1] == "":
+            raw_lines.pop()
+        for number, raw_line in enumerate(raw_lines, 1):
+            line = raw_line.rstrip("\r").strip(" \t")
             if line.startswith("- "):
                 if strict:
                     try:
@@ -698,8 +1024,11 @@ class State:
                         raise ValueError(f"invalid JSON on line {number}: {exc}") from exc
                 else:
                     record = json.loads(line[2:])
-                if strict and not isinstance(record, dict):
-                    raise ValueError(f"expected a claim object on line {number}")
+                if strict:
+                    if not isinstance(record, dict):
+                        raise ValueError(f"expected a claim object on line {number}")
+                    if "from_" in record:
+                        raise ValueError(f"invalid claim field 'from_' on line {number}")
                 claim = Claim.from_dict(record)
                 if strict:
                     if not isinstance(claim.id, str) or not claim.id or claim.id in state.claims:
@@ -710,8 +1039,12 @@ class State:
                     for key in ("from", "label", "corrects", "check", "evidence", "source_ref", "verified_at"):
                         if key in record and not isinstance(record[key], str):
                             raise ValueError(f"invalid {key} on line {number}")
-                    if (type(claim.at) is not int or type(claim.noted) is not bool
-                            or type(claim.confidence) not in (int, float)):
+                    if claim.evidence not in ("", "inferred", "observed", "verified", "user"):
+                        raise ValueError(f"invalid evidence {claim.evidence!r} on line {number}")
+                    if (type(claim.at) is not int or claim.at < 0 or type(claim.noted) is not bool
+                            or type(claim.confidence) not in (int, float)
+                            or not math.isfinite(claim.confidence)
+                            or not (0.0 <= claim.confidence <= 1.0)):
                         raise ValueError(f"invalid claim metadata on line {number}")
                     if not isinstance(claim.alternatives, list):
                         raise ValueError(f"invalid alternatives on line {number}")
@@ -724,17 +1057,6 @@ class State:
 
 
 # --- merge ------------------------------------------------------------------
-_IMMUTABLE = (str, int, float, bool, type(None))
-
-
-def _copy_val(v: object) -> object:
-    if type(v) in _IMMUTABLE:
-        return v
-    if type(v) is list:
-        return [_copy_val(x) for x in v]
-    if type(v) is dict:
-        return {k: _copy_val(val) for k, val in v.items()}
-    return copy.deepcopy(v)
 
 
 @dataclass

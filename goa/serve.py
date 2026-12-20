@@ -10,10 +10,13 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "diff", "ref": ""}            structured claim diff for a branch against base (or latest main commit)
     {"type": "preview_merge", "branch": "..."}  read-only 3-way merge preview against main (emits merge_preview)
     {"type": "impact", "claim_id": "...", "ref": "main"}  upstream causes, provenance, and downstream impact (emits impact)
+    {"type": "simulate", "changes": [...], "ref": "main", "mode": "correct", "merge_into": ...}  read-only counterfactual change simulation (emits simulate)
+    {"type": "trace", "ref": "main", "claim_id": ..., "history": 50}  requirement traceability graph or claim commit lineage (emits trace)
     {"type": "audit", "refs": [...], "history": N, "redundant": false}  read-only snapshot audit (emits audit)
     {"type": "safety_audit", "ref": "main", "min_confidence": 0.7, "required_ids": [...]}  safety audit (also accepts refs or history)
     {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
     {"type": "restore", "branch": "cancelled/req/1"}  reopen a cancelled request branch (emits restored + tasks)
+    {"type": "recheck"}                    re-run claim verification checks on held open tasks (emits rechecked)
     {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
@@ -412,15 +415,94 @@ class Server:
             if "type" in trace:
                 trace["claim_type"] = trace.pop("type")
             self.ev.emit("impact", ref=ref, sha=sha, short=short, **trace)
+        elif kind == "simulate":
+            from .snapshot_audit import clean_ref
+
+            raw_changes = cmd.get("changes")
+            if not isinstance(raw_changes, list) or not raw_changes:
+                self.ev.emit("error", message="changes must be a non-empty list")
+                return True
+            for item in raw_changes:
+                if not isinstance(item, dict):
+                    self.ev.emit("error", message="each change must be an object")
+                    return True
+                for opt_key, expected_type in (("type", str), ("depends_on", list), ("label", str)):
+                    if opt_key in item and not isinstance(item[opt_key], expected_type):
+                        self.ev.emit("error", message=f"invalid {opt_key} in change object")
+                        return True
+            ref = "main"
+            if "ref" in cmd:
+                try:
+                    ref = clean_ref(cmd["ref"])
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
+                    return True
+            mode = "correct"
+            if "mode" in cmd:
+                raw_mode = cmd["mode"]
+                if not isinstance(raw_mode, str) or raw_mode not in ("correct", "supplement"):
+                    self.ev.emit("error", message=f"invalid simulation mode {raw_mode!r}")
+                    return True
+                mode = raw_mode
+            merge_into = ""
+            if "merge_into" in cmd:
+                try:
+                    merge_into = clean_ref(cmd["merge_into"])
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
+                    return True
+            try:
+                info = self.agent.simulate(raw_changes, ref=ref, mode=mode, merge_into=merge_into)
+            except ValueError as e:
+                self.ev.emit("error", message=str(e))
+                return True
+            self.ev.emit("simulate", **info)
+        elif kind == "trace":
+            from .snapshot_audit import clean_ref
+
+            ref = "main"
+            if "ref" in cmd:
+                try:
+                    ref = clean_ref(cmd["ref"])
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
+                    return True
+            claim_id = ""
+            if "claim_id" in cmd:
+                raw_cid = cmd["claim_id"]
+                if not isinstance(raw_cid, str) or not raw_cid.strip() or any(ch in raw_cid for ch in "\r\n\0"):
+                    self.ev.emit("error", message="invalid claim_id")
+                    return True
+                claim_id = raw_cid.strip()
+            history = 50
+            if "history" in cmd:
+                raw_hist = cmd["history"]
+                if type(raw_hist) is not int or raw_hist < 1:
+                    self.ev.emit("error", message=f"bad trace history {raw_hist!r}")
+                    return True
+                history = raw_hist
+            try:
+                info = dict(self.agent.trace(claim_id, ref=ref, history=history))
+            except ValueError as e:
+                self.ev.emit("error", message=str(e))
+                return True
+            if "type" in info:
+                info["claim_type"] = info.pop("type")
+            self.ev.emit("trace", **info)
         elif kind == "audit":
+            from .snapshot_audit import audit_snapshots, clean_ref
+
             if "refs" not in cmd:
                 refs = ["main"]
             else:
                 raw_refs = cmd["refs"]
-                if isinstance(raw_refs, list) and raw_refs and all(isinstance(r, str) and r.strip() for r in raw_refs):
-                    refs = raw_refs
-                else:
+                if not isinstance(raw_refs, list) or not raw_refs:
                     self.ev.emit("error", message="refs must be a non-empty list of strings")
+                    return True
+                try:
+                    refs = [clean_ref(r) for r in raw_refs]
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
                     return True
             if "history" not in cmd:
                 history = None
@@ -438,7 +520,6 @@ class Server:
                 if type(raw_redundant) is not bool:
                     self.ev.emit("error", message=f"bad redundant flag {raw_redundant!r}")
                     return True
-            from .snapshot_audit import audit_snapshots
             with self.agent.lock:
                 raw_rows = audit_snapshots(self.agent.repo, refs, history, include_redundant=raw_redundant)
             rows = []
@@ -503,6 +584,19 @@ class Server:
                     return True
                 base_short = self.agent.repo.short(restored.base) if restored.base else ""
             self.ev.emit("restored", n=restored.n, branch=restored.branch, title=restored.title, base=base_short)
+            self.tasks()
+            self._notify()
+        elif kind == "recheck":
+            if set(cmd.keys()) - {"type"}:
+                self.ev.emit("error", message="recheck takes no arguments")
+                return True
+            try:
+                with self.inbox.message():
+                    self.agent.recheck()
+            except Exception as e:
+                self.ev.emit("error", message=str(e))
+                return True
+            self.ev.emit("rechecked", in_progress=self.agent.busy(), held_on_checks=self.agent.held_on_checks())
             self.tasks()
             self._notify()
         elif kind == "policy":

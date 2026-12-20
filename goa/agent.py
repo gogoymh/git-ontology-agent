@@ -19,7 +19,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, log, oauth, recent, tuning, verify
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
@@ -29,12 +29,13 @@ from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecom
 from .intent import IntentSplitter, ScopeWidener
 from .review import IndependentReviewer, PerfAnalyzer, compare_images
 from .runtime import ArtifactCache, CostTracker, ModelRouter, ParallelScheduler, UserModelPolicy
-from .safety import IdempotencyLedger, detect_semantic_conflicts, filter_cancelled_context, redact_secrets, scan_secrets
+from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancelled_context,
+                     redact_claim_secrets, redact_secrets, scan_secrets)
 from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
-                       REQUEST, SUPERSEDED, Claim, State, _same_effective_claim, merge3, stale_after_merge)
+                       REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, merge3, stale_after_merge)
 from .respond import Responder
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
@@ -380,30 +381,30 @@ class Agent:
 
     def diff_ref(self, ref: str = "") -> Dict[str, Any]:
         """Structured claim diff for a branch against its base (or `main` against its previous commit)."""
-        with self.lock:
+        with self.lock, self.repo.reading():
+            if any(ch in ref for ch in "\r\n\0"):
+                raise ValueError(f"invalid ref {ref!r}")
             want = ref.strip()
+            if ref and not want:
+                raise ValueError(f"invalid ref {ref!r}")
             if not want:
                 open_ = self.open_tasks()
                 want = open_[-1].branch if open_ else "main"
-            if want.startswith("-") or any(ch in want for ch in "\r\n\0"):
+            if want.startswith("-"):
                 raise ValueError(f"invalid ref {want!r}")
-            try:
-                head = self.repo.git("rev-parse", "-q", "--verify", f"{self.repo._ref(want)}^{{commit}}")
-            except RuntimeError:
+            head = _resolve_commit(self.repo, want)
+            if not head:
                 raise ValueError(f"unknown ref {want!r}")
             base = ""
             if want.startswith("req/") or want.startswith("cancelled/req/"):
-                base = self.repo.merge_base("main", head) or ""
-                if base == head:
-                    try:
-                        base = self.repo.git("rev-parse", "-q", "--verify", f"{head}^1")
-                    except RuntimeError:
-                        base = ""
-            else:
                 try:
-                    base = self.repo.git("rev-parse", "-q", "--verify", f"{head}^1")
+                    base = self.repo.merge_base("main", head) or ""
                 except RuntimeError:
                     base = ""
+                if base == head:
+                    base = self.repo.resolve(f"{head}^") or ""
+            else:
+                base = self.repo.resolve(f"{head}^") or ""
             base_state = self.repo.read_state(base) if base else State()
             head_state = self.repo.read_state(head)
             added: List[Dict[str, Any]] = []
@@ -436,6 +437,17 @@ class Agent:
                 "removed": removed,
             }
 
+    def simulate(self, changes: Iterable[Dict[str, Any]], *, ref: str = "main",
+                 mode: str = "correct", merge_into: str = "") -> Dict[str, Any]:
+        """Pure read-only counterfactual change simulation without modifying Git refs or working tree."""
+        with self.lock, self.repo.reading():
+            return simulate_state(self.repo, changes, ref=ref, mode=mode, merge_into=merge_into)
+
+    def trace(self, claim_id: str = "", *, ref: str = "main", history: int = 50) -> Dict[str, Any]:
+        """Read-only requirement-to-verification traceability graph or commit lineage for `claim_id`."""
+        with self.lock, self.repo.reading():
+            return trace_lineage(self.repo, ref=ref, claim_id=claim_id, history=history)
+
     def preview_merge(self, branch: str = "") -> Dict[str, Any]:
         """Read-only 3-way merge preview for the latest open `req/*` or a named `req/<n>` / `cancelled/req/<n>` branch."""
         with self.lock, self.repo.reading():
@@ -459,7 +471,7 @@ class Agent:
 
     def status_info(self) -> Dict[str, Any]:
         """Runtime diagnostics for `/status`: provider, workspace, branches, claim counts, policy, skills."""
-        with self.lock:
+        with self.lock, self.repo.reading():
             main_state = self.repo.read_state("main")
             non_meta = [c for c in main_state if c.type not in (REQUEST, PROGRESS)]
             counts = {
@@ -526,7 +538,7 @@ class Agent:
 
     def branches_info(self) -> Dict[str, Any]:
         """Overview of `main`, open `req/*`, and `cancelled/*` branches with head commit subjects."""
-        with self.lock:
+        with self.lock, self.repo.reading():
             main_sha = self.repo.rev("main") or ""
             main_sub = (self.repo.message(main_sha) or "").splitlines()[0] if main_sha else ""
             main_claims = sum(1 for c in self.repo.read_state("main") if c.type not in (REQUEST, PROGRESS))
@@ -1680,9 +1692,10 @@ class Agent:
                     task.verification_status = "not_required"
                     checks_trailer = ""
                 for c in merged:
-                    if isinstance(c.value, str) and scan_secrets(c.value):
+                    before = (c.value, c.prev, list(c.alternatives))
+                    redact_claim_secrets(c)
+                    if (c.value, c.prev, c.alternatives) != before:
                         _log.warning("redacted secret material from claim %s before committing to main", c.id)
-                        c.value = redact_secrets(c.value)
                 sha = self.repo.merge_commit(task.branch, merged, f"Merge {task.branch}: {task.title}", {
                     "Request": ", ".join(task.requests), "Branch": task.branch, "Base": self.repo.short(base),
                     "Checks": checks_trailer,
@@ -2529,3 +2542,227 @@ def preview_branch_merge(
         "semantic_conflicts": semantic_conflicts,
         "ready_to_merge": ready_to_merge,
     }
+
+
+def _resolve_commit(repo: Repo, ref: str) -> Optional[str]:
+    sha = repo.rev(ref) or repo.resolve(ref)
+    if sha:
+        return sha
+    try:
+        return repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
+    except RuntimeError:
+        return None
+
+
+def _resolve_repo_ref(repo: Repo, raw_ref: str) -> Tuple[str, str]:
+    if not isinstance(raw_ref, str) or any(ch in raw_ref for ch in "\r\n\0"):
+        raise ValueError(f"invalid ref {raw_ref!r}")
+    ref = raw_ref.strip()
+    if not ref or ref.startswith("-"):
+        raise ValueError(f"invalid ref {raw_ref!r}")
+    sha = _resolve_commit(repo, ref)
+    if not sha:
+        raise ValueError(f"unknown ref {ref!r}")
+    return ref, sha
+
+
+def simulate_state(
+    repo: Repo,
+    changes: Iterable[Dict[str, Any]],
+    *,
+    ref: str = "main",
+    mode: str = "correct",
+    merge_into: str = "",
+) -> Dict[str, Any]:
+    """Pure read-only counterfactual change simulation at `ref`, with optional 3-way merge preview."""
+    with repo.reading():
+        clean_ref, sha = _resolve_repo_ref(repo, ref)
+        if not isinstance(merge_into, str) or any(ch in merge_into for ch in "\r\n\0"):
+            raise ValueError(f"invalid merge_into ref {merge_into!r}")
+        into_clean = merge_into.strip()
+        if merge_into and not into_clean:
+            raise ValueError(f"invalid merge_into ref {merge_into!r}")
+        into_sha = ""
+        if into_clean:
+            if into_clean.startswith("-"):
+                raise ValueError(f"invalid merge_into ref {merge_into!r}")
+            into_sha = _resolve_commit(repo, into_clean) or ""
+            if not into_sha:
+                raise ValueError(f"unknown ref {into_clean!r}")
+
+        state = repo.read_state(sha)
+        sim_state, report = state._simulate_with_state(changes, mode=mode)
+        out: Dict[str, Any] = {
+            "ref": clean_ref,
+            "sha": sha,
+            "short": repo.short(sha),
+            **report,
+        }
+        if into_clean:
+            try:
+                base_sha = repo.merge_base(into_sha, sha) or ""
+            except RuntimeError:
+                base_sha = ""
+            base_state = repo.read_state(base_sha) if base_sha else State()
+            target_state = repo.read_state(into_sha)
+            merged, raw_conflicts = merge3(base_state, target_state, sim_state, judge=None)
+            drift = stale_after_merge(base_state, target_state, sim_state, merged)
+            unresolved_stale = merged.stale_results()
+            stale = list(dict.fromkeys([*unresolved_stale, *drift["all"]]))
+            sem_conflicts = detect_semantic_conflicts(merged)
+            stacked_constraints: List[Dict[str, Any]] = []
+            for c in merged:
+                if c.type == PROGRESS:
+                    continue
+                old = target_state.get(c.id)
+                bc = sim_state.get(c.id)
+                if (c.type == CONSTRAINT and old is not None and bc is not None
+                        and old.type == CONSTRAINT and bc.type == CONSTRAINT):
+                    b_old = base_state.get(c.id)
+                    if not old.same(b_old) and not bc.same(b_old) and old.value != bc.value:
+                        stacked_constraints.append({
+                            "id": c.id, "label": c.label,
+                            "ours": old.value, "theirs": bc.value, "value": c.value,
+                        })
+            conflicts = [
+                {
+                    "id": cf.id,
+                    "type": cf.theirs.type,
+                    "ours": cf.ours.value,
+                    "ours_from": cf.ours.from_,
+                    "theirs": cf.theirs.value,
+                    "theirs_from": cf.theirs.from_,
+                    "resolved": cf.resolved,
+                }
+                for cf in raw_conflicts
+            ]
+            sim_issues = sim_state.unresolved_issues()
+            ready_to_merge = (
+                not conflicts
+                and not merged.held()
+                and not stale
+                and not sem_conflicts
+                and not sim_issues["invalid"]
+                and not sim_issues["in_progress"]
+                and not sim_issues["conflicts"]
+            )
+            out["merge_preview"] = {
+                "into": into_clean,
+                "conflicts": conflicts,
+                "stacked_constraints": stacked_constraints,
+                "stale": stale,
+                "stale_branch": drift["branch"],
+                "stale_main": drift["main"],
+                "semantic_conflicts": sem_conflicts,
+                "ready_to_merge": ready_to_merge,
+            }
+        return out
+
+
+def trace_lineage(
+    repo: Repo,
+    ref: str = "main",
+    claim_id: str = "",
+    history: int = 50,
+) -> Dict[str, Any]:
+    """Build requirement-to-verification traceability graph or scan first-parent commit lineage of `claim_id`."""
+    from .snapshot_audit import _has_history_overrides
+
+    if not isinstance(claim_id, str) or any(ch in claim_id for ch in "\r\n\0"):
+        raise ValueError(f"invalid claim_id {claim_id!r}")
+    if claim_id and not claim_id.strip():
+        raise ValueError("claim_id must not be blank")
+    cid = claim_id.strip()
+    if type(history) is not int or history < 1:
+        raise ValueError("history must be a positive integer")
+
+    with repo.reading():
+        clean_ref, sha = _resolve_repo_ref(repo, ref)
+        state = repo.read_state(sha)
+        short = repo.short(sha)
+        if not cid:
+            graph = TraceabilityGraph().build(state)
+            edges = [list(edge) for edge in graph["edges"]]
+            verified_cnt = sum(1 for node in graph["nodes"].values() if node["verified_at"])
+            unverified = state.unresolved_issues()["unverified"]
+            return {
+                "ref": clean_ref,
+                "sha": sha,
+                "short": short,
+                "nodes": graph["nodes"],
+                "edges": edges,
+                "requests": graph["requests"],
+                "summary": {
+                    "requests": len(graph["requests"]),
+                    "nodes": len(graph["nodes"]),
+                    "edges": len(edges),
+                    "verified": verified_cnt,
+                    "unverified": unverified,
+                },
+            }
+
+        trace = state.trace_causes(cid)
+        gitdir = getattr(repo, "_gitdir", None)
+        commit_pairs: Optional[List[Tuple[str, Optional[str]]]] = None
+        if gitdir and not _has_history_overrides(gitdir):
+            try:
+                pairs: List[Tuple[str, Optional[str]]] = []
+                cur = sha
+                for _ in range(history):
+                    parents = repo._commit_info(cur)[1]
+                    p0 = parents[0] if parents else None
+                    pairs.append((cur, p0))
+                    if not p0:
+                        break
+                    cur = p0
+                commit_pairs = pairs
+            except (OSError, RuntimeError, ValueError):
+                commit_pairs = None
+        if commit_pairs is None:
+            walk = repo.git("rev-list", "--first-parent", f"--max-count={history + 1}", sha).splitlines()
+            commit_pairs = [
+                (walk[i], walk[i + 1] if i + 1 < len(walk) else None)
+                for i in range(min(history, len(walk)))
+            ]
+
+        timeline: List[Dict[str, Any]] = []
+        for c_sha, p_sha in commit_pairs:
+            cur_st = repo.read_state(c_sha)
+            prev_st = repo.read_state(p_sha) if p_sha else State()
+            cur_c = cur_st.get(cid)
+            prev_c = prev_st.get(cid)
+            if cur_c is None and prev_c is None:
+                continue
+            if prev_c is None and cur_c is not None:
+                action = "added"
+                st_val, val, frm = cur_c.status, _copy_val(cur_c.value), cur_c.from_
+            elif prev_c is not None and cur_c is None:
+                action = "removed"
+                st_val, val, frm = prev_c.status, _copy_val(prev_c.value), prev_c.from_
+            else:
+                assert cur_c is not None and prev_c is not None
+                if cur_c.same(prev_c):
+                    continue
+                action = "changed"
+                st_val, val, frm = cur_c.status, _copy_val(cur_c.value), cur_c.from_
+            msg = repo.message(c_sha) or ""
+            subj = msg.splitlines()[0] if msg else ""
+            tr = _trailers(msg)
+            timeline.append({
+                "sha": c_sha,
+                "short": repo.short(c_sha),
+                "subject": subj,
+                "request": tr.get("Request", ""),
+                "relation": tr.get("Relation", ""),
+                "action": action,
+                "status": st_val,
+                "value": val,
+                "from": frm,
+            })
+        return {
+            "ref": clean_ref,
+            "sha": sha,
+            "short": short,
+            **trace,
+            "timeline": timeline,
+        }

@@ -9,11 +9,12 @@ import ast
 import json
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import log
-from .ontology import ASSUMPTION, CONSTRAINT, DECISION, FINDING, REQUEST, Claim, State
+from .ontology import ASSUMPTION, CONSTRAINT, DECISION, FINDING, PROGRESS, REQUEST, Claim, State, _wildcards
 
 _log = log.get("codegraph")
 
@@ -273,11 +274,22 @@ class TraceabilityGraph:
     def build(self, state: State) -> Dict[str, Any]:
         nodes: Dict[str, Dict[str, Any]] = {}
         edges: List[Tuple[str, str]] = []
-        for c in state:
-            if c.type == "Progress":
+        claims_map = state.claims
+        targets = state.dependency_targets()
+        by_from_map: Dict[str, List[str]] = defaultdict(list)
+        reverse: Dict[str, List[str]] = defaultdict(list)
+        requests: List[str] = []
+
+        for c in claims_map.values():
+            for pat in c.depends_on:
+                reverse[pat].append(c.id)
+            if c.type == PROGRESS:
                 continue
-            nodes[c.id] = {
-                "id": c.id,
+            cid = c.id
+            if c.type == REQUEST:
+                requests.append(cid)
+            nodes[cid] = {
+                "id": cid,
                 "type": c.type,
                 "status": c.status,
                 "from": c.from_,
@@ -286,24 +298,65 @@ class TraceabilityGraph:
                 "check": c.check,
                 "verified_at": c.verified_at,
             }
-            if c.from_ and c.from_ != c.id and state.get(c.from_) is not None:
-                edges.append((c.from_, c.id))
+            if c.from_ and c.from_ != cid:
+                by_from_map[c.from_].append(cid)
+                if c.from_ in claims_map:
+                    edges.append((c.from_, cid))
             for dep in c.depends_on:
-                for cand in state:
-                    if cand.id != c.id and (dep == cand.id or (dep.endswith(".*") and cand.id.startswith(dep[:-1]))):
-                        edges.append((cand.id, c.id))
+                for target_cid in targets(dep):
+                    if target_cid != cid:
+                        edges.append((target_cid, cid))
 
-        # Summarize coverage per Request
+        state_pos: Optional[Dict[str, int]] = None
         req_links: Dict[str, Dict[str, List[str]]] = {}
-        for c in state.of(REQUEST):
-            downstream = state.dependents([c.id])
-            by_from = [x.id for x in state if x.from_ == c.id and x.id != c.id and x.type != "Progress"]
-            linked = list(dict.fromkeys(downstream + by_from))
-            req_links[c.id] = {
-                "constraints": [i for i in linked if state.get(i) and state.get(i).type == CONSTRAINT],
-                "assumptions": [i for i in linked if state.get(i) and state.get(i).type == ASSUMPTION],
-                "decisions": [i for i in linked if state.get(i) and state.get(i).type == DECISION],
-                "findings": [i for i in linked if state.get(i) and state.get(i).type == FINDING],
-                "verified": [i for i in linked if state.get(i) and state.get(i).verified_at],
+        for rid in requests:
+            has_rev = rid in reverse or any(wpat in reverse for wpat in _wildcards(rid))
+            if has_rev:
+                if state_pos is None:
+                    state_pos = {cid: idx for idx, cid in enumerate(claims_map)}
+                frontier = [rid]
+                hit: Set[str] = set()
+                expanded_pats: Set[str] = set()
+                while frontier:
+                    cur = frontier.pop()
+                    for pat in (cur, *_wildcards(cur)):
+                        if pat in expanded_pats:
+                            continue
+                        expanded_pats.add(pat)
+                        for dep_cid in reverse.get(pat, ()):
+                            if dep_cid != rid and dep_cid not in hit:
+                                hit.add(dep_cid)
+                                frontier.append(dep_cid)
+                downstream = sorted(hit, key=state_pos.__getitem__)
+            else:
+                downstream = []
+            by_from = by_from_map.get(rid, ())
+            linked: Iterable[str] = dict.fromkeys([*downstream, *by_from]) if downstream else by_from
+            constraints: List[str] = []
+            assumptions: List[str] = []
+            decisions: List[str] = []
+            findings: List[str] = []
+            verified: List[str] = []
+            for i in linked:
+                lc = claims_map.get(i)
+                if lc is None:
+                    continue
+                ltype = lc.type
+                if ltype == CONSTRAINT:
+                    constraints.append(i)
+                elif ltype == ASSUMPTION:
+                    assumptions.append(i)
+                elif ltype == DECISION:
+                    decisions.append(i)
+                elif ltype == FINDING:
+                    findings.append(i)
+                if lc.verified_at:
+                    verified.append(i)
+            req_links[rid] = {
+                "constraints": constraints,
+                "assumptions": assumptions,
+                "decisions": decisions,
+                "findings": findings,
+                "verified": verified,
             }
         return {"nodes": nodes, "edges": list(dict.fromkeys(edges)), "requests": req_links}

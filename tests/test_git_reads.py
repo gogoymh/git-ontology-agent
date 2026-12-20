@@ -304,6 +304,74 @@ class PackShapes(unittest.TestCase):
         self.assertNotEqual(moved, head)
         self.assertEqual(got, every_object(path)[moved])
 
+    def test_branches_and_status_info_reuse_reading_context(self):
+        import time
+        from goa.ontology import DECISION, FINDING, REQUEST, Claim, State
+
+        path = os.path.join(self.dir, "packed120")
+        agent = Agent(path, llm="offline", decision="local", lang="en")
+        agent.repo.commit_state("main", State([
+            Claim("req.0", REQUEST, "seed", "req.0"),
+            Claim("d.seed", DECISION, "v0", "req.0"),
+        ]), "seed main", {"Request": "req.0"})
+        for i in range(1, 121):
+            st = State([
+                Claim(f"req.{i}", REQUEST, f"task {i}", f"req.{i}"),
+                Claim(f"f.{i}", FINDING, f"val {i}", f"req.{i}"),
+            ])
+            agent.repo.commit_state(f"cancelled/req/{i}", st, f"req.{i}: cancel", {"Request": f"req.{i}"})
+        agent.repo.branch("req/121", "main")
+        agent.repo.commit_state("req/121", State([
+            Claim("req.121", REQUEST, "open task", "req.121"),
+            Claim("d.open", DECISION, "v121", "req.121"),
+        ]), "req.121: open (open task)", {"Request": "req.121", "Branch": "req/121"})
+
+        git(path, "gc", "-q", "--prune=now")
+        git(path, "pack-refs", "--all")
+
+        reopened = Agent(path, llm="offline", decision="local", lang="en")
+
+        orig_pack_init = packfile._Pack.__init__
+        pack_opens = []
+
+        def tracked_pack_init(pack_self, idx_path):
+            pack_opens.append(idx_path)
+            return orig_pack_init(pack_self, idx_path)
+
+        def measure_calls():
+            best_cpu_ms = 1e9
+            b_info = None
+            for idx in range(3):
+                reopened.repo._commits.clear()
+                reopened.repo._states.clear()
+                if idx == 0:
+                    pack_opens.clear()
+                    with mock.patch.object(packfile._Pack, "__init__", tracked_pack_init):
+                        t0 = time.process_time()
+                        b_info = reopened.branches_info()
+                        best_cpu_ms = min(best_cpu_ms, (time.process_time() - t0) * 1000)
+                    first_opens = len(pack_opens)
+                else:
+                    t0 = time.process_time()
+                    b_info = reopened.branches_info()
+                    best_cpu_ms = min(best_cpu_ms, (time.process_time() - t0) * 1000)
+            s_info = reopened.status_info()
+            d_open = reopened.diff_ref("req/121")
+            d_main = reopened.diff_ref("main")
+            return best_cpu_ms, first_opens, b_info, s_info, d_open, d_main
+
+        (dt_ms, first_opens, b_info, s_info, d_open, d_main), started = git_processes(measure_calls)
+        self.assertEqual(started, [], f"expected 0 git subprocesses, got {started}")
+        self.assertEqual(first_opens, 1, f"expected 1 pack open in reading() block, got {first_opens}")
+        self.assertEqual(len(b_info["cancelled"]), 120)
+        self.assertEqual([o["branch"] for o in b_info["open"]], ["req/121"])
+        self.assertEqual(len(s_info["cancelled"]), 120)
+        self.assertEqual(d_open["ref"], "req/121")
+        self.assertTrue(any(c["id"] == "d.open" for c in d_open["added"]))
+        self.assertEqual(d_main["ref"], "main")
+        self.assertTrue(any(c["id"] == "d.seed" for c in d_main["added"]))
+        self.assertLessEqual(dt_ms, 50.0, f"120 packed branches_info() took {dt_ms:.2f} ms (> 50 ms)")
+
 
 class Fallback(Case):
     """A pack Python does not read (an index version 1, or any read that fails) is handed to git."""

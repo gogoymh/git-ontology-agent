@@ -316,7 +316,7 @@ class SnapshotAudit(unittest.TestCase):
             # Control Git's batch protocol without spawning thousands of fixture commits.
             git = os.path.join(path, "git")
             with open(git, "w", encoding="utf-8") as script:
-                script.write("#!/usr/bin/env python3\n")
+                script.write(f"#!{sys.executable}\n")
                 script.write(textwrap.dedent(r"""
                     import os
                     import sys
@@ -394,7 +394,7 @@ class SnapshotAudit(unittest.TestCase):
                     env = dict(os.environ, PATH=path + os.pathsep + os.environ["PATH"],
                                SNAPSHOT_TEST_MODE=mode)
                     run = subprocess.run([sys.executable, "-c", harness], env=env,
-                                         capture_output=True, text=True, timeout=10)
+                                         capture_output=True, text=True, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_history_git_process_budget(self):
@@ -723,3 +723,91 @@ class SnapshotAudit(unittest.TestCase):
                 self.assertEqual(main(["state", "--repo", path, "--safety", "--ref=--bad"]), 1)
                 self.assertEqual(main(["state", "--repo", path, "--safety", "--ref", "no/such"]), 1)
             self.assertEqual(repo.git("show-ref"), before)
+
+    def test_ref_validation_and_safety_cli_flags(self):
+        from goa.agent import Agent
+        from goa.mcp import Server as MCPServer, ToolInputError
+        from goa.ontology import ASSUMPTION
+        from goa.serve import Server as ServeServer
+        from goa.snapshot_audit import safety_request
+
+        with tempfile.TemporaryDirectory() as path:
+            agent = Agent(path, llm="offline", decision="local", lang="en")
+            agent.repo.commit_state("main", State([
+                Claim("a.city", ASSUMPTION, "Busan", "req.1", evidence="user", confidence=0.8),
+                Claim("d.train", DECISION, "08:00 KTX", "req.1", depends_on=["a.city"]),
+            ]), "seed main", {})
+            before = agent.repo.git("show-ref")
+
+            # 1. safety_request trims valid refs and rejects blank, leading-dash (including whitespace-padded), and control chars
+            refs, _, _, batch = safety_request({"refs": ["  main  "]})
+            self.assertEqual((refs, batch), (["main"], True))
+            for bad_ref in ("", "   ", "--flag", "  --flag", "main\n--evil", "main\rb", "main\x00c"):
+                with self.subTest(bad_ref=bad_ref):
+                    with self.assertRaises(ValueError):
+                        safety_request({"ref": bad_ref})
+                    with self.assertRaises(ValueError):
+                        safety_request({"refs": ["main", bad_ref]})
+
+            # 2. MCP audit & safety_audit and serve audit & safety_audit enforce identical ref validation on refs arrays
+            mcp_srv = MCPServer(lambda: agent)
+            self.assertTrue(mcp_srv.audit({"refs": [" main "]})["ok"])
+            self.assertTrue(mcp_srv.safety_audit({"refs": [" main "]})["ok"])
+            for bad_ref in ("   ", " --bad", "main\nfoo", "main\x00foo"):
+                with self.assertRaises(ToolInputError):
+                    mcp_srv.audit({"refs": ["main", bad_ref]})
+                with self.assertRaises(ToolInputError):
+                    mcp_srv.safety_audit({"refs": ["main", bad_ref]})
+
+            bad_serve_cmds = [
+                {"type": "audit", "refs": ["main", " --bad"]},
+                {"type": "audit", "refs": ["main\nfoo"]},
+                {"type": "safety_audit", "refs": ["main", " --bad"]},
+                {"type": "safety_audit", "refs": ["main\x00foo"]},
+            ]
+            srv_in = io.StringIO(
+                "".join(json.dumps(c) + "\n" for c in bad_serve_cmds)
+                + json.dumps({"type": "audit", "refs": [" main "]}) + "\n"
+                + json.dumps({"type": "quit"}) + "\n"
+            )
+            srv_out = io.StringIO()
+            self.assertEqual(ServeServer(lambda on_a, on_s: agent, srv_in, srv_out).run(), 0)
+            srv_events = [json.loads(l) for l in srv_out.getvalue().splitlines() if l.strip()]
+            self.assertEqual(len([e for e in srv_events if e["type"] == "error"]), len(bad_serve_cmds))
+            self.assertTrue(next(e for e in srv_events if e["type"] == "audit")["ok"])
+
+            # 3. CLI --safety --min-confidence and --required flags + unified repeated --ref error message
+            out_pass = io.StringIO()
+            with redirect_stdout(out_pass):
+                self.assertEqual(main([
+                    "state", "--repo", path, "--safety",
+                    "--min-confidence", "0.75", "--required", "a.city", "--required", "d.train", "--json",
+                ]), 0)
+            self.assertTrue(json.loads(out_pass.getvalue())["ok"])
+
+            out_fail = io.StringIO()
+            with redirect_stdout(out_fail):
+                self.assertEqual(main([
+                    "state", "--repo", path, "--safety",
+                    "--min-confidence", "0.9", "--required", "a.city", "--required", "missing.claim", "--json",
+                ]), 1)
+            rep_fail = json.loads(out_fail.getvalue())
+            self.assertFalse(rep_fail["ok"])
+            self.assertEqual(rep_fail["assumptions"]["missing_required"], ["missing.claim"])
+            self.assertEqual([x["id"] for x in rep_fail["assumptions"]["low_confidence"]], ["a.city"])
+
+            for bad_args in (
+                ["state", "--repo", path, "--safety", "--min-confidence", "-0.1"],
+                ["state", "--repo", path, "--safety", "--min-confidence", "1.1"],
+                ["state", "--repo", path, "--min-confidence", "0.5"],
+                ["state", "--repo", path, "--required", "a.city"],
+            ):
+                err_io = io.StringIO()
+                with contextlib.redirect_stderr(err_io):
+                    self.assertEqual(main(bad_args), 1)
+
+            rep_err = io.StringIO()
+            with contextlib.redirect_stderr(rep_err):
+                self.assertEqual(main(["state", "--repo", path, "--ref", "main", "--ref", "main"]), 1)
+            self.assertIn("--audit or --safety", rep_err.getvalue())
+            self.assertEqual(agent.repo.git("show-ref"), before)

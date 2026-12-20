@@ -81,16 +81,22 @@ class MCP(unittest.TestCase):
                     "goa_stop",
                     "goa_restore",
                     "goa_safety_audit",
+                    "goa_simulate",
+                    "goa_trace",
+                    "goa_policy",
+                    "goa_recheck",
                 }
                 self.assertEqual(set(tools), expected_tools)
                 self.assertEqual(tools["goa_ask"]["inputSchema"]["required"], ["messages"])
                 self.assertEqual(tools["goa_impact"]["inputSchema"]["required"], ["claim_id"])
                 self.assertEqual(tools["goa_restore"]["inputSchema"]["required"], ["branch"])
+                self.assertEqual(tools["goa_simulate"]["inputSchema"]["required"], ["changes"])
                 for name in expected_tools:
                     self.assertIs(tools[name]["inputSchema"]["additionalProperties"], False)
-                for ro_name in expected_tools - {"goa_ask", "goa_stop", "goa_restore"}:
+                mutating = {"goa_ask", "goa_stop", "goa_restore", "goa_policy", "goa_recheck"}
+                for ro_name in expected_tools - mutating:
                     self.assertTrue(tools[ro_name]["annotations"]["readOnlyHint"])
-                for mut_name in ("goa_ask", "goa_stop", "goa_restore"):
+                for mut_name in mutating:
                     self.assertNotIn("annotations", tools[mut_name])
                 self.assertFalse(self.repo.exists())
 
@@ -164,6 +170,10 @@ class MCP(unittest.TestCase):
             "goa_stop",
             "goa_restore",
             "goa_safety_audit",
+            "goa_simulate",
+            "goa_trace",
+            "goa_policy",
+            "goa_recheck",
         }
         self.assertEqual({entry["name"] for entry in listed["result"]["tools"]}, expected_tools)
         for tool_name in expected_tools:
@@ -342,3 +352,127 @@ class MCP(unittest.TestCase):
 
         for err_reply in replies[7:]:
             self.assertTrue(err_reply["result"]["isError"], err_reply)
+
+    def test_simulate_trace_policy_and_recheck_tools(self):
+        from goa import verify
+        from goa.agent import Agent
+        from goa.mcp import Server
+        from goa.ontology import DECISION, INVALID, Claim
+        from goa.skills import Skill
+
+        agent = Agent(str(self.repo), llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.run()
+        agent.submit("Actually, not Busan but Daegu")
+        agent.run()
+
+        # Open a branch req/3 to test merge_into preview without touching Git refs
+        agent.submit("Plan my Busan business trip next week")
+        for _ in range(4):
+            agent.tick()
+        refs_before_ro = agent.repo.git("show-ref")
+
+        # 1. Read-only goa_simulate & goa_trace over real stdio MCP subprocess
+        ro_replies = self.exchange([
+            *handshake(),
+            tool(1, "goa_simulate", changes=[{"id": "constraint.budget", "value": "₩500,000"}],
+                 ref="req/3", mode="supplement", merge_into="main"),
+            tool(2, "goa_simulate", changes=[{"id": "trip.city", "value": "Seoul"}], ref="main"),
+            tool(3, "goa_trace", ref="main"),
+            tool(4, "goa_trace", ref="main", claim_id="trip.city", history=10),
+            tool(5, "goa_policy"),
+            # Input validation errors (null, bad types, unknown keys, single-sided policy)
+            tool(10, "goa_simulate", changes=[]),
+            tool(11, "goa_simulate", changes=[{"id": "trip.city", "value": "Seoul", "extra": 1}]),
+            tool(12, "goa_simulate", changes=[{"id": "trip.city", "value": "Seoul", "type": None}]),
+            tool(13, "goa_simulate", changes=[{"id": "req.1", "value": "x", "type": "Request"}]),
+            tool(14, "goa_simulate", changes=[{"id": "trip.city", "value": "Seoul"}], mode="bad"),
+            tool(15, "goa_simulate", changes=[{"id": "trip.city", "value": "Seoul"}], merge_into=None),
+            tool(16, "goa_trace", ref=None),
+            tool(17, "goa_trace", claim_id="  "),
+            tool(18, "goa_trace", history=True),
+            tool(19, "goa_policy", key="relation_confidence"),
+            tool(20, "goa_policy", key="relation_confidence", value=True),
+            tool(21, "goa_policy", key="relation_confidence", value=None),
+            tool(22, "goa_policy", key="relation_confidence", value=1.5),
+            tool(23, "goa_recheck", extra=1),
+        ])
+
+        sim_sup = self.tool_result(ro_replies[1])
+        self.assertEqual(sim_sup["ref"], "req/3")
+        self.assertEqual(sim_sup["mode"], "supplement")
+        self.assertEqual(sim_sup["applied"][0]["type"], "Constraint")
+        self.assertEqual(sim_sup["applied"][0]["action"], "added")
+        self.assertEqual(sim_sup["invalidated"], ["hotel.candidates", "plan.hotel", "plan.total"])
+        self.assertEqual(sim_sup["kept"], ["plan.train"])
+        self.assertIn("merge_preview", sim_sup)
+        self.assertEqual(sim_sup["merge_preview"]["into"], "main")
+        self.assertFalse(sim_sup["merge_preview"]["ready_to_merge"])
+
+        sim_cor = self.tool_result(ro_replies[2])
+        self.assertEqual(sim_cor["mode"], "correct")
+        self.assertEqual(sim_cor["applied"][0]["action"], "corrected")
+        self.assertEqual(sim_cor["applied"][0]["old_value"], "Daegu")
+        self.assertNotIn("merge_preview", sim_cor)
+
+        tr_graph = self.tool_result(ro_replies[3])
+        self.assertIn("summary", tr_graph)
+        self.assertGreaterEqual(tr_graph["summary"]["requests"], 2)
+        self.assertGreaterEqual(tr_graph["summary"]["nodes"], 5)
+        self.assertGreaterEqual(tr_graph["summary"]["edges"], 4)
+
+        tr_claim = self.tool_result(ro_replies[4])
+        self.assertTrue(tr_claim["found"])
+        self.assertEqual(tr_claim["id"], "trip.city")
+        actions = [e["action"] for e in tr_claim["timeline"]]
+        self.assertIn("changed", actions)
+        self.assertIn("added", actions)
+
+        pol_read = self.tool_result(ro_replies[5])
+        self.assertEqual(pol_read["changed"], "")
+        self.assertEqual(pol_read["policy"]["relation_confidence"], 0.8)
+
+        for err_reply in ro_replies[6:]:
+            self.assertTrue(err_reply["result"]["isError"], err_reply)
+        self.assertEqual(agent.repo.git("show-ref"), refs_before_ro)
+
+        # 2. goa_policy mutation persists in git; goa_recheck unblocks a task held on a claim check
+        gate = {"ok": False}
+
+        def fake_checker(cmd, cwd, timeout, cid):
+            return verify.CheckResult(cid, cmd, gate["ok"], 0 if gate["ok"] else 1, "check output", False)
+
+        class _CheckedSkill(Skill):
+            name = "checked"
+
+            def owns(self, text):
+                return True
+
+            def next_step(self, state, req, at):
+                c = state.get("d.checked")
+                if c is not None and c.status != INVALID:
+                    return None
+                return [Claim("d.checked", DECISION, "verified plan", req, check="run-verify", label="plan", at=at)]
+
+        check_repo = self.tmp / "recheck-conv"
+        chk_agent = Agent(str(check_repo), llm="offline", decision="local", lang="en",
+                          skills=[_CheckedSkill("en")], checker=fake_checker)
+        chk_agent.submit("build verified plan")
+        chk_agent.run()
+        self.assertTrue(chk_agent.held_on_checks())
+
+        srv = Server(lambda: chk_agent)
+        pol_set = srv.policy({"key": "intent_change", "value": 0.65})
+        self.assertEqual(pol_set, {"policy": {"relation_confidence": 0.8, "intent_change": 0.65},
+                                   "changed": "intent_change"})
+
+        still_held = srv.recheck({})
+        self.assertTrue(still_held["held_on_checks"])
+        self.assertTrue(still_held["in_progress"])
+
+        gate["ok"] = True
+        passed = srv.recheck({})
+        self.assertFalse(passed["held_on_checks"])
+        self.assertFalse(passed["in_progress"])
+        self.assertTrue(any(a["kind"] == "final" for a in passed["answers"]))
+        self.assertEqual(chk_agent.repo.read_state("main").get("d.checked").value, "verified plan")
