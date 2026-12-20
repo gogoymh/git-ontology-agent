@@ -381,24 +381,17 @@ class State:
                     # An active ancestor (including self) may still form a later cycle.
                     if wildcard and color.get(cid) == 1:
                         complete = False
-                if wildcard and complete and not include_redundant:
+                if wildcard and complete:
                     finished_patterns.add(pat)
 
         # Cycle detection via DFS
         cycles: List[List[str]] = []
         color: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-        if include_redundant:
-            # Detailed diagnostics reuse the resolved edges for reachability below.
-            adj = {node: list(neighbors(node)) for node in patterns}
-            def edges_from(node):
-                return iter(adj[node])
-        else:
-            edges_from = neighbors
         for root in patterns:
             if root in color:
                 continue
             path = [root]
-            edges = [edges_from(root)]
+            edges = [neighbors(root)]
             color[root] = 1
             while edges:
                 nxt = next(edges[-1], None)
@@ -410,37 +403,201 @@ class State:
                 elif nxt in patterns and nxt not in color:
                     color[nxt] = 1
                     path.append(nxt)
-                    edges.append(edges_from(nxt))
+                    edges.append(neighbors(nxt))
 
         if not include_redundant:
             return dict(missing=missing, cycles=cycles, ok=not missing and not cycles)
 
-        # Redundant transitive edges: A -> B where A can reach B via another direct dep C != B
-        redundant: List[Tuple[str, str]] = []
-        # In a DAG an alternate path must enter its destination from another
-        # node. Count resolved, deduplicated edges once to rule out that path.
-        incoming = Counter(dep for deps in adj.values() for dep in deps)
-        for node, deps in adj.items():
-            if len(deps) < 2:
+        # Redundant transitive edges via virtual-hub iterative Tarjan SCC + int bitmask reachability
+        real_ids = list(self.claims)
+        num_real = len(real_ids)
+        idx_of = {cid: i for i, cid in enumerate(real_ids)}
+        bit_of = [1 << i for i in range(num_real)]
+
+        pat_uses: Counter = Counter()
+        for deps_pats in patterns.values():
+            for pat in set(deps_pats):
+                if pat.endswith(".*") and len(targets(pat)) >= 4:
+                    pat_uses[pat] += 1
+
+        hub_of_pat: Dict[str, int] = {}
+        hub_members_list: List[List[int]] = []
+        hub_members_mask: List[int] = []
+        for pat, count in pat_uses.items():
+            if count >= 2:
+                h_idx = len(hub_members_list)
+                hub_of_pat[pat] = num_real + h_idx
+                members = [idx_of[cid] for cid in targets(pat)]
+                mask = 0
+                for w in members:
+                    mask |= bit_of[w]
+                hub_members_list.append(members)
+                hub_members_mask.append(mask)
+
+        total_nodes = num_real + len(hub_members_list)
+        hub_adj: List[List[int]] = [[] for _ in range(total_nodes)]
+        for h_idx, members in enumerate(hub_members_list):
+            hub_adj[num_real + h_idx] = members
+
+        direct_mask = [0] * num_real
+        for cid, deps_pats in patterns.items():
+            if not deps_pats:
                 continue
-            for dep in deps:
-                if not cycles and incoming[dep] == 1:
-                    continue
-                # Search from other direct deps
-                frontier = [d for d in deps if d != dep]
-                seen = set(frontier)
-                found = False
-                while frontier and not found:
-                    cur = frontier.pop()
-                    for nxt in adj.get(cur, ()):
-                        if nxt == dep:
-                            found = True
-                            break
-                        if nxt not in seen:
-                            seen.add(nxt)
-                            frontier.append(nxt)
-                if found:
-                    redundant.append((node, dep))
+            u = idx_of[cid]
+            u_bit = bit_of[u]
+            u_adj: List[int] = []
+            seen_real = 0
+            seen_hubs: set = set()
+            dm = 0
+            for pat in deps_pats:
+                hub_node = hub_of_pat.get(pat)
+                if hub_node is not None:
+                    h_mask = hub_members_mask[hub_node - num_real]
+                    if not (u_bit & h_mask):
+                        dm |= h_mask
+                        if hub_node not in seen_hubs:
+                            seen_hubs.add(hub_node)
+                            u_adj.append(hub_node)
+                        continue
+                wildcard = pat.endswith(".*")
+                for target_cid in targets(pat):
+                    w = idx_of[target_cid]
+                    if not (wildcard and w == u):
+                        wb = bit_of[w]
+                        dm |= wb
+                        if not (seen_real & wb):
+                            seen_real |= wb
+                            u_adj.append(w)
+            hub_adj[u] = u_adj
+            direct_mask[u] = dm
+
+        # Iterative Tarjan SCC (pop order is reverse topological order)
+        t_index = [-1] * total_nodes
+        t_low = [0] * total_nodes
+        on_stack = bytearray(total_nodes)
+        scc_id = [-1] * total_nodes
+        sccs: List[List[int]] = []
+        t_stack: List[int] = []
+        next_idx = 0
+        for start in range(total_nodes):
+            if t_index[start] != -1:
+                continue
+            t_index[start] = t_low[start] = next_idx
+            next_idx += 1
+            t_stack.append(start)
+            on_stack[start] = 1
+            cs_node = [start]
+            cs_pos = [0]
+            while cs_node:
+                v = cs_node[-1]
+                pos = cs_pos[-1]
+                nbrs = hub_adj[v]
+                if pos < len(nbrs):
+                    cs_pos[-1] = pos + 1
+                    w = nbrs[pos]
+                    if t_index[w] == -1:
+                        t_index[w] = t_low[w] = next_idx
+                        next_idx += 1
+                        t_stack.append(w)
+                        on_stack[w] = 1
+                        cs_node.append(w)
+                        cs_pos.append(0)
+                    elif on_stack[w] and t_index[w] < t_low[v]:
+                        t_low[v] = t_index[w]
+                else:
+                    cs_node.pop()
+                    cs_pos.pop()
+                    if cs_node:
+                        parent = cs_node[-1]
+                        if t_low[v] < t_low[parent]:
+                            t_low[parent] = t_low[v]
+                    if t_low[v] == t_index[v]:
+                        sid = len(sccs)
+                        comp: List[int] = []
+                        while True:
+                            w = t_stack.pop()
+                            on_stack[w] = 0
+                            scc_id[w] = sid
+                            comp.append(w)
+                            if w == v:
+                                break
+                        sccs.append(comp)
+
+        num_sccs = len(sccs)
+        scc_reach_plus = [0] * num_sccs
+        scc_all = [0] * num_sccs
+        for sid, comp in enumerate(sccs):
+            if len(comp) == 1:
+                v = comp[0]
+                own = bit_of[v] if v < num_real else 0
+                reach = 0
+                self_loop = False
+                for nxt in hub_adj[v]:
+                    if nxt == v:
+                        self_loop = True
+                    else:
+                        reach |= scc_all[scc_id[nxt]]
+                if self_loop:
+                    reach |= own
+                scc_reach_plus[sid] = reach
+                scc_all[sid] = own | reach
+            else:
+                own = 0
+                reach = 0
+                for v in comp:
+                    if v < num_real:
+                        own |= bit_of[v]
+                    for nxt in hub_adj[v]:
+                        nsid = scc_id[nxt]
+                        if nsid != sid:
+                            reach |= scc_all[nsid]
+                reach |= own
+                scc_reach_plus[sid] = reach
+                scc_all[sid] = reach
+
+        hub_dep_plus: List[Optional[int]] = [None] * len(hub_members_list)
+        redundant: List[Tuple[str, str]] = []
+        for cid, deps_pats in patterns.items():
+            u = idx_of[cid]
+            dm = direct_mask[u]
+            if not (dm & (dm - 1)):
+                continue
+            upper_plus = 0
+            for v in hub_adj[u]:
+                if v < num_real:
+                    upper_plus |= scc_reach_plus[scc_id[v]]
+                else:
+                    hi = v - num_real
+                    hp = hub_dep_plus[hi]
+                    if hp is None:
+                        hp = 0
+                        for w in hub_members_list[hi]:
+                            hp |= scc_reach_plus[scc_id[w]]
+                        hub_dep_plus[hi] = hp
+                    upper_plus |= hp
+            if not (dm & upper_plus):
+                continue
+            deps: List[int] = []
+            seen_bits = 0
+            for pat in deps_pats:
+                wildcard = pat.endswith(".*")
+                for target_cid in targets(pat):
+                    w = idx_of[target_cid]
+                    if not (wildcard and w == u):
+                        wb = bit_of[w]
+                        if not (seen_bits & wb):
+                            seen_bits |= wb
+                            deps.append(w)
+            once = 0
+            twice = 0
+            for d in deps:
+                m = scc_all[scc_id[d]]
+                twice |= once & m
+                once |= m
+            if twice:
+                for d in deps:
+                    if twice & bit_of[d]:
+                        redundant.append((cid, real_ids[d]))
 
         return {
             "missing": missing,
@@ -641,3 +798,65 @@ def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge],
     held.status = CONFLICT
     held.alternatives = [earlier.value, later.value]
     return held
+
+
+def _is_trackable_claim(c: Optional[Claim]) -> bool:
+    return c is not None and c.type not in (REQUEST, PROGRESS) and c.status != SUPERSEDED
+
+
+def _same_effective_claim(a: Optional[Claim], b: Optional[Claim]) -> bool:
+    return (
+        a is not None
+        and b is not None
+        and a.type == b.type
+        and a.status == b.status
+        and a.value == b.value
+        and a.alternatives == b.alternatives
+    )
+
+
+def _drift_against_side(side: State, merged: State) -> List[str]:
+    out: List[str] = []
+    for cid, mc in merged.claims.items():
+        if not _is_trackable_claim(mc):
+            continue
+        sc = side.get(cid)
+        if not _is_trackable_claim(sc) or not _same_effective_claim(mc, sc):
+            out.append(cid)
+    for cid, sc in side.claims.items():
+        if cid not in merged.claims and _is_trackable_claim(sc):
+            out.append(cid)
+    return out
+
+
+def stale_after_merge(base: State, ours: State, theirs: State, merged: State) -> Dict[str, List[str]]:
+    """Detect confirmed Findings and Decisions in `merged` invalidated by cross-branch dependency drift.
+
+    A confirmed Finding or Decision in `merged` is stale when it has lost validity under both sides:
+    - `ours` validity: matches `ours` and does not depend on any claim that drifted from `ours` (`drift_for_ours`).
+    - `theirs` validity: matches `theirs` and does not depend on any claim that drifted from `theirs` (`drift_for_theirs`).
+    """
+    _ = base
+    drift_for_theirs = _drift_against_side(theirs, merged)
+    drift_for_ours = _drift_against_side(ours, merged)
+    superseded = [c.id for c in merged if c.status == SUPERSEDED]
+    dep_of_ours_drift = set(merged.dependents(drift_for_theirs, keep=superseded))
+    dep_of_theirs_drift = set(merged.dependents(drift_for_ours, keep=superseded))
+
+    all_stale: List[str] = []
+    branch_stale: List[str] = []
+    main_stale: List[str] = []
+    for c in merged:
+        if c.type not in (FINDING, DECISION) or c.status != CONFIRMED:
+            continue
+        same_ours = _same_effective_claim(c, ours.get(c.id))
+        same_theirs = _same_effective_claim(c, theirs.get(c.id))
+        valid_ours = same_ours and c.id not in dep_of_theirs_drift
+        valid_theirs = same_theirs and c.id not in dep_of_ours_drift
+        if not valid_ours and not valid_theirs:
+            all_stale.append(c.id)
+            if same_theirs or (not same_ours and c.id in dep_of_ours_drift):
+                branch_stale.append(c.id)
+            if same_ours or (not same_theirs and c.id in dep_of_theirs_drift):
+                main_stale.append(c.id)
+    return {"all": all_stale, "branch": branch_stale, "main": main_stale}

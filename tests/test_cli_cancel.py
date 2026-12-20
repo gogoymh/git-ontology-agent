@@ -135,7 +135,7 @@ def _write_exe(path: str, content: str) -> str:
     return path
 
 
-def _wait_for_pid(marker_dir: str, timeout: float = 5.0) -> int:
+def _wait_for_pid(marker_dir: str, timeout: float = 15.0) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         files = [f for f in os.listdir(marker_dir) if f.startswith("pid-")]

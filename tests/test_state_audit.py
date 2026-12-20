@@ -1,4 +1,5 @@
 """Inspect committed state through the same entry point as goa state."""
+import contextlib
 import io
 import json
 import os
@@ -179,3 +180,143 @@ class SnapshotAudit(unittest.TestCase):
                 starts = sum(json.loads(line)["event"] == "start" for line in events)
             self.assertGreater(starts, 0)
             self.assertLessEqual(starts, 20)
+
+    def test_audit_redundant_option_preserves_default_schema(self):
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            repo.ensure_main()
+            state = State([
+                Claim("src.a", "Finding"),
+                Claim("src.b", "Finding", depends_on=["src.a"]),
+                Claim("out", DECISION, depends_on=["src.*", "src.a"]),
+            ])
+            repo.commit_state("req/1", state, "redundant graph", {})
+            before = repo.git("show-ref")
+
+            # Without --redundant: "redundant" is omitted from JSON and plain text
+            out_default = io.StringIO()
+            with redirect_stdout(out_default):
+                self.assertEqual(main(["state", "--repo", path, "--audit", "--ref", "req/1", "--json"]), 0)
+            row_default, = json.loads(out_default.getvalue())
+            self.assertNotIn("redundant", row_default)
+            self.assertTrue(row_default["ok"])
+
+            txt_default = io.StringIO()
+            with redirect_stdout(txt_default):
+                self.assertEqual(main(["state", "--repo", path, "--audit", "--ref", "req/1"]), 0)
+            self.assertNotIn("redundant=", txt_default.getvalue())
+
+            # With --redundant: "redundant" is included in both JSON and plain text
+            out_red = io.StringIO()
+            with redirect_stdout(out_red):
+                self.assertEqual(main(["state", "--repo", path, "--audit", "--redundant", "--ref", "req/1", "--json"]), 0)
+            row_red, = json.loads(out_red.getvalue())
+            self.assertEqual(row_red["redundant"], [["out", "src.a"]])
+            self.assertTrue(row_red["ok"])
+
+            txt_red = io.StringIO()
+            with redirect_stdout(txt_red):
+                self.assertEqual(main(["state", "--repo", path, "--audit", "--redundant", "--ref", "req/1"]), 0)
+            self.assertIn("redundant=[('out', 'src.a')]", txt_red.getvalue())
+
+            # --redundant without --audit fails cleanly
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                self.assertEqual(main(["state", "--repo", path, "--redundant"]), 1)
+            self.assertEqual(repo.git("show-ref"), before)
+
+    def test_merge_preview_impact_and_single_branch_scan_are_readonly(self):
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            base = repo.ensure_main()
+            base_state = State([
+                Claim("trip.city", "Assumption", "Busan", "req.1", at=1),
+                Claim("constraint.depart", "Constraint", "morning", "req.1", at=1),
+            ])
+            base = repo.commit_state("main", base_state, "seed base", {})
+
+            # Branch req/1 from base, then advance main with a correction and stacked constraint
+            repo.branch("req/1", "main")
+            branch_state = base_state.copy()
+            branch_state.put(Claim("constraint.depart", "Constraint", "Monday", "req.1", at=2))
+            branch_state.put(Claim("plan.train", DECISION, "Mon 08:00 KTX", "req.1",
+                                   depends_on=["trip.city", "constraint.depart"], at=3))
+            branch_state.put(Claim("plan.hotel", DECISION, "Hotel C", "req.1",
+                                   depends_on=["trip.city", "constraint.*"], at=3))
+            repo.commit_state("req/1", branch_state, "trip decisions", {"Branch": "req/1"})
+
+            repo.branch("cancelled/req/2", "main")
+            repo.commit_state("cancelled/req/2", branch_state, "archived", {"Branch": "req/2"})
+
+            main_state = base_state.copy()
+            main_state.correct(Claim("trip.city", "Assumption", "Daegu", "req.3", at=4))
+            main_state.put(Claim("constraint.depart", "Constraint", "before 9", "req.3", at=4))
+            main_state.put(Claim("constraint.budget", "Constraint", "exclude luxury", "req.3", at=4))
+            main_state.put(Claim("plan.hotel", DECISION, "luxury suite", "req.3",
+                                 depends_on=["trip.city", "constraint.*"], at=2))
+            repo.commit_state("main", main_state, "main updates", {})
+
+            before = repo.git("show-ref")
+
+            # 1. --merge-preview JSON and plain text on req/1, default open branch, and cancelled/req/2
+            for preview_args, expected_branch in (
+                (["--merge-preview", "req/1"], "req/1"),
+                (["--merge-preview"], "req/1"),
+                (["--merge-preview", "cancelled/req/2"], "cancelled/req/2"),
+            ):
+                out_json = io.StringIO()
+                with redirect_stdout(out_json):
+                    self.assertEqual(main(["state", "--repo", path, *preview_args, "--json"]), 0)
+                preview = json.loads(out_json.getvalue())
+                self.assertEqual(preview["branch"], expected_branch)
+                self.assertEqual(preview["base"], repo.short(base))
+                self.assertFalse(preview["ready_to_merge"])
+                self.assertEqual([c["id"] for c in preview["stacked_constraints"]], ["constraint.depart"])
+                self.assertEqual([c["id"] for c in preview["conflicts"]], ["plan.hotel"])
+                self.assertIn("plan.train", preview["stale_branch"])
+                self.assertIn("plan.train", preview["stale"])
+
+                out_txt = io.StringIO()
+                with redirect_stdout(out_txt):
+                    self.assertEqual(main(["state", "--repo", path, *preview_args]), 0)
+                self.assertIn(f"Merge preview {expected_branch}", out_txt.getvalue())
+
+            # Unknown branch exits with status 1
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["state", "--repo", path, "--merge-preview", "req/99"]), 1)
+
+            # 2. --impact JSON and plain text for existing and missing claim IDs
+            imp_json = io.StringIO()
+            with redirect_stdout(imp_json):
+                self.assertEqual(main(["state", "--repo", path, "--impact", "trip.city", "--ref", "main", "--json"]), 0)
+            impact = json.loads(imp_json.getvalue())
+            self.assertTrue(impact["found"])
+            self.assertEqual(impact["value"], "Daegu")
+            self.assertEqual(impact["prev"], "Busan")
+            self.assertIn("plan.hotel", impact["downstream"])
+            self.assertEqual([h["id"] for h in impact["history"]], ["trip.city#req.1"])
+
+            imp_txt = io.StringIO()
+            with redirect_stdout(imp_txt):
+                self.assertEqual(main(["state", "--repo", path, "--impact", "trip.city", "--ref", "main"]), 0)
+            self.assertIn("Impact trip.city@main", imp_txt.getvalue())
+            self.assertIn("plan.hotel", imp_txt.getvalue())
+
+            miss_json = io.StringIO()
+            with redirect_stdout(miss_json):
+                self.assertEqual(main(["state", "--repo", path, "--impact", "no.such.claim", "--json"]), 1)
+            self.assertFalse(json.loads(miss_json.getvalue())["found"])
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["state", "--repo", path, "--impact", "no.such.claim"]), 1)
+
+            # 3. Non-audit state scan calls merged_into once instead of 2N is_ancestor calls
+            st_out = io.StringIO()
+            with patch.object(Repo, "is_ancestor", side_effect=AssertionError("is_ancestor should not be called")), \
+                 redirect_stdout(st_out):
+                self.assertEqual(main(["state", "--repo", path, "--json"]), 0)
+            st_payload = json.loads(st_out.getvalue())
+            self.assertEqual(st_payload["branches"]["open"], ["req/1"])
+            self.assertEqual(st_payload["branches"]["cancelled"], ["cancelled/req/2"])
+
+            self.assertEqual(repo.git("show-ref"), before)

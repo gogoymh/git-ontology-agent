@@ -18,7 +18,8 @@ def detect(explicit: str = "") -> str:
 
 
 def template_lang(lang: str) -> str:
-    return lang if lang in SUPPORTED else "en"
+    base = (lang or "").split(".")[0].split("_")[0].split("-")[0].lower()
+    return base if base in SUPPORTED else "en"
 
 
 # What the plain-text front ends (`goa chat`, `goa ask`) say about a clarifying question that still waits for a

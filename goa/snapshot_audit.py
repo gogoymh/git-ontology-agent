@@ -34,7 +34,7 @@ def _objects(repo, names, kind):
     return objects
 
 
-def _diagnostics(repo, blobs):
+def _diagnostics(repo, blobs, include_redundant=False):
     blobs = list(dict.fromkeys(blobs))
     stream = _batch(repo, "--batch", blobs)
     results = {}
@@ -49,7 +49,7 @@ def _diagnostics(repo, blobs):
             raise ValueError("invalid Git blob length")
         try:
             state = State.from_yaml(data.decode("utf-8"), strict=True)
-            result = state.audit_dependencies(include_redundant=False)
+            result = state.audit_dependencies(include_redundant=include_redundant)
             result["held"] = [claim.id for claim in state.held()]
             result["stale"] = state.stale_results()
             result["ok"] = result["ok"] and not result["stale"]
@@ -61,9 +61,15 @@ def _diagnostics(repo, blobs):
     return results
 
 
-def audit_snapshots(repo, refs, history):
-    rows = [dict(ref=ref, sha=None, missing=None, cycles=None, held=None, stale=None, ok=False)
-            for ref in refs]
+def audit_snapshots(repo, refs, history, include_redundant=False):
+    def _empty_row(ref):
+        row = dict(ref=ref, sha=None, missing=None, cycles=None)
+        if include_redundant:
+            row["redundant"] = None
+        row.update(held=None, stale=None, ok=False)
+        return row
+
+    rows = [_empty_row(ref) for ref in refs]
     try:
         valid = {ref for ref in refs if ref and not ref.startswith("-")
                  and not any(c in ref for c in "\r\n\0")}
@@ -99,7 +105,7 @@ def audit_snapshots(repo, refs, history):
             rows = expanded
         paths = {r["sha"]: f"{r['sha']}:{STATE_FILE}" for r in rows if r["sha"]}
         blobs = _objects(repo, paths.values(), "blob")
-        diagnostics = _diagnostics(repo, blobs.values())
+        diagnostics = _diagnostics(repo, blobs.values(), include_redundant=include_redundant)
         for row in rows:
             if row["sha"] and "error" not in row:
                 oid = blobs.get(paths[row["sha"]])
