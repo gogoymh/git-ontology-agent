@@ -22,22 +22,23 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, log, oauth, recent, tuning, verify
-from .correction import REQUEST_ID, target_id, csv_email_scopes
+from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, make_decision, noul
 from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
 from .intent import IntentSplitter, ScopeWidener
 from .review import IndependentReviewer, PerfAnalyzer, compare_images
 from .runtime import ArtifactCache, CostTracker, ModelRouter, ParallelScheduler, UserModelPolicy
-from .safety import IdempotencyLedger, filter_cancelled_context, redact_secrets, scan_secrets
+from .safety import IdempotencyLedger, detect_semantic_conflicts, filter_cancelled_context, redact_secrets, scan_secrets
 from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
-                       REQUEST, Claim, State, merge3)
+                       REQUEST, SUPERSEDED, Claim, State, merge3, stale_after_merge)
 from .respond import Responder
-from .skills import (Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines, default_skills,
-                     extract_created_missions_from_claims, find_all_agents_md, read_turn_missions, workspace)
+from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
+                     default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
+                     workspace)
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
@@ -87,6 +88,7 @@ class Task:
     verification_status: str = "not_required"   # not_required | passed | failed | unverified_disabled | stale
     verified_target: str = ""       # target fingerprint when required checks last passed
     failure_reason: str = ""
+    synced_main_head: str = ""      # main commit head last synced for cross-branch dependency drift
 
     @property
     def req(self) -> str:
@@ -428,6 +430,27 @@ class Agent:
                 "removed": removed,
             }
 
+    def preview_merge(self, branch: str = "") -> Dict[str, Any]:
+        """Read-only 3-way merge preview for the latest open `req/*` or a named `req/<n>` / `cancelled/req/<n>` branch."""
+        with self.lock, self.repo.reading():
+            open_list = [t.branch for t in self.open_tasks()]
+            want = (branch or "").strip()
+            if want.isdigit():
+                norm = (f"req/{want}" if self.repo.rev(f"req/{want}")
+                        else (f"cancelled/req/{want}" if self.repo.rev(f"cancelled/req/{want}") else f"req/{want}"))
+            else:
+                norm = want or (open_list[-1] if open_list else "")
+            task = next((t for t in self.open_tasks() if t.branch == norm), None)
+            pending_steps = False
+            if task is not None:
+                st = self.repo.read_state(task.branch)
+                pending_steps = (
+                    bool(task.skill.pending(st))
+                    or self._awaits_selection(task)
+                    or bool(self.pending and self.pending.get("target") is task)
+                )
+            return preview_branch_merge(self.repo, branch, open_branches=open_list, pending_steps=pending_steps)
+
     def status_info(self) -> Dict[str, Any]:
         """Runtime diagnostics for `/status`: provider, workspace, branches, claim counts, policy, skills."""
         with self.lock:
@@ -578,8 +601,7 @@ class Agent:
                                   source_ref="main")]
             return self._start(text, self.n, independent=False)[1]
         target, rel, conf, probed = self._judge(text, open_)
-        wrong_id = len(open_) == 1 and any(
-            number != str(open_[0].n) for number in re.findall(REQUEST_ID, text.casefold()))
+        wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
         if rel in ("k1", "k2") and (wrong_id or ambiguous):
             candidates = {str(t.n): [t.title, t.text] for t in open_}
@@ -1172,7 +1194,9 @@ class Agent:
             # whether the message names anything an open request's skill works on, so it is never taken for other work
             state["near"] = any(t.skill.mentions(text) for t in open_)
         candidates = {str(t.n): [t.title, t.text] for t in open_}
-        selected = target_id(text, candidates) if len(open_) > 1 else None
+        check_candidates = self._known_candidates(open_, text)
+        raw_selected = target_id(text, check_candidates) if len(open_) > 1 else None
+        selected = raw_selected if raw_selected in candidates else None
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}
@@ -1194,17 +1218,68 @@ class Agent:
             target = voted
         return target, rel, conf, probed
 
+    def _known_candidates(self, open_: List[Task], text: str) -> Dict[str, List[str]]:
+        known: Dict[str, List[str]] = {str(t.n): [t.title, t.text] for t in open_}
+        for t in self.tasks:
+            if str(t.n) not in known:
+                known[str(t.n)] = [t.title, t.text]
+        main_state = self.repo.read_state("main")
+        for rc in main_state.of(REQUEST):
+            rn = _req_num(rc.id)
+            if rn and str(rn) not in known:
+                val = str(rc.value or "")
+                known[str(rn)] = [rc.label or val, val]
+        for cb in self.repo.branches("cancelled/req/"):
+            tail = cb.rsplit("/", 1)[-1]
+            if tail.isdigit() and tail not in known:
+                cst = self.repo.read_state(cb)
+                rc = cst.get(f"req.{tail}")
+                if rc is not None:
+                    val = str(rc.value or "")
+                    known[tail] = [rc.label or val, val]
+        if not re.search(_LEFT, text.lower()):
+            open_cities = set()
+            for t in open_:
+                ck = _task_city_key(t.title, self.repo.read_state(t.branch))
+                if ck:
+                    open_cities.add(ck)
+            if open_cities:
+                for ck, cinfo in CITIES.items():
+                    if ck not in open_cities:
+                        known[f"__city_{ck}"] = list(cinfo["names"])
+        return known
+
+    def _has_single_target_conflict(self, text: str, sole: Task) -> bool:
+        mentioned = set(re.findall(REQUEST_ID, text.casefold()))
+        if not mentioned:
+            return False
+        if mentioned != {str(sole.n)}:
+            return True
+        known = self._known_candidates([sole], text)
+        return target_id(text, known) != str(sole.n)
+
     def _ask_target(self, p, closed=False):
         open_ids = {str(t.n) for t in self.open_tasks()}
-        choices = ", ".join(f"R{n} {labels[0]}" for n, labels in p["candidates"].items()
-                            if n in open_ids)
+        open_choices = [f"R{n} {labels[0]}" for n, labels in p["candidates"].items() if n in open_ids]
         ko = i18n.template_lang(self.lang) == "ko"
+        if not open_choices:
+            notice_text = ("대기 중이던 후보 요청이 모두 종료되어 정정을 반영하지 않았습니다." if ko
+                           else "All candidate requests have closed, so the correction was not applied.")
+            self.pending = None
+            self._incoming = None
+            ans = self._record_answer("interim", notice_text, f"req.{p['n']}", p["rel"], p["confidence"],
+                                      "main", self.repo.rev("main"), user_text=p["text"])
+            return [ans]
+        choices = ", ".join(open_choices)
         question = ("어느 요청에 반영할까요?" if ko else "Which request should I update?") + " " + choices
         if p["confidence"] < self.policy["relation_confidence"]:
             question = (("기존 요청을 정정하려는 건가요? 맞다면 요청 번호를 골라 주세요. " if ko else
                          "Is this a correction? If so, select the request ID. ") + choices)
         if p.get("scopes"):
-            question = ("어디에서 이메일을 뺄까요? " if ko else "Remove email from which export? ") + ", ".join(p["scopes"])
+            if p["scopes"] in (["일반 CSV", "관리자 CSV"], ["regular CSV", "admin CSV"]):
+                question = ("어디에서 이메일을 뺄까요? " if ko else "Remove email from which export? ") + ", ".join(p["scopes"])
+            else:
+                question = ("어느 범위에 반영할까요? " if ko else "Which scope should I update? ") + ", ".join(p["scopes"])
         if closed:
             question = ("선택한 요청은 종료됐습니다. " if ko else "That request has closed. ") + question
         ask = self._record_answer("interim", question, f"req.{p['n']}", p["rel"], p["confidence"],
@@ -1224,14 +1299,16 @@ class Agent:
         p = self.pending
         if "candidates" in p:
             if reply.casefold() in ("이번 정정은 취소", "cancel correction"):
-                message = "정정을 철회했습니다." if self.lang == "ko" else "Correction withdrawn."
+                message = "정정을 철회했습니다." if i18n.template_lang(self.lang) == "ko" else "Correction withdrawn."
                 answer = self._record_answer("interim", message, f"req.{p['n']}", "", 1,
                                              "main", self.repo.rev("main"))
                 self.pending = None
                 return [answer]
+            open_ids = {str(t.n) for t in self.open_tasks()}
+            if not any(n in open_ids for n in p["candidates"]):
+                return self._ask_target(p, closed=True)
             number = target_id(reply, p["candidates"], reply=True)
-            scope = next((label for label in p.get("scopes", [])
-                          if reply.casefold() in (label.casefold(), label.casefold() + "에서만")), None)
+            scope = match_scope_reply(reply, p.get("scopes", []))
             if p.get("scopes"):
                 number = p["scope_request"] if scope else None
             task = next((t for t in self.open_tasks() if str(t.n) == number), None)
@@ -1245,7 +1322,8 @@ class Agent:
                 if scopes:
                     return self._ask_target({**p, "scopes": scopes, "scope_request": number})
             original = p["text"]
-            interpreted = original + " " + scope if scope else original
+            cleaned = _strip_conflicting_target_city(original, task.title, state)
+            interpreted = cleaned + " " + scope if scope else cleaned
             claims = task.skill.interpret(interpreted, "probe", state, 0)
             answers = self._apply(p["rel"], 1, original, p["n"], task, probed=claims)
             self.pending = None
@@ -1428,7 +1506,11 @@ class Agent:
             with cancel_scope(token):
                 merged, conflicts = merge3(base_state, main_state, branch_state, self._intent_changed, threshold)
                 stale = merged.invalidate_stale_results()
-                to_check = _checks_for_merge(base_state, branch_state, merged, reqs)
+                drift = stale_after_merge(base_state, main_state, branch_state, merged)
+                held_deps = set(merged.dependents(c.id for c in merged.held()))
+                unresolved_stale = bool(stale and set(stale).difference(held_deps))
+                drift_stale = [cid for cid in drift["all"] if cid not in held_deps]
+                to_check = [] if (unresolved_stale or drift_stale) else _checks_for_merge(base_state, branch_state, merged, reqs)
                 checks_disabled = (
                     self._checker is verify.run_check
                     and not (oauth.writes() and verify.checks_allowed())
@@ -1507,8 +1589,26 @@ class Agent:
                     task.verification_status = "stale"
                     self._progressed = True
                     return []
-            if stale and set(stale).difference(merged.dependents(c.id for c in merged.held())):
+            if stale and set(stale).difference(held_deps):
                 return self._stop_incomplete(task, branch_state, _stale_outcome(stale), branch_head)
+            if drift_stale:
+                if task.synced_main_head != main_head:
+                    synced_ids = _sync_drift_to_branch(branch_state, merged, drift_stale)
+                    subject = f"{task.req}: sync main ({', '.join(synced_ids) or self.repo.short(main_head or '')})"
+                    new_branch_head = self.repo.commit_state(task.branch, branch_state, subject, {
+                        "Request": task.req,
+                        "Branch": task.branch,
+                        "Base": self.repo.short(task.base),
+                        "Invalidates": ", ".join(drift_stale),
+                    })
+                    task.synced_main_head = main_head or ""
+                    task.check_blocked = None
+                    self._step(task.branch, subject)
+                    self._progressed = True
+                    _log.info("synced main drift (%s) into %s@%s; invalidated %s",
+                              synced_ids, task.branch, self.repo.short(new_branch_head), drift_stale)
+                    return []
+                return self._stop_incomplete(task, branch_state, _stale_outcome(drift_stale), branch_head)
             failed = [(c, r) for c, r in check_results if not r.ok]
             if failed:
                 payload = [{"id": c.id, "command": r.command, "returncode": r.returncode,
@@ -2188,3 +2288,201 @@ def _conflict_branch(claim: Claim) -> str:
 def _summary(state: State) -> str:
     return ", ".join(f"{c.id}={_short(c.value, 24)} [{c.status}]" for c in state
                      if c.type not in (REQUEST, PROGRESS)) or "none yet"
+
+
+def _task_city_key(title: str, state: State) -> Optional[str]:
+    city_claim = state.get("trip.city")
+    if city_claim is not None and city_claim.value is not None:
+        val = str(city_claim.value).casefold()
+        for ck, cinfo in CITIES.items():
+            if val in {n.casefold() for n in (*cinfo["names"], cinfo["en"], cinfo["ko"])}:
+                return ck
+    low_title = (title or "").casefold()
+    for ck, cinfo in CITIES.items():
+        if any(n in low_title for n in cinfo["names"]):
+            return ck
+    return None
+
+
+def _strip_conflicting_target_city(text: str, title: str, state: State) -> str:
+    if re.search(_LEFT, text.lower()):
+        return text
+    cur_city = _task_city_key(title, state)
+    if not cur_city:
+        return text
+    other_names = [re.escape(n) for ck, cinfo in CITIES.items() if ck != cur_city for n in cinfo["names"]]
+    if not other_names:
+        return text
+    pat = re.compile(
+        r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s+(?:" + "|".join(other_names) + r")"
+        r"(?:\s*(?:출장\s*일정|출장|여행|trip\s*plan|trip))?(?=\s|$)",
+        re.I,
+    )
+    return pat.sub(r"\1", text)
+
+
+def _sync_drift_to_branch(branch_state: State, merged: State, drift_stale: Sequence[str]) -> List[str]:
+    """Copy confirmed upstream drift claims from `merged` into `branch_state` (preserving Progress & Request)
+    and mark `drift_stale` claims INVALID."""
+    stale_set = set(drift_stale)
+    m_targets = merged.dependency_targets()
+    b_targets = branch_state.dependency_targets()
+
+    upstream_merged: set = set()
+    frontier = list(drift_stale)
+    visited = set(drift_stale)
+    while frontier:
+        cur_id = frontier.pop()
+        for st, tgt in ((merged, m_targets), (branch_state, b_targets)):
+            cur = st.get(cur_id)
+            if cur is None:
+                continue
+            for pat in cur.depends_on:
+                for dep_id in tgt(pat):
+                    if dep_id not in visited:
+                        visited.add(dep_id)
+                        upstream_merged.add(dep_id)
+                        frontier.append(dep_id)
+
+    synced: List[str] = []
+    for dep_id in list(branch_state.claims):
+        if dep_id in upstream_merged and merged.get(dep_id) is None:
+            bc = branch_state.get(dep_id)
+            if bc is not None and bc.type not in (REQUEST, PROGRESS) and bc.status != SUPERSEDED:
+                del branch_state.claims[dep_id]
+                synced.append(dep_id)
+
+    for c in merged:
+        if c.type in (REQUEST, PROGRESS) or c.status == SUPERSEDED:
+            continue
+        if c.id in upstream_merged and c.id not in stale_set and c.status == CONFIRMED:
+            bc = branch_state.get(c.id)
+            if bc is None or not c.same(bc):
+                branch_state.put(Claim.from_dict(c.to_dict()))
+                synced.append(c.id)
+
+    for cid in drift_stale:
+        bc = branch_state.get(cid)
+        if bc is not None:
+            bc.status = INVALID
+        else:
+            mc = merged.get(cid)
+            if mc is not None:
+                inv = Claim.from_dict(mc.to_dict())
+                inv.status = INVALID
+                branch_state.put(inv)
+    return synced
+
+
+def preview_branch_merge(
+    repo: Repo,
+    branch: str = "",
+    *,
+    open_branches: Optional[Sequence[str]] = None,
+    pending_steps: bool = False,
+) -> Dict[str, Any]:
+    """Pure read-only 3-way merge preview against `main` without modifying Git refs or calling paid APIs."""
+    main_sha = repo.rev("main")
+    if not main_sha:
+        raise ValueError("missing main branch")
+    want = (branch or "").strip()
+    if want.startswith("-") or any(ch in want for ch in "\r\n\0"):
+        raise ValueError(f"invalid branch {want!r}")
+    if not want:
+        if open_branches is not None:
+            open_list = list(open_branches)
+        else:
+            req_b = [b for b in repo.branches("req/") if len(b.split("/")) == 2 and b.split("/")[1].isdigit()]
+            merged_b = repo.merged_into("main", req_b)
+            open_list = [b for b in sorted(req_b, key=lambda b: int(b.split("/")[1])) if b not in merged_b]
+        if not open_list:
+            raise ValueError("no open request branch to preview")
+        norm = open_list[-1]
+    elif want.isdigit():
+        norm = (f"req/{want}" if repo.rev(f"req/{want}")
+                else (f"cancelled/req/{want}" if repo.rev(f"cancelled/req/{want}") else f"req/{want}"))
+    else:
+        norm = want
+    if norm in ("main", "answers"):
+        raise ValueError(f"cannot preview merge of {norm!r} into main")
+    head_sha = repo.rev(norm)
+    if not head_sha:
+        raise ValueError(f"unknown branch {want!r}")
+
+    base_sha = repo.merge_base("main", head_sha) or ""
+    base_state = repo.read_state(base_sha) if base_sha else State()
+    main_state = repo.read_state(main_sha)
+    branch_state = repo.read_state(head_sha)
+
+    merged, raw_conflicts = merge3(base_state, main_state, branch_state, judge=None)
+    drift = stale_after_merge(base_state, main_state, branch_state, merged)
+    unresolved_stale = merged.stale_results()
+    stale = list(dict.fromkeys([*unresolved_stale, *drift["all"]]))
+    semantic_conflicts = detect_semantic_conflicts(merged)
+
+    added: List[Dict[str, Any]] = []
+    changed: List[Dict[str, Any]] = []
+    stacked_constraints: List[Dict[str, Any]] = []
+    for c in merged:
+        if c.type == PROGRESS:
+            continue
+        old = main_state.get(c.id)
+        if old is None:
+            added.append({
+                "id": c.id, "type": c.type, "value": c.value,
+                "label": c.label, "status": c.status, "from": c.from_,
+            })
+        elif old.value != c.value or old.status != c.status or old.check != c.check:
+            changed.append({
+                "id": c.id, "type": c.type, "label": c.label,
+                "old_value": old.value, "new_value": c.value,
+                "old_status": old.status, "new_status": c.status, "from": c.from_,
+            })
+        bc = branch_state.get(c.id)
+        if c.type == CONSTRAINT and old is not None and bc is not None and old.type == CONSTRAINT and bc.type == CONSTRAINT:
+            b_old = base_state.get(c.id)
+            if not old.same(b_old) and not bc.same(b_old) and old.value != bc.value:
+                stacked_constraints.append({
+                    "id": c.id, "label": c.label,
+                    "ours": old.value, "theirs": bc.value, "value": c.value,
+                })
+
+    conflicts = [
+        {
+            "id": cf.id,
+            "type": cf.theirs.type,
+            "ours": cf.ours.value,
+            "ours_from": cf.ours.from_,
+            "theirs": cf.theirs.value,
+            "theirs_from": cf.theirs.from_,
+            "resolved": cf.resolved,
+        }
+        for cf in raw_conflicts
+    ]
+    branch_issues = branch_state.unresolved_issues()
+    ready_to_merge = (
+        not norm.startswith("cancelled/")
+        and not conflicts
+        and not merged.held()
+        and not stale
+        and not semantic_conflicts
+        and not branch_issues["invalid"]
+        and not branch_issues["in_progress"]
+        and not branch_issues["conflicts"]
+        and not pending_steps
+    )
+    return {
+        "branch": norm,
+        "base": repo.short(base_sha) if base_sha else "",
+        "main": repo.short(main_sha),
+        "head": repo.short(head_sha),
+        "added": added,
+        "changed": changed,
+        "stacked_constraints": stacked_constraints,
+        "conflicts": conflicts,
+        "stale_branch": drift["branch"],
+        "stale_main": drift["main"],
+        "stale": stale,
+        "semantic_conflicts": semantic_conflicts,
+        "ready_to_merge": ready_to_merge,
+    }

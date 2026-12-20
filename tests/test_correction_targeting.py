@@ -180,3 +180,146 @@ class SingleOpenRequest(unittest.TestCase):
                 agent.submit(f"R{task.n}")
                 self.assertIsNone(agent.pending)
                 self.assertEqual("50만원", agent.repo.read_state(task.branch).get("constraint.budget").value)
+
+    def test_ko_kr_locale_withdrawal_and_all_candidates_closed(self):
+        with tempfile.TemporaryDirectory() as path:
+            agent = Agent(path, llm="offline", decision="local", lang="ko_KR")
+            agent.lang = "ko_KR"
+            agent.submit("부산 출장 일정 짜줘")
+            with patch.object(agent.decision, "decide", return_value={
+                    "relation": {"choice": "k3", "confidence": 1.0}}):
+                agent.submit("대구 출장 일정 짜줘")
+            agent.submit("예산은 50만원 이하로")
+            self.assertIsNotNone(agent.pending)
+            withdrawn, = agent.submit("이번 정정은 취소")
+            self.assertEqual(withdrawn.text, "정정을 철회했습니다.")
+            self.assertIsNone(agent.pending)
+
+            # Now enter pending again, close all candidate tasks, and reply: pending must clear
+            agent.submit("예산은 50만원 이하로")
+            self.assertIsNotNone(agent.pending)
+            agent.stop_tasks("all")
+            closed_reply, = agent.submit("R1")
+            self.assertIsNone(agent.pending)
+            self.assertIn("모두 종료", closed_reply.text)
+
+            # Reopening the repo keeps pending cleared and accepts the next turn as a fresh request
+            reopened = Agent(path, llm="offline", decision="local", lang="ko_KR")
+            self.assertIsNone(reopened.pending)
+            reopened.submit("내일 회의 몇 시였지?")
+            self.assertEqual([t.branch for t in reopened.open_tasks()], ["req/5"])
+
+    def test_single_open_request_conflicting_city_or_cancelled_title_asks(self):
+        # 1. Single open Busan trip R1 with conflicting city "R1 대구 ..."
+        with tempfile.TemporaryDirectory() as path:
+            agent = Agent(path, llm="offline", decision="local", lang="ko")
+            agent.submit("부산 출장 일정 짜줘")
+            before_head = agent.repo.rev("req/1")
+            ask, = agent.submit("R1 대구 예산은 50만원 이하로")
+            self.assertIsNotNone(agent.pending)
+            self.assertIn("R1", ask.text)
+            self.assertEqual(agent.repo.rev("req/1"), before_head)
+            self.assertEqual(agent.repo.read_state("req/1").get("trip.city").value, "부산")
+
+            # Confirming R1 applies the budget without overwriting Busan with Daegu
+            agent.submit("R1")
+            self.assertIsNone(agent.pending)
+            st = agent.repo.read_state("req/1")
+            self.assertEqual(st.get("trip.city").value, "부산")
+            self.assertEqual(st.get("constraint.budget").value, "50만원")
+
+        # 2. Cancelled non-trip R1 ("보고서 초안") + single open Busan trip R2, tested across restart
+        with tempfile.TemporaryDirectory() as path:
+            agent = Agent(path, llm="offline", decision="local", lang="ko")
+            agent.submit("분기 보고서 초안 작성")
+            agent.stop_tasks("1")
+            agent.submit("부산 출장 일정 짜줘")
+            agent = Agent(path, llm="offline", decision="local", lang="ko")
+            before_head = agent.repo.rev("req/2")
+            agent.submit("R2 분기 보고서 초안 예산은 50만원 이하로")
+            self.assertIsNotNone(agent.pending)
+            self.assertEqual(agent.repo.rev("req/2"), before_head)
+            agent.submit("이번 정정은 취소")
+            self.assertIsNone(agent.pending)
+            self.assertEqual(agent.repo.rev("req/2"), before_head)
+
+    def test_general_multi_owner_attribute_scopes(self):
+        from goa.ontology import ASSUMPTION, CONFIRMED, DECISION, INVALID, Claim
+        from goa.skills import Skill
+
+        class _ApiTimeoutSkill(Skill):
+            name = "api_timeout"
+            produces = ("api.public", "api.internal")
+
+            def owns(self, text: str) -> bool:
+                t = text.lower()
+                return "api" in t or "타임아웃" in text or "timeout" in t
+
+            def title(self, text: str) -> str:
+                return "API timeout config"
+
+            def interpret(self, text: str, req: str, state, at: int):
+                t = text.lower()
+                m_sec = None
+                import re as _re
+                hit = _re.search(r"(\d+)\s*(?:s|초)", t)
+                if hit:
+                    m_sec = f"{hit.group(1)}s"
+                out = []
+                if m_sec and ("public" in t or "공개" in text):
+                    out.append(Claim("api.public.timeout", ASSUMPTION, m_sec, req,
+                                     label="public API timeout", at=at))
+                elif m_sec and ("internal" in t or "내부" in text):
+                    out.append(Claim("api.internal.timeout", ASSUMPTION, m_sec, req,
+                                     label="internal API timeout", at=at))
+                elif "api" in t and state.get("api.public.timeout") is None:
+                    out.append(Claim("api.public.timeout", ASSUMPTION, "30s", req,
+                                     label="public API timeout", at=at))
+                    out.append(Claim("api.internal.timeout", ASSUMPTION, "30s", req,
+                                     label="internal API timeout", at=at))
+                return out
+
+            def next_step(self, state, req: str, at: int):
+                for cid, dep in (("api.public", "api.public.timeout"), ("api.internal", "api.internal.timeout")):
+                    c = state.get(cid)
+                    if c is not None and c.status != INVALID:
+                        continue
+                    val = state.get(dep).value if state.get(dep) else "30s"
+                    return [Claim(cid, DECISION, f"{cid}={val}", req, CONFIRMED,
+                                  depends_on=[dep], label=cid.replace(".", " "), at=at)]
+                return None
+
+            def pending(self, state):
+                return [cid for cid in self.produces if state.get(cid) is None or state.get(cid).status == INVALID]
+
+        with tempfile.TemporaryDirectory() as folder:
+            agent = Agent(folder, llm="offline", decision="local", lang="ko", skills=[_ApiTimeoutSkill("ko")])
+            agent.submit("공개 API와 내부 API 설정 구현해줘")
+            agent.tick()
+            agent.tick()
+            kept_internal = agent.repo.read_state("req/1").get("api.internal").to_dict()
+            head_before = agent.repo.rev("req/1")
+
+            # Owner omitted -> asks which owner scope to update
+            question, = agent.submit("타임아웃을 10초로 줄여줘")
+            self.assertIsNotNone(agent.pending)
+            self.assertIn("public API", question.text)
+            self.assertIn("internal API", question.text)
+            self.assertEqual(agent.repo.rev("req/1"), head_before)
+
+            # Selecting public API updates only api.public.timeout & api.public
+            agent.submit("public API에서만")
+            self.assertIsNone(agent.pending)
+            agent.tick()
+            st = agent.repo.read_state("req/1")
+            self.assertEqual(st.get("api.public.timeout").value, "10s")
+            self.assertEqual(st.get("api.public").value, "api.public=10s")
+            self.assertEqual(st.get("api.internal").to_dict(), kept_internal)
+
+            # Owner explicitly named -> 0 clarifying questions
+            agent.submit("internal API 타임아웃을 5초로 줄여줘")
+            self.assertIsNone(agent.pending)
+            agent.tick()
+            st2 = agent.repo.read_state("req/1")
+            self.assertEqual(st2.get("api.internal.timeout").value, "5s")
+            self.assertEqual(st2.get("api.internal").value, "api.internal=5s")

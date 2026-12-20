@@ -322,6 +322,8 @@ cyclic, or a confirmed Finding or Decision depends on an invalid or conflicting
 input or an in-progress Finding. The `stale` list identifies those confirmed results. A held conflict
 alone does not fail the audit.
 
+Pass `--redundant` with `--audit` (`goa state --repo PATH --audit --redundant`) to include redundant transitive `depends_on` edges while keeping the default `--audit` schema unchanged when omitted. Use `goa state --repo PATH --merge-preview req/1 [--json]` to preview a branch's 3-way merge into `main` (added and changed claims, stacked constraints, conflicts, cross-branch stale results, and merge readiness) without moving Git refs or calling paid APIs, and `goa state --repo PATH --impact CLAIM_ID [--ref REF] [--json]` to trace upstream causes, provenance, history, and downstream dependents (exiting with status 1 when the claim is missing). Over `goa serve`, `{"type": "preview_merge", "branch": "req/1"}` and `{"type": "impact", "claim_id": "plan.hotel", "ref": "main"}` emit `merge_preview` and `impact` events.
+
 ## Terminal UI
 
 `goa` on a terminal opens a React UI built with [Ink](https://github.com/vadimdemedes/ink), the approach Claude Code takes. It runs the engine as a child process and draws what the engine reports.

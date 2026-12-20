@@ -789,10 +789,19 @@ def cmd_log(args) -> int:
 
 
 def cmd_state(args) -> int:
-    from .agent import DEFAULT_POLICY, _policy
+    from .agent import DEFAULT_POLICY, _policy, preview_branch_merge
     repo = _existing_repo(args.repo)
     if repo is None or (not args.audit and not repo.rev("main")):
         print(f"goa state: no conversation repository at {args.repo}", file=sys.stderr)
+        return 1
+    redundant = bool(getattr(args, "redundant", False))
+    merge_preview = getattr(args, "merge_preview", None)
+    impact = getattr(args, "impact", None)
+    if redundant and not args.audit:
+        print("goa state: --redundant requires --audit", file=sys.stderr)
+        return 1
+    if sum([bool(args.audit), merge_preview is not None, bool(impact)]) > 1:
+        print("goa state: --audit, --merge-preview, and --impact are mutually exclusive", file=sys.stderr)
         return 1
     refs = args.ref or ["main"]
     if args.history is not None and (not args.audit or args.history < 1):
@@ -800,63 +809,120 @@ def cmd_state(args) -> int:
         return 1
     if args.audit:
         from .snapshot_audit import audit_snapshots
-        rows = audit_snapshots(repo, refs, args.history)
+        rows = audit_snapshots(repo, refs, args.history, include_redundant=redundant)
         if args.json:
             print(json.dumps(rows, ensure_ascii=False))
         else:
             for row in rows:
-                detail = row.get("error") or f"missing={row['missing']} cycles={row['cycles']} held={row['held']} stale={row['stale']}"
+                if row.get("error"):
+                    detail = row["error"]
+                elif redundant:
+                    detail = (f"missing={row['missing']} cycles={row['cycles']} "
+                              f"redundant={row['redundant']} held={row['held']} stale={row['stale']}")
+                else:
+                    detail = f"missing={row['missing']} cycles={row['cycles']} held={row['held']} stale={row['stale']}"
                 print(f"{row['ref']} {row['sha'] or '-'} {detail}")
         return int(any(not row["ok"] for row in rows))
-    if len(refs) > 1:
-        print("goa state: repeated --ref requires --audit", file=sys.stderr)
-        return 1
-    ref = refs[0] or "main"
-    if ref.startswith("-"):
-        print(f"goa state: invalid ref {ref!r}", file=sys.stderr)
-        return 1
-    try:
-        sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
-    except RuntimeError:
-        print(f"goa state: unknown ref {ref!r} in {args.repo}", file=sys.stderr)
-        return 1
-    state = repo.read_state(sha)
-    try:
-        pol_text = repo.git("show", f"{sha}:policy.yaml")
-    except RuntimeError:
-        pol_text = DEFAULT_POLICY
-    policy = _policy(pol_text)
-    req_branches = sorted(repo.branches("req/"))
-    open_b = [b for b in req_branches if not repo.is_ancestor(b, "main")]
-    merged_b = [b for b in req_branches if repo.is_ancestor(b, "main")]
-    cancelled_b = sorted(repo.branches("cancelled/"))
-    if args.json:
-        print(json.dumps({
-            "ref": ref,
-            "sha": sha,
-            "short": repo.short(sha),
-            "policy": policy,
-            "branches": {"open": open_b, "merged": merged_b, "cancelled": cancelled_b},
-            "claims": [c.to_dict() for c in state],
-        }, ensure_ascii=False))
+    with repo.reading():
+        if merge_preview is not None:
+            if args.ref:
+                print("goa state: --merge-preview does not take --ref", file=sys.stderr)
+                return 1
+            try:
+                info = preview_branch_merge(repo, merge_preview)
+            except ValueError as e:
+                print(f"goa state: {e}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(info, ensure_ascii=False))
+                return 0
+            ready_lbl = "ready" if info["ready_to_merge"] else "blocked"
+            print(_c("1", f"Merge preview {info['branch']}@{info['head']} -> main@{info['main']}")
+                  + _c("2", f"  (base {info['base'] or '-'}, {ready_lbl})"))
+            print(f"  added: {[c['id'] for c in info['added']]}")
+            print(f"  changed: {[c['id'] for c in info['changed']]}")
+            if info["stacked_constraints"]:
+                print(f"  stacked_constraints: {[c['id'] for c in info['stacked_constraints']]}")
+            if info["conflicts"]:
+                print(f"  conflicts: {[c['id'] for c in info['conflicts']]}")
+            if info["stale"]:
+                print(f"  stale: {info['stale']} (branch={info['stale_branch']}, main={info['stale_main']})")
+            if info["semantic_conflicts"]:
+                print(f"  semantic_conflicts: {info['semantic_conflicts']}")
+            return 0
+        if len(refs) > 1:
+            print("goa state: repeated --ref requires --audit", file=sys.stderr)
+            return 1
+        ref = refs[0] or "main"
+        if ref.startswith("-") or any(ch in ref for ch in "\r\n\0"):
+            print(f"goa state: invalid ref {ref!r}", file=sys.stderr)
+            return 1
+        sha = repo.rev(ref)
+        if not sha:
+            try:
+                sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
+            except RuntimeError:
+                print(f"goa state: unknown ref {ref!r} in {args.repo}", file=sys.stderr)
+                return 1
+        state = repo.read_state(sha)
+        if impact:
+            trace = state.trace_causes(impact)
+            payload = {"ref": ref, "sha": sha, "short": repo.short(sha), **trace}
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+                return 0 if trace["found"] else 1
+            if not trace["found"]:
+                print(f"goa state: claim {impact!r} not found at {ref}@{repo.short(sha)}", file=sys.stderr)
+                return 1
+            print(_c("1", f"Impact {trace['id']}@{ref} ({repo.short(sha)})")
+                  + f"  [{trace['status']}] {trace['type']} = {trace['value']!r}")
+            if trace.get("from"):
+                prov = f"from {trace['from']}"
+                if trace.get("corrects"):
+                    prov += f" (corrects {trace['corrects']}, prev={trace.get('prev')!r})"
+                print(f"  provenance: {prov}")
+            print(f"  upstream: {', '.join(trace['upstream']) or 'none'}")
+            print(f"  downstream: {', '.join(trace['downstream']) or 'none'}")
+            if trace["history"]:
+                print(f"  history: {[h['id'] for h in trace['history']]}")
+            return 0
+        try:
+            pol_text = repo.show(sha, "policy.yaml")
+        except RuntimeError:
+            pol_text = DEFAULT_POLICY
+        policy = _policy(pol_text)
+        req_branches = sorted(repo.branches("req/"))
+        merged_set = repo.merged_into("main", req_branches)
+        open_b = [b for b in req_branches if b not in merged_set]
+        merged_b = [b for b in req_branches if b in merged_set]
+        cancelled_b = sorted(repo.branches("cancelled/"))
+        if args.json:
+            print(json.dumps({
+                "ref": ref,
+                "sha": sha,
+                "short": repo.short(sha),
+                "policy": policy,
+                "branches": {"open": open_b, "merged": merged_b, "cancelled": cancelled_b},
+                "claims": [c.to_dict() for c in state],
+            }, ensure_ascii=False))
+            return 0
+        print(_c("1", f"State {ref}@{repo.short(sha)}") + _c("2", f"  policy: relation_confidence={policy['relation_confidence']}, intent_change={policy['intent_change']}"))
+        print(_c("2", f"Branches  open: {', '.join(open_b) or 'none'} · cancelled: {', '.join(cancelled_b) or 'none'}"))
+        claims = list(state)
+        print(_c("1", f"Claims ({len(claims)})"))
+        colors = {"confirmed": "32", "in_progress": "33", "invalid": "31", "superseded": "2", "conflict": "1;31"}
+        for c in claims:
+            st = _c(colors.get(c.status, "0"), f"[{c.status}]".ljust(13))
+            meta = [f"from {c.from_}"] if c.from_ else []
+            if c.depends_on:
+                meta.append(f"depends_on: {', '.join(c.depends_on)}")
+            if c.corrects:
+                meta.append(f"corrects {c.corrects} (was {c.prev!r})")
+            if c.alternatives:
+                meta.append(f"alternatives: {c.alternatives!r}")
+            tail = _c("2", f"  ({'; '.join(meta)})") if meta else ""
+            print(f"  {st} {c.type:<11} {c.id} = {c.value!r}{tail}")
         return 0
-    print(_c("1", f"State {ref}@{repo.short(sha)}") + _c("2", f"  policy: relation_confidence={policy['relation_confidence']}, intent_change={policy['intent_change']}"))
-    print(_c("2", f"Branches  open: {', '.join(open_b) or 'none'} · cancelled: {', '.join(cancelled_b) or 'none'}"))
-    claims = list(state)
-    print(_c("1", f"Claims ({len(claims)})"))
-    colors = {"confirmed": "32", "in_progress": "33", "invalid": "31", "superseded": "2", "conflict": "1;31"}
-    for c in claims:
-        st = _c(colors.get(c.status, "0"), f"[{c.status}]".ljust(13))
-        meta = [f"from {c.from_}"] if c.from_ else []
-        if c.depends_on:
-            meta.append(f"depends_on: {', '.join(c.depends_on)}")
-        if c.corrects:
-            meta.append(f"corrects {c.corrects} (was {c.prev!r})")
-        if c.alternatives:
-            meta.append(f"alternatives: {c.alternatives!r}")
-        tail = _c("2", f"  ({'; '.join(meta)})") if meta else ""
-        print(f"  {st} {c.type:<11} {c.id} = {c.value!r}{tail}")
-    return 0
 
 
 def _ago(seconds: float) -> str:
@@ -1013,6 +1079,11 @@ def main(argv=None) -> int:
     st.add_argument("--repo", default=".goa")
     st.add_argument("--history", type=int, help="audit up to N first-parent commits, newest first")
     st.add_argument("--audit", action="store_true", help="audit dependencies at each requested ref")
+    st.add_argument("--redundant", action="store_true", help="include redundant transitive edges in --audit")
+    st.add_argument("--merge-preview", nargs="?", const="", default=None, metavar="BRANCH",
+                    help="preview 3-way merge of a request branch into main without changing Git refs")
+    st.add_argument("--impact", metavar="CLAIM_ID",
+                    help="trace upstream causes, provenance, and downstream impact of a claim")
     st.add_argument("--ref", action="append", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)

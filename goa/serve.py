@@ -8,6 +8,8 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "tools"}                      active built-in tools, MCP servers, write mode, and guard state
     {"type": "branches"}                   main, open req/*, and cancelled/* branches with head subjects
     {"type": "diff", "ref": ""}            structured claim diff for a branch against base (or latest main commit)
+    {"type": "preview_merge", "branch": "..."}  read-only 3-way merge preview against main (emits merge_preview)
+    {"type": "impact", "claim_id": "...", "ref": "main"}  upstream causes, provenance, and downstream impact (emits impact)
     {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
     {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
@@ -338,6 +340,37 @@ class Server:
                 self.ev.emit("error", message=str(e))
                 return True
             self.ev.emit("diff", **info)
+        elif kind == "preview_merge":
+            branch = str(cmd.get("branch") or "")
+            try:
+                info = self.agent.preview_merge(branch)
+            except ValueError as e:
+                self.ev.emit("error", message=str(e))
+                return True
+            self.ev.emit("merge_preview", **info)
+        elif kind == "impact":
+            claim_id = str(cmd.get("claim_id") or "").strip()
+            if not claim_id:
+                self.ev.emit("error", message="missing claim_id")
+                return True
+            ref = str(cmd.get("ref") or "main").strip()
+            if ref.startswith("-") or any(ch in ref for ch in "\r\n\0"):
+                self.ev.emit("error", message=f"invalid ref {ref!r}")
+                return True
+            with self.agent.lock, self.agent.repo.reading():
+                sha = self.agent.repo.rev(ref)
+                if not sha:
+                    try:
+                        sha = self.agent.repo.git("rev-parse", "-q", "--verify",
+                                                  f"{self.agent.repo._ref(ref)}^{{commit}}")
+                    except RuntimeError:
+                        self.ev.emit("error", message=f"unknown ref {ref!r}")
+                        return True
+                trace = dict(self.agent.repo.read_state(sha).trace_causes(claim_id))
+                short = self.agent.repo.short(sha)
+            if "type" in trace:
+                trace["claim_type"] = trace.pop("type")
+            self.ev.emit("impact", ref=ref, sha=sha, short=short, **trace)
         elif kind in ("stop", "cancel"):
             branch = str(cmd.get("branch") or "")
             with self.inbox.message():

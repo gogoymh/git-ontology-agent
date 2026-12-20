@@ -172,6 +172,51 @@ class Serve(Case):
         events = self.piped([])
         self.assertEqual((events[0]["llm"], events[0]["decision"]), ("offline", "local/heuristic"))
 
+    def test_preview_merge_and_impact_events_leave_git_refs_unchanged(self):
+        from goa.agent import Agent
+        from goa.ontology import CONSTRAINT, Claim
+
+        conv = os.path.join(self.tmp, "conv")
+        agent = Agent(conv, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        for _ in range(4):
+            agent.tick()  # finish steps on req/1 without merging yet
+        # Hold req/1 with a pending target clarification so serve's background worker does not tick req/1
+        agent.submit("R99 keep the budget under 400,000 won")
+        self.assertIsNotNone(agent.pending)
+        main_state = agent.repo.read_state("main")
+        main_state.put(Claim("constraint.budget", CONSTRAINT, "₩500,000", "req.9", label="budget", at=99))
+        agent.repo.commit_state("main", main_state, "budget on main", {})
+        refs_before = agent.repo.git("show-ref")
+
+        events = self.piped([
+            json.dumps({"type": "preview_merge", "branch": "req/1"}),
+            json.dumps({"type": "preview_merge", "branch": "req/99"}),
+            json.dumps({"type": "impact", "claim_id": "plan.hotel", "ref": "req/1"}),
+            json.dumps({"type": "impact", "claim_id": "missing.claim", "ref": "main"}),
+            json.dumps({"type": "impact", "claim_id": "plan.hotel", "ref": "--bad"}),
+            json.dumps({"type": "quit"}),
+        ], "--llm", "offline", "--decision", "local")
+
+        preview = next(e for e in events if e["type"] == "merge_preview")
+        self.assertEqual(preview["branch"], "req/1")
+        self.assertFalse(preview["ready_to_merge"])
+        self.assertIn("plan.hotel", preview["stale_branch"])
+        self.assertIn("plan.hotel", preview["stale"])
+
+        impacts = [e for e in events if e["type"] == "impact"]
+        self.assertEqual(len(impacts), 2)
+        self.assertTrue(impacts[0]["found"])
+        self.assertEqual(impacts[0]["id"], "plan.hotel")
+        self.assertIn("hotel.candidates", impacts[0]["upstream"])
+        self.assertIn("plan.total", impacts[0]["downstream"])
+        self.assertFalse(impacts[1]["found"])
+
+        errors = [e["message"] for e in events if e["type"] == "error"]
+        self.assertTrue(any("unknown branch" in m for m in errors), errors)
+        self.assertTrue(any("invalid ref" in m for m in errors), errors)
+        self.assertEqual(agent.repo.git("show-ref"), refs_before)
+
 
 class Stub:
     """What `Server` reads from an agent, with no request open."""
