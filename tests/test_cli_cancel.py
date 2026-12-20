@@ -562,9 +562,12 @@ class ScopedAndLifecycleCancel(_CLIBase):
         out_buf = io.StringIO()
         with contextlib.redirect_stdout(out_buf):
             rc = cli.main(["state", "--repo", repo_dir, "--safety", "--json"])
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
         report = json.loads(out_buf.getvalue())
-        self.assertTrue(report["ok"])
+        self.assertFalse(report["ok"])
+        self.assertIn(["plan.hotel", "constraint.budget"], report["missing"])
+        self.assertEqual(report["cycles"], [])
+        self.assertEqual(report["stale"], [])
         self.assertIn("trip.city", report["assumptions"]["counterfactual_impact"])
 
 

@@ -872,6 +872,8 @@ def cmd_state(args) -> int:
                 print(_c("1", f"Safety audit {ref}@{sha}") + _c("2", f"  ({verdict})"))
                 print(f"  semantic_conflicts: {row['semantic_conflicts']}")
                 print(f"  unresolved: {row['unresolved']}")
+                for field in ("missing", "cycles", "stale"):
+                    print(f"  {field}: {json.dumps(row[field], ensure_ascii=False)}")
                 assump = row["assumptions"]
                 print(f"  low_confidence: {assump['low_confidence']}")
                 print(f"  missing_required: {assump['missing_required']}")
@@ -1139,7 +1141,7 @@ def main(argv=None) -> int:
     st.add_argument("--impact", metavar="CLAIM_ID",
                     help="trace upstream causes, provenance, and downstream impact of a claim")
     st.add_argument("--safety", action="store_true",
-                    help="audit semantic conflicts, counterfactual assumption impact, and unresolved issues")
+                    help="audit dependencies, semantic conflicts, counterfactual assumption impact, and unresolved issues")
     st.add_argument("--ref", action="append", help="branch or commit sha to inspect (default: main)")
     st.add_argument("--json", action="store_true", help="machine-readable JSON")
     st.set_defaults(fn=cmd_state)

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
@@ -160,6 +161,65 @@ class SnapshotAudit(unittest.TestCase):
                 self.assertEqual(assumptions["low_confidence"][0]["confidence"], 0.8)
             self.assertEqual((repo.git("show-ref"), repo.git("rev-list", "--all")), before)
 
+    def test_safety_dependency_diagnostics_at_public_entry_points(self):
+        from tests.test_mcp import handshake, tool
+
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            repo.ensure_main()
+            cases = [
+                ("missing", [Claim("hotel", "Finding", depends_on=["budget"])],
+                 [["hotel", "budget"]]),
+                ("cycles", [Claim("hotel", "Finding", depends_on=["total"]),
+                            Claim("total", DECISION, depends_on=["hotel"])],
+                 [["hotel", "total", "hotel"]]),
+                ("stale", [Claim("budget", "Constraint", status="invalid"),
+                           Claim("hotel", "Finding", depends_on=["budget"]),
+                           Claim("total", DECISION, depends_on=["hotel"])],
+                 ["hotel", "total"]),
+            ]
+            reports = []
+            for field, claims, expected in cases:
+                repo.commit_state("main", State(claims), field, {})
+            before = repo.git("show-ref")
+            for i, (field, _, expected) in enumerate(cases):
+                ref = f"main~{2 - i}"
+                args = ["state", "--repo", path, "--safety", "--ref", ref]
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(main([*args, "--json"]), 1)
+                report = json.loads(output.getvalue())
+                self.assertFalse(report["ok"])
+                self.assertEqual(report[field], expected)
+                reports.append(report)
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main(args), 1)
+                self.assertIn(f"{field}: {json.dumps(expected)}", output.getvalue())
+
+            call = dict(history=4)
+            for command, messages in (
+                ("serve", [dict(type="safety_audit", **call), dict(type="quit")]),
+                ("mcp", handshake() + [tool(1, "goa_safety_audit", **call)]),
+            ):
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
+                env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(path, "config"))
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-m", "goa", command, "--repo", path,
+                     "--llm", "offline", "--decision", "local"],
+                    text=True, input="".join(json.dumps(msg) + "\n" for msg in messages),
+                    capture_output=True, env=env, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                replies = [json.loads(line) for line in proc.stdout.splitlines()]
+                batch = (next(event for event in replies if event["type"] == "safety_audit")
+                         if command == "serve" else replies[-1]["result"]["structuredContent"])
+                self.assertFalse(batch["ok"])
+                self.assertEqual(len(batch["rows"]), 4)
+                for row, expected in zip(batch["rows"], reversed(reports)):
+                    self.assertEqual(row, dict(expected, ref="main"))
+                self.assertTrue(batch["rows"][-1]["ok"])
+            self.assertEqual(repo.git("show-ref"), before)
+
     def test_stale_result(self):
         with tempfile.TemporaryDirectory() as path:
             repo = Repo(path)
@@ -250,6 +310,92 @@ class SnapshotAudit(unittest.TestCase):
             self.assertFalse(failed["ok"])
             self.assertTrue(failed["error"])
             self.assertTrue(passed["ok"])
+
+    def test_safety_batch_transport_and_process_cleanup(self):
+        with tempfile.TemporaryDirectory() as path:
+            # Control Git's batch protocol without spawning thousands of fixture commits.
+            git = os.path.join(path, "git")
+            with open(git, "w", encoding="utf-8") as script:
+                script.write("#!/usr/bin/env python3\n")
+                script.write(textwrap.dedent(r"""
+                    import os
+                    import sys
+                    import time
+
+                    mode = os.environ["SNAPSHOT_TEST_MODE"]
+                    command = sys.argv[-1]
+                    state = b"# Git Ontology Agent state: one claim per line\n"
+                    if command == "--batch-check":
+                        for name in sys.stdin:
+                            if ":state.yaml" in name:
+                                print(name.split(":")[0], "blob", len(state))
+                            elif name.startswith("refs/heads/"):
+                                print(f"{int(name.split('/')[2].split('^')[0]):064x}", "commit 0")
+                            else:
+                                print(name.rstrip(), "missing")
+                    else:
+                        # Fill a conventional stderr pipe before consuming stdin.
+                        sys.stderr.write("x" * (256 * 1024) + "\n")
+                        sys.stderr.flush()
+                        for i, oid in enumerate(sys.stdin.buffer):
+                            out = sys.stdout.buffer
+                            out.write(oid.strip() + f" blob {len(state)}\n".encode())
+                            if mode == "truncated":
+                                break
+                            out.write(state + b"\n")
+                            out.flush()
+                            if mode == "exit" and i == 0:
+                                sys.exit("simulated Git failure")
+                            if mode == "abort":
+                                time.sleep(60)
+                """))
+            os.chmod(git, 0o755)
+            harness = textwrap.dedent("""
+                import os
+                import subprocess
+                from types import SimpleNamespace
+                from unittest.mock import patch
+
+                from goa.snapshot_audit import safety_snapshots
+                from goa.ontology import State
+
+                original = subprocess.Popen
+                children = []
+
+                def remember(*args, **kwargs):
+                    proc = original(*args, **kwargs)
+                    if args[0][-1] == "--batch":
+                        children.append(proc)
+                    return proc
+
+                mode = os.environ["SNAPSHOT_TEST_MODE"]
+                repo = SimpleNamespace(path=os.getcwd(), short=lambda sha: sha[:7])
+                refs = [str(i) for i in range(1, 1501)] if mode == "success" else ["1", "2"]
+                with patch("subprocess.Popen", side_effect=remember):
+                    if mode == "abort":
+                        with patch.object(State, "from_yaml", side_effect=RuntimeError("aborted audit")):
+                            rows = safety_snapshots(repo, refs)
+                    else:
+                        rows = safety_snapshots(repo, refs)
+                assert len(children) == 1 and children[0].returncode is not None
+                assert len(rows) == len(refs)
+                assert [row["ref"] for row in rows] == refs
+                assert [row["sha"] for row in rows] == [f"{int(ref):064x}" for ref in refs]
+                if mode == "success":
+                    assert all(row["ok"] for row in rows)
+                else:
+                    error = {"exit": "simulated Git failure", "abort": "aborted audit",
+                             "truncated": "invalid Git blob length"}[mode]
+                    assert all(not row["ok"] and row["error"].endswith(error) for row in rows)
+                    assert all("semantic_conflicts" not in row for row in rows)
+            """)
+            for mode in ("success", "exit", "truncated", "abort"):
+                with self.subTest(mode=mode):
+                    env = dict(os.environ, PATH=path + os.pathsep + os.environ["PATH"],
+                               SNAPSHOT_TEST_MODE=mode)
+                    run = subprocess.run([sys.executable, "-c", harness], env=env,
+                                         capture_output=True, text=True, timeout=10)
+                    self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_history_git_process_budget(self):
         with tempfile.TemporaryDirectory() as path:

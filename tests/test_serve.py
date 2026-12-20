@@ -284,8 +284,10 @@ class Serve(Case):
 
         conv = os.path.join(self.tmp, "conv")
         agent = Agent(conv, llm="offline", decision="local", lang="en")
-        agent.submit("Plan my Busan business trip next week")
-        agent.run()
+        agent.repo.commit_state("main", State([
+            Claim("trip.city", ASSUMPTION, "Busan", "req.1", evidence="user", confidence=0.95),
+            Claim("plan.train", DECISION, "08:00 KTX", "req.1", depends_on=["trip.city"]),
+        ]), "clean fixture", {})
 
         agent.repo.branch("check/unsafe", "main")
         agent.repo.commit_state("check/unsafe", State([
