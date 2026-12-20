@@ -153,7 +153,8 @@ FAKE_HARNESS = """
 import argparse, json, os, sys
 from pathlib import Path
 sys.path.insert(0, {real!r})
-from benchmark import compare_results  # noqa: F401  (bench_watch loads it from here)
+if __name__ != "__main__":  # bench_watch loads compare_results from here; a harness run never needs it (or goa)
+    from benchmark import compare_results  # noqa: F401
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()

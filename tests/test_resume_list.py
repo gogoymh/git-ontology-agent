@@ -24,13 +24,13 @@ class ResumeList(unittest.TestCase):
                     "GOA_CONVERSATIONS": os.path.join(self.tmp, "conversations.json"), "PYTHONPATH": str(ROOT)}
         self.env.pop("GOA_LLM", None)
 
-    def goa(self, *args, stdin=""):
+    def goa(self, *args, stdin="", env=None):
         return subprocess.run([sys.executable, "-m", "goa", *args], input=stdin, capture_output=True, text=True,
-                              env=self.env, cwd=self.tmp, timeout=60)
+                              env={**self.env, **(env or {})}, cwd=self.tmp, timeout=60)
 
-    def ask(self, name, message):
+    def ask(self, name, message, env=None):
         repo = os.path.join(self.tmp, name, ".goa")
-        res = self.goa("ask", "--repo", repo, "--llm", "offline", "--decision", "local", message)
+        res = self.goa("ask", "--repo", repo, "--llm", "offline", "--decision", "local", message, env=env)
         self.assertEqual(res.returncode, 0, res.stderr)
         return repo
 
@@ -40,8 +40,10 @@ class ResumeList(unittest.TestCase):
         return json.loads(res.stdout)["conversations"]
 
     def test_lists_answered_conversations_newest_first_without_the_open_one(self):
-        a = self.ask("a", "Plan my Busan business trip next week")
-        time.sleep(1.1)  # commit times are in seconds
+        # commit times are in seconds: the first conversation is answered an hour earlier instead of a sleep
+        hour_ago = "@%d +0000" % (int(time.time()) - 3600)
+        a = self.ask("a", "Plan my Busan business trip next week",
+                     env={"GIT_COMMITTER_DATE": hour_ago, "GIT_AUTHOR_DATE": hour_ago})
         b = self.ask("b", "By the way, what time is tomorrow's meeting?")
         os.makedirs(os.path.join(self.tmp, "never"))
         rows = self.listed()

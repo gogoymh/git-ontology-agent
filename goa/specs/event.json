@@ -1,0 +1,42 @@
+{
+  "name": "event",
+  "title": {"en": "Event preparation", "ko": "행사 준비"},
+  "triggers": ["event", "workshop", "offsite", "행사", "워크숍"],
+  "inputs": [
+    {"id": "event.guests", "type": "Constraint", "label": {"en": "guests", "ko": "참석 인원"}, "default": 40,
+     "parse": "number", "keywords": ["guests", "guest", "people", "attendees", "명", "인원"]},
+    {"id": "event.venue", "type": "Assumption", "label": {"en": "venue", "ko": "장소"}, "default": "Hall A",
+     "parse": "choice", "options": ["Hall A", "Rooftop", "Online"]},
+    {"id": "event.budget", "type": "Constraint", "label": {"en": "budget", "ko": "예산"}, "default": 3000000,
+     "parse": "number", "keywords": ["budget", "won", "예산", "원"]}
+  ],
+  "claims": [
+    {"id": "venue.capacity", "type": "Finding", "label": {"en": "venue capacity", "ko": "수용 인원"},
+     "depends_on": ["event.venue"],
+     "value": {"lookup": {"ref": "event.venue"}, "table": {"Hall A": 80, "Rooftop": 50, "Online": 500}, "default": 0}},
+    {"id": "venue.fee", "type": "Finding", "label": {"en": "venue fee", "ko": "대관료"},
+     "depends_on": ["event.venue"],
+     "value": {"lookup": {"ref": "event.venue"}, "table": {"Hall A": 800000, "Rooftop": 1200000, "Online": 100000},
+               "default": 0}},
+    {"id": "catering.cost", "type": "Finding", "label": {"en": "catering", "ko": "케이터링"},
+     "depends_on": ["event.guests"],
+     "value": {"mul": [{"ref": "event.guests"}, 25000]}},
+    {"id": "swag.kits", "type": "Decision", "label": {"en": "welcome kits", "ko": "웰컴 키트"},
+     "depends_on": ["event.guests"],
+     "value": {"format": "{n} welcome kits", "args": {"n": {"ref": "event.guests"}}}},
+    {"id": "event.fit", "type": "Decision", "label": {"en": "seating", "ko": "좌석"},
+     "depends_on": ["event.guests", "event.venue", "venue.capacity"],
+     "value": {"if": [{"lte": [{"ref": "event.guests"}, {"ref": "venue.capacity"}]},
+                      {"format": "{g} guests fit {v} ({c} seats)",
+                       "args": {"g": {"ref": "event.guests"}, "v": {"ref": "event.venue"}, "c": {"ref": "venue.capacity"}}},
+                      {"format": "{g} guests do not fit {v} ({c} seats)",
+                       "args": {"g": {"ref": "event.guests"}, "v": {"ref": "event.venue"}, "c": {"ref": "venue.capacity"}}}]}},
+    {"id": "event.total", "type": "Decision", "label": {"en": "total", "ko": "합계"},
+     "depends_on": ["catering.cost", "venue.fee", "event.budget"],
+     "value": {"format": "₩{t} ({w} the ₩{b} budget)",
+               "args": {"t": {"sum": [{"ref": "catering.cost"}, {"ref": "venue.fee"}]},
+                        "w": {"if": [{"lte": [{"sum": [{"ref": "catering.cost"}, {"ref": "venue.fee"}]},
+                                              {"ref": "event.budget"}]}, "within", "over"]},
+                        "b": {"ref": "event.budget"}}}}
+  ]
+}

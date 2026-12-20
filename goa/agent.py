@@ -31,6 +31,7 @@ from .review import IndependentReviewer, PerfAnalyzer, compare_images
 from .runtime import ArtifactCache, CostTracker, ModelRouter, ParallelScheduler, UserModelPolicy
 from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancelled_context,
                      redact_claim_secrets, redact_secrets, scan_secrets)
+from . import gitstore
 from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
@@ -40,6 +41,7 @@ from .respond import Responder
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
                      workspace)
+from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
@@ -112,6 +114,20 @@ class Agent:
         # on_progress(branch, text) fires while a sign-in CLI streams live output during a step.
         # All are set once the repo is open: what opening writes is read as history, never announced.
         self.on_answer = self.on_step = self.on_progress = None
+        # one writer at a time across processes: the file lock in the conversation folder, taken before the
+        # repository is even created (two first runs would both initialize it otherwise)
+        self.lock = ConversationLock(repo, gitstore.writes, self._reload, self._hold_refs)
+        self.lock.acquire()
+        try:
+            self._open(repo, llm, decision, lang, skills, checker)
+        finally:
+            self.lock.release()
+        self.on_answer, self.on_step, self.on_progress = on_answer, on_step, on_progress
+        _log.info("agent ready repo=%s llm=%s decision=%s lang=%s open=%d", self.repo.path, self.llm.name,
+                  self.decision.name, self.lang, len(self.open_tasks()))
+
+    def _open(self, repo: str, llm: Union[str, LLM], decision: Union[str, DecisionModel], lang: str,
+              skills: Optional[List[Skill]], checker: Optional[verify.Checker]) -> None:
         self.repo = Repo(repo)
         self._checker: verify.Checker = checker or verify.run_check
         self._check_cwd = workspace(repo) or os.path.abspath(repo)
@@ -138,9 +154,47 @@ class Agent:
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
+        self.pending: Optional[Dict[str, Any]] = None
+        self._incoming: Optional[Tuple[str, str]] = None
+        self._progressed = False
+        self._last_start_text = ""
+        self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
+        self._answering = 0    # merge answers currently being written outside self.lock
+        self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
+        self.answers: List[Answer] = []
+        self._load()
+
+    def _hold_refs(self, held: bool) -> None:
+        repo = getattr(self, "repo", None)
+        if repo is not None:
+            repo.hold_refs(held)
+
+    def _reload(self) -> None:
+        """Another process wrote this conversation since this one let go of the lock: rebuild the open tasks,
+        request counter, clock and pending question from git, as a restart would."""
+        if getattr(self, "repo", None) is None:
+            return
+        old = {t.n: t for t in self.tasks}
+        self.tasks = []
+        self._unopened = []
+        said = (self.on_answer, self.on_step, self.on_progress)
+        self.on_answer = self.on_step = self.on_progress = None  # what reloading writes is history, not news
+        try:
+            self._load()
+        finally:
+            self.on_answer, self.on_step, self.on_progress = said
+        for t in self.tasks:  # what git does not keep (interims said so far) carries over for the same request
+            prev = old.get(t.n)
+            if prev is not None and prev.branch == t.branch:
+                t.interims = prev.interims
+                t.last_interim = prev.last_interim
+        _log.info("reloaded conversation %s: next request %d, %d open", self.repo.path, self.n + 1,
+                  len(self.open_tasks()))
+
+    def _load(self) -> None:
         self.repo.pack_loose(opening=True)  # a long conversation's loose objects go into a pack before they are read
         # reopening reads refs, loose and packed objects in Python; a pack Python cannot read shares one git process
-        self.pending: Optional[Dict[str, Any]] = None
+        self.pending = None
         with self.repo.reading():
             self.repo.ensure_main(DEFAULT_POLICY)
             self.policy = _policy(self._read_policy())
@@ -154,18 +208,7 @@ class Agent:
                          [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
             self.clock = max((st.clock() for st in states), default=0)
             self.pending = self._restore_pending(answered)
-        self._incoming: Optional[Tuple[str, str]] = None
-        self._progressed = False
-        self._last_start_text = ""
-        self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
-        self._answering = 0    # merge answers currently being written outside self.lock
-        self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
-        self.answers: List[Answer] = []
-        self.lock = threading.RLock()
         self._close_unopened(answered)
-        self.on_answer, self.on_step, self.on_progress = on_answer, on_step, on_progress
-        _log.info("agent ready repo=%s llm=%s decision=%s lang=%s open=%d", self.repo.path, self.llm.name,
-                  self.decision.name, self.lang, len(self.open_tasks()))
 
     # --- public -------------------------------------------------------------------
     def clear(self) -> str:
@@ -649,7 +692,12 @@ class Agent:
 
         Model calls (`run_step`, merge conflict checks, answer prose) run outside `self.lock` so a user
         message sent mid-work (`submit`) is handled at once instead of waiting for the step to finish.
-        Commits re-acquire `self.lock` and discard any result whose branch or conversation moved meanwhile."""
+        Commits re-acquire `self.lock` and discard any result whose branch or conversation moved meanwhile.
+        The conversation's file lock stays held for the whole tick, so no other process writes in between."""
+        with self.lock.hold():
+            return self._tick(recheck)
+
+    def _tick(self, recheck: bool) -> List[Answer]:
         with self.lock:
             self._progressed = False
             gen = self._gen

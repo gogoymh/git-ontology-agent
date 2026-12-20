@@ -73,6 +73,14 @@ def _env() -> Dict[str, str]:
     return clean_env(extra=_ENV)
 
 
+_WRITES = [0]  # ref writes this process made, any repository: the conversation lock tells others by it
+
+
+def writes() -> int:
+    """How many branch moves this process has made so far (see goa.proclock.ConversationLock)."""
+    return _WRITES[0]
+
+
 class Repo:
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -91,6 +99,10 @@ class Repo:
         self._cat: Optional[subprocess.Popen] = None  # the `git cat-file --batch` shared inside reading()
         self._packs: Optional[Packs] = None  # packs mapped for a whole reading() block
         self._refs: Optional[Dict[str, Optional[str]]] = None  # every branch and its sha, read once a reading() block
+        # while the conversation lock is held no other process moves a ref, so the refs read by one block serve the
+        # next ones too (see hold_refs); None otherwise
+        self._kept_refs: Optional[Dict[str, Optional[str]]] = None
+        self._holding = False
         self._depth = 0
         self._written = 0  # loose objects this process wrote since it last looked whether to pack them
         self._known_objs: set = set()  # object shas already written or verified on disk
@@ -198,6 +210,8 @@ class Repo:
         own."""
         if not self._depth or not self._gitdir:
             return None
+        if self._refs is None and self._kept_refs is not None:
+            self._refs = self._kept_refs
         if self._refs is None:
             try:
                 self._refs = _scan_heads(self._gitdir)
@@ -215,9 +229,7 @@ class Repo:
         folder = os.path.join(self._gitdir, "objects", sha[:2])
         target = os.path.join(folder, sha[2:])
         if not os.path.exists(target):
-            if folder not in self._created_dirs:
-                os.makedirs(folder, exist_ok=True)
-                self._created_dirs.add(folder)
+            # no mkdir up front: the open below makes objects/<xx> only when it is missing
             self._tmp_seq += 1
             tmp = os.path.join(folder, f"tmp_obj_{os.getpid()}_{self._tmp_seq}")
             needs_chmod = False
@@ -272,6 +284,14 @@ class Repo:
                          type(e).__name__, e)
             return 0
 
+    def hold_refs(self, held: bool) -> None:
+        """The conversation lock was taken (True) or let go (False). While it is held only this process moves refs,
+        and it writes each move into what it read, so one read of the refs serves every reading() block; letting
+        go forgets it, and the next holder reads the disk again."""
+        self._holding = held
+        if not held:
+            self._kept_refs = None
+
     def rev(self, ref: str, fresh: bool = False) -> Optional[str]:
         sha = self._read_ref(ref, fresh=fresh)
         if sha != "":
@@ -318,10 +338,12 @@ class Repo:
             if not (self._gitdir and self._read_ref(ref) != "" and self._set_loose(ref, sha, old)):
                 self.git("update-ref", f"refs/heads/{ref}", sha, *( [old] if old else [] ))
         except BaseException:
-            self._refs = None  # someone else moved the ref: the next read looks at the disk again
+            self._refs = self._kept_refs = None  # someone else moved the ref: the next read looks at the disk again
             raise
-        if self._refs is not None:
-            self._refs[ref] = sha  # a reading() block goes on with what was just written
+        _WRITES[0] += 1
+        for refs in (self._refs, self._kept_refs):
+            if refs is not None:
+                refs[ref] = sha  # a reading() block goes on with what was just written
 
     def _set_loose(self, ref: str, sha: str, old: Optional[str]) -> bool:
         """`git update-ref refs/heads/<ref> sha [old]` without starting git: take `<ref>.lock` as git does,
@@ -459,8 +481,10 @@ class Repo:
             self._set(to, sha, None)
             if not self._delete_plain(name):
                 self.git("update-ref", "-d", f"refs/heads/{name}")
-            if self._refs is not None:
-                self._refs.pop(name, None)
+            _WRITES[0] += 1
+            for refs in (self._refs, self._kept_refs):
+                if refs is not None:
+                    refs.pop(name, None)
             _log.info("closed %s as %s", name, to)
 
     def _delete_plain(self, ref: str) -> bool:
@@ -576,16 +600,28 @@ class Repo:
     def record_answer(self, kind: str, text: str, source: str, extra: Dict[str, str],
                       user_text: str = "") -> str:
         """Answers live on their own branch so they never disturb state, yet stay replayable."""
-        head = self.rev(ANSWERS)
         files = {"answer.txt": text + "\n"}
         if user_text:
             files["user.txt"] = user_text + "\n"
         tree = self._tree(files)
         first = text.splitlines()[0] if text else ""
-        sha = self._commit(tree, [head] if head else [],
-                           _message(f"answer({kind}): {first[:60]}", {"Answer": kind, "Source": source, **extra}))
-        self._set(ANSWERS, sha, head)
-        return sha
+        message = _message(f"answer({kind}): {first[:60]}", {"Answer": kind, "Source": source, **extra})
+        head = self.rev(ANSWERS)
+        for attempt in range(3):
+            sha = self._commit(tree, [head] if head else [], message)
+            try:
+                self._set(ANSWERS, sha, head)
+                return sha
+            except RuntimeError as e:
+                # the answers log only grows: when its head moved under us (a stale read, or a writer that
+                # skipped the conversation lock), the answer goes on top of the head as it is now
+                fresh = self.rev(ANSWERS, fresh=True)
+                if attempt == 2 or fresh == head or "but expected" not in str(e):
+                    raise
+                _log.warning("answers moved from %s to %s while answering; retrying on the new head",
+                             self.short(head or ""), self.short(fresh or ""))
+                head = fresh
+        raise RuntimeError("unreachable")
 
     def read_blobs(self, specs: List[str]) -> Dict[str, Optional[str]]:
         """Read many `<rev>:<path>` blobs, by Python where it can and the rest in one plumbing call;
@@ -693,6 +729,7 @@ class Repo:
         finally:
             self._depth -= 1
             if not self._depth:
+                self._kept_refs = self._refs if self._holding else None
                 self._refs = None
             if not self._depth and self._packs is not None:
                 packs, self._packs = self._packs, None
