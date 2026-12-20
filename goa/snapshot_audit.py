@@ -36,7 +36,7 @@ def _objects(repo, names, kind):
     return objects
 
 
-def _diagnostics(repo, blobs, include_redundant=False):
+def _diagnostics(repo, blobs, diagnose):
     blobs = list(dict.fromkeys(blobs))
     stream = _batch(repo, "--batch", blobs)
     results = {}
@@ -51,10 +51,7 @@ def _diagnostics(repo, blobs, include_redundant=False):
             raise ValueError("invalid Git blob length")
         try:
             state = State.from_yaml(data.decode("utf-8"), strict=True)
-            result = state.audit_dependencies(include_redundant=include_redundant)
-            result["held"] = [claim.id for claim in state.held()]
-            result["stale"] = state.stale_results()
-            result["ok"] = result["ok"] and not result["stale"]
+            result = diagnose(state)
         except (ValueError, TypeError, RecursionError) as exc:
             result = dict(ok=False, error=str(exc))
         results[oid] = result
@@ -107,14 +104,61 @@ def _has_history_overrides(gitdir: str) -> bool:
 
 
 def audit_snapshots(repo, refs, history, include_redundant=False):
-    def _empty_row(ref):
-        row = dict(ref=ref, sha=None, missing=None, cycles=None)
-        if include_redundant:
-            row["redundant"] = None
-        row.update(held=None, stale=None, ok=False)
-        return row
+    def diagnose(state):
+        result = state.audit_dependencies(include_redundant=include_redundant)
+        result["held"] = [claim.id for claim in state.held()]
+        result["stale"] = state.stale_results()
+        result["ok"] = result["ok"] and not result["stale"]
+        return result
 
-    rows = [_empty_row(ref) for ref in refs]
+    empty = dict(missing=None, cycles=None, held=None, stale=None)
+    if include_redundant:
+        empty["redundant"] = None
+    return _audit_snapshots(repo, refs, history, diagnose, empty)
+
+
+def safety_snapshots(repo, refs, history=None, *, required_ids=(), min_confidence=0.7):
+    from .safety import safety_audit_state
+
+    def diagnose(state):
+        return safety_audit_state(state, required_ids=required_ids, min_confidence=min_confidence)
+
+    rows = _audit_snapshots(repo, refs, history, diagnose, {}, keep_history_ref=True)
+    for row in rows:
+        row["short"] = repo.short(row["sha"]) if row["sha"] else None
+    return rows
+
+
+def safety_request(arguments):
+    """Validate the safety audit options shared by serve and MCP."""
+    if "refs" in arguments:
+        if "ref" in arguments:
+            raise ValueError("Pass either ref or refs.")
+        refs = arguments["refs"]
+        if not isinstance(refs, list) or not refs or any(
+                not isinstance(ref, str) or not ref.strip() for ref in refs):
+            raise ValueError("refs must be a non-empty list of nonblank strings")
+    else:
+        ref = arguments.get("ref", "main")
+        if (not isinstance(ref, str) or not ref.strip() or ref.strip().startswith("-")
+                or any(ch in ref for ch in "\r\n\0")):
+            raise ValueError(f"invalid ref {ref!r}")
+        refs = [ref.strip()]
+    history = arguments.get("history")
+    if "history" in arguments and (type(history) is not int or history < 1):
+        raise ValueError("history must be a positive integer")
+    confidence = arguments.get("min_confidence", 0.7)
+    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+        raise ValueError("min_confidence must be a number between 0.0 and 1.0")
+    required = arguments.get("required_ids", [])
+    if not isinstance(required, list) or any(not isinstance(r, str) or not r.strip() for r in required):
+        raise ValueError("required_ids must be a list of nonblank strings")
+    options = dict(min_confidence=float(confidence), required_ids=[r.strip() for r in required])
+    return refs, history, options, "refs" in arguments or history is not None
+
+
+def _audit_snapshots(repo, refs, history, diagnose, empty, *, keep_history_ref=False):
+    rows = [dict(ref=ref, sha=None, ok=False, **empty) for ref in refs]
     try:
         valid = {ref for ref in refs if ref and not ref.startswith("-")
                  and not any(c in ref for c in "\r\n\0")}
@@ -170,14 +214,14 @@ def audit_snapshots(repo, refs, history, include_redundant=False):
                                 raise ValueError("invalid Git history")
                             walks[tip] = walk
                         for sha in walks[tip]:
-                            expanded.append(dict(row, ref=row["ref"] if len(refs) > 1 else sha,
+                            expanded.append(dict(row, ref=row["ref"] if keep_history_ref or len(refs) > 1 else sha,
                                                  sha=sha))
                     except (OSError, RuntimeError, ValueError) as exc:
                         expanded.append(dict(row, error=str(exc)))
             rows = expanded
         paths = {r["sha"]: f"{r['sha']}:{STATE_FILE}" for r in rows if r["sha"]}
         blobs = _objects(repo, paths.values(), "blob")
-        diagnostics = _diagnostics(repo, blobs.values(), include_redundant=include_redundant)
+        diagnostics = _diagnostics(repo, blobs.values(), diagnose)
         for row in rows:
             if row["sha"] and "error" not in row:
                 oid = blobs.get(paths[row["sha"]])

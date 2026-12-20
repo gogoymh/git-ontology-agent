@@ -68,6 +68,98 @@ class SnapshotAudit(unittest.TestCase):
             self.assertEqual(audit(["main", *history])[0], 0)
             self.assertEqual(repo.git("show-ref"), original)
 
+    def test_safety_snapshot_batches_and_strict_json_at_public_entry_points(self):
+        from tests.test_mcp import handshake, tool
+
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            clean = repo.ensure_main()
+            snapshots = [clean]
+            malformed = {
+                1: ('"depends_on":["lost"],"depends_on":[]', "duplicate JSON key"),
+                2: ('"confidence":NaN', "non-finite"),
+                3: ('"value":{"nested":[Infinity]}', "non-finite"),
+                4: ('"value":-1e999', "non-finite"),
+                5: ('"value":{"nested":{"x":1,"x":2}}', "duplicate JSON key"),
+            }
+            for i in range(1, 12):
+                fields = malformed.get(i, ('"value":1.25e2,"confidence":0.8', ""))[0]
+                record = '- {"id":"a","type":"Assumption",' + fields + '}\n'
+                blob = repo.git("hash-object", "-w", "--stdin", input=record)
+                tree = repo.git("mktree", input=f"100644 blob {blob}\tstate.yaml\n")
+                snapshots.append(repo.git("commit-tree", tree, "-p", snapshots[-1], "-m", str(i)))
+            repo.git("update-ref", "refs/heads/audit/history", snapshots[-1])
+            before = (repo.git("show-ref"), repo.git("rev-list", "--all"))
+            refs = [*snapshots, "unknown", snapshots[1]]
+
+            def cli(*args):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    code = main(["state", "--repo", path, "--json", *args])
+                self.assertEqual(code, 1)
+                return json.loads(output.getvalue())
+
+            def check_rows(rows, positions):
+                self.assertEqual([r["sha"] for r in rows],
+                                 [snapshots[i] if i is not None else None for i in positions])
+                for row, i in zip(rows, positions):
+                    self.assertEqual(row["ok"], i is not None and i not in malformed)
+                    if i in malformed:
+                        self.assertIn(malformed[i][1], row["error"])
+                        self.assertIn("line 1", row["error"])
+                    elif i is None:
+                        self.assertIn("unknown ref", row["error"])
+                    else:
+                        self.assertNotIn("error", row)
+
+            flags = [arg for ref in refs for arg in ("--ref", ref)]
+            positions = [*range(len(snapshots)), None, 1]
+            check_rows(cli("--audit", *flags), positions)
+            rows = cli("--safety", *flags)
+            self.assertEqual([row["ref"] for row in rows], refs)
+            check_rows(rows, positions)
+            self.assertEqual(rows[1], rows[-1])
+            check_rows([cli("--safety", "--ref", snapshots[2])], [2])
+            newest = list(reversed(range(len(snapshots))))
+            check_rows(cli("--safety", "--ref", "audit/history", "--history", "12"), newest)
+
+            def exchange(command, messages):
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
+                env.update(GOA_ENV_FILE=os.devnull, GOA_CONFIG=os.path.join(path, "config"))
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-m", "goa", command, "--repo", path,
+                     "--llm", "offline", "--decision", "local"],
+                    text=True, input="".join(json.dumps(msg) + "\n" for msg in messages),
+                    capture_output=True, env=env, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return [json.loads(line) for line in proc.stdout.splitlines()]
+
+            # Required claims apply to every row.
+            calls = [dict(refs=refs), dict(ref="audit/history", history=12),
+                     dict(ref=snapshots[2]), dict(refs=[snapshots[6]], required_ids=["a"]),
+                     dict(refs=[snapshots[6]], required_ids=["absent"], min_confidence=0.9)]
+            events = exchange("serve", [dict(type="safety_audit", **call) for call in calls]
+                              + [dict(type="quit")])
+            serve_results = [event for event in events if event["type"] == "safety_audit"]
+            replies = exchange("mcp", handshake() + [
+                tool(i, "goa_safety_audit", **call) for i, call in enumerate(calls)
+            ])
+            mcp_results = [reply["result"]["structuredContent"] for reply in replies[1:]]
+            for results in (serve_results, mcp_results):
+                batch, history, single, present, absent = results
+                self.assertFalse(batch["ok"])
+                self.assertEqual([r["ref"] for r in batch["rows"]], refs)
+                check_rows(batch["rows"], positions)
+                check_rows(history["rows"], newest)
+                check_rows([single], [2])
+                self.assertTrue(present["ok"])
+                self.assertFalse(absent["ok"])
+                assumptions = absent["rows"][0]["assumptions"]
+                self.assertEqual(assumptions["missing_required"], ["absent"])
+                self.assertEqual(assumptions["low_confidence"][0]["confidence"], 0.8)
+            self.assertEqual((repo.git("show-ref"), repo.git("rev-list", "--all")), before)
+
     def test_stale_result(self):
         with tempfile.TemporaryDirectory() as path:
             repo = Repo(path)

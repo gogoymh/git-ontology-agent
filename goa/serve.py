@@ -11,7 +11,7 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "preview_merge", "branch": "..."}  read-only 3-way merge preview against main (emits merge_preview)
     {"type": "impact", "claim_id": "...", "ref": "main"}  upstream causes, provenance, and downstream impact (emits impact)
     {"type": "audit", "refs": [...], "history": N, "redundant": false}  read-only snapshot audit (emits audit)
-    {"type": "safety_audit", "ref": "main", "min_confidence": 0.7, "required_ids": [...]}  semantic & assumption safety audit (emits safety_audit)
+    {"type": "safety_audit", "ref": "main", "min_confidence": 0.7, "required_ids": [...]}  safety audit (also accepts refs or history)
     {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
     {"type": "restore", "branch": "cancelled/req/1"}  reopen a cancelled request branch (emits restored + tasks)
     {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
@@ -451,50 +451,21 @@ class Server:
                 rows.append(item)
             self.ev.emit("audit", rows=rows, ok=all(r["ok"] for r in rows), redundant=raw_redundant)
         elif kind == "safety_audit":
-            if "ref" not in cmd:
-                ref = "main"
+            from .snapshot_audit import safety_request, safety_snapshots
+
+            try:
+                refs, history, options, batch = safety_request(cmd)
+            except ValueError as exc:
+                self.ev.emit("error", message=str(exc))
+                return True
+            with self.agent.lock:
+                rows = safety_snapshots(self.agent.repo, refs, history, **options)
+            if batch:
+                self.ev.emit("safety_audit", rows=rows, ok=all(row["ok"] for row in rows))
+            elif rows[0]["sha"] is None:
+                self.ev.emit("error", message=f"unknown ref {refs[0]!r}")
             else:
-                raw_ref = cmd["ref"]
-                if (not isinstance(raw_ref, str) or not raw_ref.strip()
-                        or raw_ref.strip().startswith("-") or any(ch in raw_ref for ch in "\r\n\0")):
-                    self.ev.emit("error", message=f"invalid ref {raw_ref!r}")
-                    return True
-                ref = raw_ref.strip()
-            if "min_confidence" not in cmd:
-                min_conf = 0.7
-            else:
-                raw_mc = cmd["min_confidence"]
-                if isinstance(raw_mc, bool) or not isinstance(raw_mc, (int, float)):
-                    self.ev.emit("error", message=f"bad min_confidence {raw_mc!r}")
-                    return True
-                min_conf = float(raw_mc)
-                if min_conf != min_conf or min_conf < 0.0 or min_conf > 1.0:
-                    self.ev.emit("error", message=f"min_confidence must be between 0.0 and 1.0, got {raw_mc!r}")
-                    return True
-            if "required_ids" not in cmd:
-                req_ids = []
-            else:
-                raw_req_ids = cmd["required_ids"]
-                if not isinstance(raw_req_ids, list) or any(
-                    not isinstance(rid, str) or not rid.strip() for rid in raw_req_ids
-                ):
-                    self.ev.emit("error", message="required_ids must be a list of non-empty strings")
-                    return True
-                req_ids = [rid.strip() for rid in raw_req_ids]
-            from .safety import safety_audit_state
-            with self.agent.lock, self.agent.repo.reading():
-                sha = self.agent.repo.rev(ref) or self.agent.repo.resolve(ref)
-                if not sha:
-                    try:
-                        sha = self.agent.repo.git("rev-parse", "-q", "--verify",
-                                                  f"{self.agent.repo._ref(ref)}^{{commit}}")
-                    except RuntimeError:
-                        self.ev.emit("error", message=f"unknown ref {ref!r}")
-                        return True
-                state = self.agent.repo.read_state(sha)
-                short = self.agent.repo.short(sha)
-            report = safety_audit_state(state, required_ids=req_ids, min_confidence=min_conf)
-            self.ev.emit("safety_audit", ref=ref, sha=sha, short=short, **report)
+                self.ev.emit("safety_audit", **rows[0])
         elif kind in ("stop", "cancel"):
             if "branch" not in cmd:
                 branch = ""

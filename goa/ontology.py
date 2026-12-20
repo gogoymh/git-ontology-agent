@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -119,6 +120,26 @@ class Claim:
 
     def same(self, other: Optional["Claim"]) -> bool:
         return other is not None and self.to_dict() == other.to_dict()
+
+
+def _strict_json_object(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("duplicate JSON key")
+        record[key] = value
+    return record
+
+
+def _finite_json_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+_STRICT_JSON = json.JSONDecoder(object_pairs_hook=_strict_json_object,
+                                parse_constant=_finite_json_number, parse_float=_finite_json_number)
 
 
 def _wildcards(cid: str):
@@ -670,7 +691,13 @@ class State:
         for number, line in enumerate(text.splitlines(), 1):
             line = line.strip()
             if line.startswith("- "):
-                record = json.loads(line[2:])
+                if strict:
+                    try:
+                        record = _STRICT_JSON.decode(line[2:])
+                    except ValueError as exc:
+                        raise ValueError(f"invalid JSON on line {number}: {exc}") from exc
+                else:
+                    record = json.loads(line[2:])
                 if strict and not isinstance(record, dict):
                     raise ValueError(f"expected a claim object on line {number}")
                 claim = Claim.from_dict(record)
