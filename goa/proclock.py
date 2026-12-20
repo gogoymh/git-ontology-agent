@@ -251,8 +251,10 @@ class ConversationLock:
     `on_change()` first, before the caller reads or writes anything."""
 
     def __init__(self, folder: str, written: Callable[[], int], on_change: Callable[[], None],
-                 on_hold: Optional[Callable[[bool], None]] = None):
-        self._on_hold = on_hold or (lambda held: None)  # told when this process takes (True) or lets go (False)
+                 on_hold: Optional[Callable[[bool, bool], None]] = None):
+        # told when this process takes (True) or lets go (False) of the lock, and whether no other process wrote
+        # since it last let go
+        self._on_hold = on_hold or (lambda held, unchanged: None)
         self._rlock = threading.RLock()
         self.file = ProcessLock(folder)
         self._written = written
@@ -264,8 +266,9 @@ class ConversationLock:
         if self.file.acquire():
             try:
                 self._writes = self._written()
-                self._on_hold(True)
-                if self._seen is not None and self.file.generation != self._seen:
+                unchanged = self._seen is not None and self.file.generation == self._seen
+                self._on_hold(True, unchanged)
+                if self._seen is not None and not unchanged:
                     _log.info("conversation %s changed in another process (generation %d -> %d); reloading",
                               self.file.folder, self._seen, self.file.generation)
                     self._on_change()
@@ -277,7 +280,7 @@ class ConversationLock:
         self.file.release(before_unlock=self._remember)
 
     def _remember(self) -> None:
-        self._on_hold(False)
+        self._on_hold(False, True)
         if self._written() != self._writes:
             self.file.bump()
         self._seen = self.file.generation

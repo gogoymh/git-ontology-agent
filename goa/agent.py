@@ -164,10 +164,10 @@ class Agent:
         self.answers: List[Answer] = []
         self._load()
 
-    def _hold_refs(self, held: bool) -> None:
+    def _hold_refs(self, held: bool, unchanged: bool) -> None:
         repo = getattr(self, "repo", None)
         if repo is not None:
-            repo.hold_refs(held)
+            repo.hold_refs(held, unchanged)
 
     def _reload(self) -> None:
         """Another process wrote this conversation since this one let go of the lock: rebuild the open tasks,

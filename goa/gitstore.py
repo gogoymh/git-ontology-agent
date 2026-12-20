@@ -102,9 +102,12 @@ class Repo:
         # while the conversation lock is held no other process moves a ref, so the refs read by one block serve the
         # next ones too (see hold_refs); None otherwise
         self._kept_refs: Optional[Dict[str, Optional[str]]] = None
+        self._kept_stamp: Optional[tuple] = None  # _refs_stamp() when the lock was let go with _kept_refs set
         self._holding = False
         self._depth = 0
         self._written = 0  # loose objects this process wrote since it last looked whether to pack them
+        self._objs: Dict[str, Tuple[str, bytes]] = {}  # sha -> (kind, data) already read (see _object)
+        self._objs_bytes = 0
         self._known_objs: set = set()  # object shas already written or verified on disk
         self._created_dirs: set = set()  # objects/<xx>, refs, and reflog folders already ensured
         self._tmp_seq = 0  # per-instance counter for tmp_obj_ names without mkstemp RNG overhead
@@ -210,7 +213,7 @@ class Repo:
         own."""
         if not self._depth or not self._gitdir:
             return None
-        if self._refs is None and self._kept_refs is not None:
+        if self._refs is None and self._kept_refs is not None and self._holding:
             self._refs = self._kept_refs
         if self._refs is None:
             try:
@@ -284,13 +287,19 @@ class Repo:
                          type(e).__name__, e)
             return 0
 
-    def hold_refs(self, held: bool) -> None:
+    def hold_refs(self, held: bool, unchanged: bool = False) -> None:
         """The conversation lock was taken (True) or let go (False). While it is held only this process moves refs,
-        and it writes each move into what it read, so one read of the refs serves every reading() block; letting
-        go forgets it, and the next holder reads the disk again."""
+        and it writes each move into what it read, so one read of the refs serves every reading() block. Letting
+        go keeps that read aside; taking the lock again uses it only when no other process wrote since
+        (`unchanged`), and otherwise reads the disk again."""
         self._holding = held
+        if not self._gitdir:
+            return
         if not held:
-            self._kept_refs = None
+            self._kept_stamp = _refs_stamp(self._gitdir) if self._kept_refs is not None else None
+        elif self._kept_refs is not None and not (unchanged and self._kept_stamp is not None
+                                                  and _refs_stamp(self._gitdir) == self._kept_stamp):
+            self._kept_refs = None  # another writer (a process, or git itself) may have moved a ref
 
     def rev(self, ref: str, fresh: bool = False) -> Optional[str]:
         sha = self._read_ref(ref, fresh=fresh)
@@ -762,10 +771,22 @@ class Repo:
         return sha or None
 
     def _object(self, sha: str) -> Tuple[str, bytes]:
+        # an object never changes under its sha: one read serves every later one (merge-base walks and state
+        # reads ask for the same commits and trees again and again), up to OBJECT_CACHE_BYTES of them
+        hit = self._objs.get(sha)
+        if hit is not None:
+            return hit
         # inside a reading() block the packs are mapped: looking there first costs no file, where trying the
         # loose file first opened one in vain for every packed object
         got = self._from_pack(sha, rescan=False) if self._depth else None
-        return got or self._loose(sha) or self._from_pack(sha) or self._packed(sha)
+        got = got or self._loose(sha) or self._from_pack(sha) or self._packed(sha)
+        if got and len(got[1]) <= OBJECT_CACHE_MAX_BYTES:
+            if self._objs_bytes + len(got[1]) > OBJECT_CACHE_BYTES:
+                self._objs.clear()
+                self._objs_bytes = 0
+            self._objs[sha] = got
+            self._objs_bytes += len(got[1])
+        return got
 
     def _loose(self, sha: str) -> Optional[Tuple[str, bytes]]:
         try:
@@ -915,6 +936,32 @@ class Repo:
                     (found if p in theirs else stack).append(p)
         best = [c for c in found if not any(c != d and self._reaches(d, c) for d in found)]
         return best[0] if len(best) == 1 else None
+
+
+OBJECT_CACHE_BYTES = 8 << 20       # decoded object bytes a Repo keeps; cleared all at once when full
+OBJECT_CACHE_MAX_BYTES = 64 << 10  # larger objects are read again each time
+
+
+def _refs_stamp(gitdir: str) -> Optional[tuple]:
+    """The modification times of packed-refs and of every folder under refs/heads: a ref written, renamed or
+    deleted changes one of them. Stats only, no ref file is opened. None when they cannot be read."""
+    stamp = []
+    try:
+        try:
+            st = os.stat(os.path.join(gitdir, "packed-refs"))
+            stamp.append(("packed-refs", st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            stamp.append(("packed-refs", None, None))
+        top = os.path.join(gitdir, "refs", "heads")
+        pending = [top]
+        while pending:
+            folder = pending.pop()
+            stamp.append((folder, os.stat(folder).st_mtime_ns))
+            with os.scandir(folder) as it:
+                pending.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return None
+    return tuple(sorted(stamp, key=lambda x: x[0]))
 
 
 def _scan_heads(gitdir: str) -> Dict[str, Optional[str]]:
