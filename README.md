@@ -307,7 +307,32 @@ goa state                                     # inspect ontology claims, branche
 goa resume                                    # earlier conversations; goa resume 1 reopens the newest
 ```
 
-The engine is Python 3.9+ with zero dependencies, standard library only. Answers follow your system language (`--lang ko`, `--lang en`, ...). As a library: `Agent(".goa", llm=..., decision=...)` with `submit()`, `tick()` and `run()`; add skills by subclassing `goa.skills.Skill`.
+The engine is Python 3.9+ with zero dependencies, standard library only. Answers follow your system language (`--lang ko`, `--lang en`, ...). As a library: `Agent(".goa", llm=..., decision=...)` with `submit()`, `tick()` and `run()`; add skills by subclassing `goa.skills.Skill`, or with no code at all as a JSON spec (below).
+
+Two `goa ask` runs, or `goa serve` and `goa ask`, can share one conversation: every write takes the `.goa/goa.lock` file lock, and the second process picks up what the first one wrote. One that waits longer than `GOA_LOCK_TIMEOUT` seconds (default 30) names the holder and exits 1.
+
+### Declarative skills
+
+A new offline domain is one JSON file: the claims, what each `depends_on`, and how its value is computed from a small fixed set of operations (`ref`, `sum`, `mul`, `sub`, `min`, `max`, `count`, `filter`, `join`, `lookup`, `lte`, `gte`, `eq`, `if`, `format`). No `eval`, no Python. Routing, corrections, partial recomputation and the 3-way merge work as for the built-in skills.
+
+```json
+{
+  "name": "garden",
+  "title": "Garden plan",
+  "triggers": ["garden"],
+  "inputs": [{"id": "garden.beds", "type": "Constraint", "label": "beds", "default": 2,
+              "parse": "number", "keywords": ["beds"]}],
+  "claims": [{"id": "garden.soil", "type": "Finding", "label": "soil bags", "depends_on": ["garden.beds"],
+              "value": {"mul": [{"ref": "garden.beds"}, 3]}}]
+}
+```
+
+```bash
+GOA_SPECS=~/my-specs goa ask "Plan the garden with 4 beds"   # soil bags: 12
+goa tools                                                     # built-in specs (event, release) and yours
+```
+
+Built-in examples live in [`goa/specs`](goa/specs): event preparation and a release checklist. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
 
 ### Auditing committed state
 

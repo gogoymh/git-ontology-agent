@@ -1380,5 +1380,6 @@ def workspace(repo: str) -> str:
 
 def default_skills(llm: LLM, lang: str, folder: str = "") -> List[Skill]:
     if llm.offline:
-        return [TripSkill(lang), CalendarSkill(lang), UnownedSkill(lang)]
+        from .specskill import spec_skills  # declarative domains from goa/specs and GOA_SPECS
+        return [TripSkill(lang), CalendarSkill(lang), *spec_skills(lang), UnownedSkill(lang)]
     return [LLMSkill(llm, lang, folder)]

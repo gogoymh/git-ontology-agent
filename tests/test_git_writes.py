@@ -109,7 +109,8 @@ class NewRepo(Base):
         _, started = git_processes(lambda: Agent(path, lang="en"))
         self.assertEqual(started, [])
         self.assertEqual(Repo(path).rev("main"), first)
-        self.assertEqual([n for n in os.listdir(path) if n != ".git"], [])
+        # besides the repository, only the conversation lock file (GOA-21) is in the folder
+        self.assertEqual([n for n in os.listdir(path) if n != ".git"], ["goa.lock"])
 
     def test_commit_subject_and_trailers_strip_newlines(self):
         from goa.agent import _trailers
@@ -230,6 +231,10 @@ class Locks(Base):
         self.path = os.path.join(self.dir, "conv")
         agent = Agent(self.path, lang="en")
         agent.submit(TRIP)
+        # git retries a held lock for core.packedRefsTimeout (1 s) and core.filesRefLockTimeout before it gives up
+        # with the same error; the tests check that error, not the wait
+        git(self.path, "config", "core.packedRefsTimeout", "0")
+        git(self.path, "config", "core.filesRefLockTimeout", "0")
 
     def held(self, path, lock, pack):
         """close() while another process holds `lock`: the error, then what is left on disk."""

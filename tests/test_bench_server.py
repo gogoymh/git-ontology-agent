@@ -51,7 +51,7 @@ class Stub:
                 self.wfile.write(data.encode())
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
 
 
@@ -66,7 +66,7 @@ class Base(unittest.TestCase):
         self.stub = Stub()
         upstream = bench.make_upstream("", self.stub.url, "stub-model")
         self.server = bench.make_server(bench.Bench(upstream, self.tmp), "127.0.0.1", 0)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.token = self.server.auth_token
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
 
@@ -189,7 +189,7 @@ class Security(Base):
         tmp = tempfile.mkdtemp(prefix="goa-bench-limit-")
         upstream = bench.make_upstream("", self.stub.url, "stub-model")
         srv = bench.make_server(bench.Bench(upstream, tmp), "127.0.0.1", 0, token="secret-tok", max_body_bytes=64)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         try:
             url = f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions"
             payload = json.dumps({"messages": [{"role": "user", "content": "x" * 200}]}).encode()

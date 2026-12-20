@@ -1,0 +1,39 @@
+{
+  "name": "release",
+  "title": {"en": "Release checklist", "ko": "릴리스 체크리스트"},
+  "triggers": ["release checklist", "release prep", "prepare the release", "릴리스 체크리스트", "릴리스 준비"],
+  "inputs": [
+    {"id": "release.version", "type": "Assumption", "label": {"en": "version", "ko": "버전"}, "default": "1.0.0",
+     "parse": "pattern", "pattern": "\\bv?(\\d+\\.\\d+(?:\\.\\d+)?)\\b"},
+    {"id": "release.channel", "type": "Assumption", "label": {"en": "channel", "ko": "채널"}, "default": "stable",
+     "parse": "choice", "options": ["stable", "beta"]},
+    {"id": "release.platforms", "type": "Constraint", "label": {"en": "platforms", "ko": "플랫폼"},
+     "default": ["macOS", "Windows", "Linux"], "parse": "choices", "options": ["macOS", "Windows", "Linux"]}
+  ],
+  "claims": [
+    {"id": "checklist.items", "type": "Finding", "label": {"en": "checklist", "ko": "체크리스트"},
+     "depends_on": ["release.channel"],
+     "value": {"filter": {"const": [
+                 {"task": "Run the full test suite", "channels": ["stable", "beta"]},
+                 {"task": "Update the changelog", "channels": ["stable", "beta"]},
+                 {"task": "Sign and notarize the builds", "channels": ["stable"]},
+                 {"task": "Announce the release", "channels": ["stable"]},
+                 {"task": "Collect beta feedback", "channels": ["beta"]}]},
+               "where": {"field": "channels", "has": {"ref": "release.channel"}}, "pick": "task"}},
+    {"id": "build.matrix", "type": "Decision", "label": {"en": "builds", "ko": "빌드"},
+     "depends_on": ["release.platforms"],
+     "value": {"join": {"ref": "release.platforms"}, "sep": " + "}},
+    {"id": "release.tag", "type": "Decision", "label": {"en": "git tag", "ko": "깃 태그"},
+     "depends_on": ["release.version"],
+     "value": {"format": "v{v}", "args": {"v": {"ref": "release.version"}}}},
+    {"id": "release.notes", "type": "Decision", "label": {"en": "release notes", "ko": "릴리스 노트"},
+     "depends_on": ["release.version", "release.channel"],
+     "value": {"format": "Release notes for v{v} ({c})",
+               "args": {"v": {"ref": "release.version"}, "c": {"ref": "release.channel"}}}},
+    {"id": "release.ready", "type": "Decision", "label": {"en": "release plan", "ko": "릴리스 계획"},
+     "depends_on": ["checklist.items", "release.platforms", "release.version"],
+     "value": {"format": "{n} checks and {b} builds before v{v}",
+               "args": {"n": {"count": {"ref": "checklist.items"}}, "b": {"count": {"ref": "release.platforms"}},
+                        "v": {"ref": "release.version"}}}}
+  ]
+}

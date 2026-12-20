@@ -21,6 +21,7 @@ from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
 from .llm import PROVIDERS as LLMS
 from .llm import make_llm
+from .proclock import ConversationBusy
 from .serve import Events, Inbox, next_number, pending
 from .serve import ready as emit_ready
 from .serve import HISTORY_LIMIT, serve
@@ -1175,7 +1176,9 @@ def cmd_install(args) -> int:
 
 def cmd_tools(args) -> int:
     """Show active built-in tools, write/guard mode, and connected MCP servers (never prints secrets)."""
+    from .specskill import describe
     info = oauth.tools_info()
+    info["skills"] = describe()
     if args.json:
         print(json.dumps(info, ensure_ascii=False))
         return 0
@@ -1188,6 +1191,12 @@ def cmd_tools(args) -> int:
             print(f"  ● {m['name']:<20} {m['transport']:<6} {_c('2', m['summary'])}")
     else:
         print(_c("2", "MCP servers  none (set GOA_MCP_CONFIG or pass --mcp-config <path>)"))
+    print(_c("1", f"Offline skills ({len(info['skills'])} from JSON specs)") + _c("2", "  ·  add your own with GOA_SPECS"))
+    for sk in info["skills"]:
+        if "error" in sk:
+            print(f"  ✗ {_c('31', sk['error'])}")
+        else:
+            print(f"  ● {sk['name']:<20} {sk['title']:<22} {_c('2', sk['file'])}")
     return 0
 
 
@@ -1337,7 +1346,12 @@ def main(argv=None) -> int:
         return cmd_ui(argparse.Namespace(cmd=None, llm="auto", decision="auto", lang="", repo=".goa",
                                          theme=raw_theme and args.theme or "", mock=False),
                       bare=True)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except ConversationBusy as e:  # another process kept the conversation locked: one line, never a traceback
+        _log.error("%s", e)
+        print(f"goa: {e}", file=sys.stderr)
+        return 1
 
 if __name__ == "__main__":
     raise SystemExit(main())

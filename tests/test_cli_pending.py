@@ -31,6 +31,9 @@ TAKEN = {"en": "Your message answers this question: ", "ko": "이 메시지가 �
 ABOVE = {"en": "Your next message answers the question above.", "ko": "다음 메시지가 위 질문의 답변으로 쓰입니다."}
 
 
+_ASKED = {}  # language -> a conversation that asked back, built once (see Case.asked)
+
+
 class Case(unittest.TestCase):
     lang = "en"
 
@@ -43,13 +46,19 @@ class Case(unittest.TestCase):
                         PYTHONIOENCODING="utf-8", NO_COLOR="1")
 
     def asked(self):
-        """An earlier agent asked back and is gone: every step is done, only the merge waits for the reply."""
-        first = Agent(self.repo, llm="offline", decision="local", lang=self.lang)
-        first.submit(TRIP[self.lang])
-        for _ in range(4):
-            first.tick()
-        [ask] = first.submit(UMBRELLA[self.lang])
-        self.assertEqual(ask.text, QUESTION[self.lang])
+        """An earlier agent asked back and is gone: every step is done, only the merge waits for the reply.
+        Built once per language for the module, then copied byte for byte into this test's folder."""
+        if self.lang not in _ASKED:
+            folder = tempfile.mkdtemp(prefix="goa-cli-pending-fixture-")
+            unittest.addModuleCleanup(shutil.rmtree, folder, True)
+            first = Agent(os.path.join(folder, "conv"), llm="offline", decision="local", lang=self.lang)
+            first.submit(TRIP[self.lang])
+            for _ in range(4):
+                first.tick()
+            [ask] = first.submit(UMBRELLA[self.lang])
+            self.assertEqual(ask.text, QUESTION[self.lang])
+            _ASKED[self.lang] = os.path.join(folder, "conv")
+        shutil.copytree(_ASKED[self.lang], self.repo, symlinks=True)
 
     def goa(self, cmd, *args, stdin=""):
         """One new `goa <cmd>` process on the conversation; its stdout lines."""

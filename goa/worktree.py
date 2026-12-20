@@ -89,6 +89,7 @@ class WorktreeManager:
         self.toplevel = ""
         self.relpath = ""
         self.available = False
+        self.refused = False  # set once `git worktree add` was refused: later requests skip straight to the folder
         self._identity_args: Optional[List[str]] = None
         self._detect()
 
@@ -200,7 +201,7 @@ class WorktreeManager:
     def create(self, n: int) -> Optional[Worktree]:
         """Create an isolated git worktree branched from current HEAD for request `n`."""
         _validate_req_n(n)
-        if not self.available or not enabled():
+        if not self.available or self.refused or not enabled():
             return None
         with self._lock:
             code, head, err = _git(self.toplevel, "rev-parse", "--verify", "HEAD")
@@ -215,11 +216,31 @@ class WorktreeManager:
             branch = _validate_branch(self._pick_branch(n))
             code, _, err = _git(self.toplevel, "worktree", "add", "-b", branch, "--", root, base)
             if code != 0:
-                _log.error("git worktree add failed for req/%d: %s", n, err.strip())
+                self._abandon_unlocked(n, branch, root, err)
                 return None
             wt = Worktree(n=n, branch=branch, root=root, workdir=self._workdir(root), base=base)
             _log.info("created worktree %s (branch %s at %s)", wt.root, wt.branch, wt.base[:7])
             return wt
+
+    def _abandon_unlocked(self, n: int, branch: str, root: str, err: str) -> None:
+        """`git worktree add` was refused (a hook that rejects branch names, permissions, a locked repository):
+        take back what it may have left (the folder, its registration, the branch) and stop trying for this
+        workspace, so the request goes on in the workspace folder itself with one warning instead of an error."""
+        if os.path.exists(root):
+            shutil.rmtree(root, ignore_errors=True)
+        _git(self.toplevel, "worktree", "prune")
+        if self._branch_exists(branch):
+            _git(self.toplevel, "branch", "-D", "--", branch)
+        wt_dir = os.path.join(self.repo_dir, "worktrees")
+        try:
+            if os.path.isdir(wt_dir) and not os.listdir(wt_dir):
+                os.rmdir(wt_dir)
+        except OSError:
+            pass
+        self.refused = True  # worktrees made before stay as they are: they still merge and clean up
+        reason = next((line.strip() for line in reversed(err.strip().splitlines()) if line.strip()), "unknown error")
+        _log.warning("git worktree add refused for req/%d (%s); working in %s directly", n, reason,
+                     self.workspace_dir)
 
     def restore(self, n: int, branch: str = "", root: str = "", base: str = "") -> Optional[Worktree]:
         """Reconnect an existing worktree for an open task after restart, or create one if missing."""

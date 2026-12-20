@@ -64,12 +64,27 @@ def plain_git(path):
     return repo
 
 
+_BUILT = []  # the folder conversation() was built in once for this module; each test gets a copy of it
+
+
+def conversation_copy(path):
+    """The conversations conversation() makes, built once for the module and copied byte for byte (refs, objects,
+    reflogs) to `path` and `path`-cancel: every test reads the same history without making it again."""
+    if not _BUILT:
+        folder = tempfile.mkdtemp(prefix="goa-reads-fixture-")
+        unittest.addModuleCleanup(shutil.rmtree, folder, True)
+        conversation(os.path.join(folder, "conv"))
+        _BUILT.append(folder)
+    for suffix in ("", "-cancel"):
+        shutil.copytree(os.path.join(_BUILT[0], "conv" + suffix), path + suffix, symlinks=True)
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="goa-reads-")
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = os.path.join(self.dir, "conv")
-        conversation(self.path)
+        conversation_copy(self.path)
 
     def assert_same_as_git(self, path):
         ours, theirs = Repo(path), plain_git(path)
@@ -378,7 +393,13 @@ class Fallback(Case):
 
     def setUp(self):
         super().setUp()
-        Packed.pack(self, self.path)
+        if len(_BUILT) < 2:  # gc once for the module: every Fallback test starts from the same packed copy
+            packed = os.path.join(_BUILT[0], "packed")
+            shutil.copytree(self.path, packed, symlinks=True)
+            Packed.pack(self, packed)
+            _BUILT.append(packed)
+        shutil.rmtree(self.path)
+        shutil.copytree(_BUILT[1], self.path, symlinks=True)
 
     def test_index_version_1_goes_to_git(self):
         for idx in glob_packs(self.path):
