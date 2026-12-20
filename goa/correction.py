@@ -71,6 +71,13 @@ _OWNER_ALIASES: Dict[str, Tuple[str, ...]] = {
     "ops": ("ops", "운영"),
 }
 
+_OWNER_ALIAS_GROUPS: Dict[str, Tuple[str, ...]] = {}
+for _canon, _aliases in _OWNER_ALIASES.items():
+    _group = tuple(dict.fromkeys([_canon.casefold(), *(a.casefold() for a in _aliases)]))
+    for _term in _group:
+        _prev = _OWNER_ALIAS_GROUPS.get(_term, ())
+        _OWNER_ALIAS_GROUPS[_term] = tuple(dict.fromkeys([*_prev, *_group]))
+
 _CHANGE_CUE = re.compile(
     r"빼|제외|삭제|없애|지워|바꿔|바꾸|변경|수정|고쳐|고치|줄여|줄이|늘려|늘리|낮춰|낮추|올려|올리"
     r"|설정|지정|맞춰|맞추|제한|추가|포함|넣어|꺼|끄|켜|비활성|활성|대신|말고|아니라|아니고"
@@ -95,7 +102,7 @@ def target_id(text, candidates, reply=False):
         for alias in aliases:
             if not alias:
                 continue
-            pattern = r"(?<!\w)" + re.escape(alias) + r"(?:이야|야|에서만|으로|은|는)?(?!\w)"
+            pattern = r"(?<!\w)" + re.escape(alias) + r"(?:이야|야|에서만|에서|의|으로|은|는|쪽|건)?(?!\w)"
             if (re.fullmatch(pattern, value) if reply else re.search(pattern, value)):
                 names.add(number)
                 named_by_alias.setdefault(alias, set()).add(number)
@@ -124,9 +131,10 @@ def _term_in_text(term: str, text_low: str) -> bool:
 def _scope_labels_for_group(prefix: str, attr: str, bucket: List[Tuple[str, object]], state, ko: bool,
                             attr_terms: Optional[set] = None) -> List[str]:
     owners = [o for o, _ in bucket]
-    if (prefix, attr) == ("csv", "email") and set(owners) >= {"regular", "admin"}:
+    if (prefix, attr) == ("csv", "email") and {"regular", "admin"} <= set(owners):
+        ordered = ["regular", "admin", *(o for o in owners if o not in ("regular", "admin"))]
         out: List[str] = []
-        for o in owners:
+        for o in ordered:
             if o == "regular":
                 out.append("일반 CSV" if ko else "regular CSV")
             elif o == "admin":
@@ -208,6 +216,9 @@ def owner_scopes(text: str, state, lang: str) -> List[str]:
         if not any(_term_in_text(term, text_low) for term in attr_terms):
             continue
 
+        if (prefix, attr) == ("csv", "email") and {"regular", "admin"} <= {o for o, _ in bucket}:
+            bucket = sorted(bucket, key=lambda item: (0 if item[0] == "regular" else 1 if item[0] == "admin" else 2))
+
         scopes = _scope_labels_for_group(prefix, attr, bucket, state, ko, attr_terms)
         scope_token_sets = [{w.casefold() for w in sc.split() if w} for sc in scopes]
         shared_scope_tokens = set.intersection(*scope_token_sets) if scope_token_sets else set()
@@ -254,11 +265,17 @@ def match_scope_reply(reply: str, scopes: Sequence[str]) -> Optional[str]:
     shared = set.intersection(*token_sets) if token_sets else set()
     hits: List[str] = []
     for label, toks in zip(scopes, token_sets):
+        low_label = label.casefold()
         unique_toks = set(toks - shared)
+        candidates = set(unique_toks)
         for tok in list(unique_toks):
-            unique_toks.update(alias.casefold() for alias in _OWNER_ALIASES.get(tok, ()))
+            aliases = _OWNER_ALIAS_GROUPS.get(tok, ())
+            candidates.update(aliases)
+            for alias in aliases:
+                if alias and alias != tok:
+                    candidates.add(re.sub(r"(?<!\w)" + re.escape(tok) + r"(?!\w)", alias, low_label))
         matched = False
-        for tok in unique_toks:
+        for tok in candidates:
             if not tok:
                 continue
             ko_pat = re.escape(tok) + r"(?:에서만|에서|만|으로|로|에|이야|야|이요|요)?"

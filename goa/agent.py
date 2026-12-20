@@ -34,7 +34,7 @@ from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
-                       REQUEST, SUPERSEDED, Claim, State, merge3, stale_after_merge)
+                       REQUEST, SUPERSEDED, Claim, State, _same_effective_claim, merge3, stale_after_merge)
 from .respond import Responder
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
@@ -278,18 +278,24 @@ class Agent:
         """
         with self.lock, self.repo.reading():
             want = str(target).strip()
-            if want.isdigit():
+            if want.isdigit() and int(want) > 0:
                 n = int(want)
                 cancelled_ref = f"cancelled/req/{n}"
                 branch = f"req/{n}"
             elif want.startswith("cancelled/req/"):
-                cancelled_ref = want
                 branch = want[len("cancelled/"):]
-                n = int(branch.split("/")[-1])
+                parts = branch.split("/")
+                if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) <= 0:
+                    raise ValueError(f"invalid cancelled task ref: {want!r}")
+                cancelled_ref = want
+                n = int(parts[1])
             elif want.startswith("req/"):
+                parts = want.split("/")
+                if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) <= 0:
+                    raise ValueError(f"invalid cancelled task ref: {want!r}")
                 branch = want
                 cancelled_ref = f"cancelled/{want}"
-                n = int(branch.split("/")[-1])
+                n = int(parts[1])
             else:
                 raise ValueError(f"invalid cancelled task ref: {want!r}")
             sha = self.repo.rev(cancelled_ref)
@@ -734,7 +740,7 @@ class Agent:
                     self._progressed = True
                     continue
                 if claims:
-                    self.clock += 1
+                    self.clock = max(self.clock, state.clock()) + 1
                     redo = [c.id for c in claims if state.get(c.id) is not None and state.get(c.id).status == INVALID]
                     new_results: List[Claim] = []
                     for c in claims:
@@ -1276,7 +1282,8 @@ class Agent:
             question = (("기존 요청을 정정하려는 건가요? 맞다면 요청 번호를 골라 주세요. " if ko else
                          "Is this a correction? If so, select the request ID. ") + choices)
         if p.get("scopes"):
-            if p["scopes"] in (["일반 CSV", "관리자 CSV"], ["regular CSV", "admin CSV"]):
+            scope_set = set(p["scopes"])
+            if {"일반 CSV", "관리자 CSV"} <= scope_set or {"regular CSV", "admin CSV"} <= scope_set:
                 question = ("어디에서 이메일을 뺄까요? " if ko else "Remove email from which export? ") + ", ".join(p["scopes"])
             else:
                 question = ("어느 범위에 반영할까요? " if ko else "Which scope should I update? ") + ", ".join(p["scopes"])
@@ -1594,12 +1601,14 @@ class Agent:
             if drift_stale:
                 if task.synced_main_head != main_head:
                     synced_ids = _sync_drift_to_branch(branch_state, merged, drift_stale)
+                    self.clock = max(self.clock, merged.clock(), branch_state.clock())
                     subject = f"{task.req}: sync main ({', '.join(synced_ids) or self.repo.short(main_head or '')})"
                     new_branch_head = self.repo.commit_state(task.branch, branch_state, subject, {
                         "Request": task.req,
                         "Branch": task.branch,
                         "Base": self.repo.short(task.base),
                         "Invalidates": ", ".join(drift_stale),
+                        "Synced-Main": main_head or "",
                     })
                     task.synced_main_head = main_head or ""
                     task.check_blocked = None
@@ -2074,6 +2083,10 @@ class Agent:
         requests = [c.id for c in req_claims]
         if req_id not in requests:
             requests.insert(0, req_id)
+        synced_main_head = next(
+            (_trailers(body).get("Synced-Main", "") for _, body in commits if _trailers(body).get("Synced-Main")),
+            "",
+        )
         open_trailers = _trailers(commits[-1][1])
         independent = open_trailers.get("Relation", "").startswith("k3")
         wt_branch = open_trailers.get("Worktree-Branch", "")
@@ -2086,7 +2099,8 @@ class Agent:
                 if status == "open" and self._should_use_worktree(skill) else None
             return Task(n=n, text=text, skill=skill, base=base, status=status, requests=requests,
                         title=self._chosen_title(skill, text, picked[0]) if picked else text,
-                        picked=[(c.label or c.id, c.value) for c in picked], worktree=wt)
+                        picked=[(c.label or c.id, c.value) for c in picked], worktree=wt,
+                        synced_main_head=synced_main_head)
         skill = self._route(text)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):
@@ -2100,7 +2114,8 @@ class Agent:
         wt = self.worktrees.restore(n, branch=wt_branch, base=wt_base) \
             if status == "open" and self._should_use_worktree(skill) else None
         return Task(n=n, text=text, skill=skill, base=base, independent=independent,
-                    status=status, requests=requests, title=title, worktree=wt)
+                    status=status, requests=requests, title=title, worktree=wt,
+                    synced_main_head=synced_main_head)
 
     def _finalized_requests(self) -> set:
         done = set()
@@ -2304,6 +2319,9 @@ def _task_city_key(title: str, state: State) -> Optional[str]:
     return None
 
 
+_CITY_CHANGE_FOLLOW = r"(?:으)?로(?![가-힣])|\s*(?:말고|아니라|아니고|대신|바꿔|바꾸|변경|고쳐|고치|instead\b|rather\b)"
+
+
 def _strip_conflicting_target_city(text: str, title: str, state: State) -> str:
     if re.search(_LEFT, text.lower()):
         return text
@@ -2313,9 +2331,21 @@ def _strip_conflicting_target_city(text: str, title: str, state: State) -> str:
     other_names = [re.escape(n) for ck, cinfo in CITIES.items() if ck != cur_city for n in cinfo["names"]]
     if not other_names:
         return text
+    cities = "|".join(other_names)
+    trip_noun = r"(?:\s*(?:출장\s*일정|출장|여행|trip\s*plan|trip))?"
+    target_particle = r"(?:(?:'s|’s)|\s*(?:쪽|건)(?![가-힣]))?(?:(?:에서만|에서|의|은|는)(?![가-힣]))?"
+    paren_pat = re.compile(
+        r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s*\(\s*(?:" + cities + r")" + trip_noun
+        + r"(?!" + _CITY_CHANGE_FOLLOW + r")" + target_particle + r"\s*\)",
+        re.I,
+    )
+    cleaned = paren_pat.sub(r"\1", text)
+    if cleaned != text:
+        return cleaned
     pat = re.compile(
-        r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s+(?:" + "|".join(other_names) + r")"
-        r"(?:\s*(?:출장\s*일정|출장|여행|trip\s*plan|trip))?(?=\s|$)",
+        r"((?<![\w/])(?:req[./]|r)[1-9][0-9]*)\s+(?:" + cities + r")" + trip_noun
+        + r"(?!" + _CITY_CHANGE_FOLLOW + r")" + target_particle
+        + r"(?!" + _CITY_CHANGE_FOLLOW + r")(?=[,:;)\]\}.!?]|\s|$)",
         re.I,
     )
     return pat.sub(r"\1", text)
@@ -2331,13 +2361,22 @@ def _sync_drift_to_branch(branch_state: State, merged: State, drift_stale: Seque
     upstream_merged: set = set()
     frontier = list(drift_stale)
     visited = set(drift_stale)
+    m_seen_patterns: set = set()
+    b_seen_patterns: set = set()
     while frontier:
         cur_id = frontier.pop()
-        for st, tgt in ((merged, m_targets), (branch_state, b_targets)):
+        for st, tgt, seen_patterns in (
+            (merged, m_targets, m_seen_patterns),
+            (branch_state, b_targets, b_seen_patterns),
+        ):
             cur = st.get(cur_id)
             if cur is None:
                 continue
             for pat in cur.depends_on:
+                if pat.endswith(".*"):
+                    if pat in seen_patterns:
+                        continue
+                    seen_patterns.add(pat)
                 for dep_id in tgt(pat):
                     if dep_id not in visited:
                         visited.add(dep_id)
@@ -2363,14 +2402,13 @@ def _sync_drift_to_branch(branch_state: State, merged: State, drift_stale: Seque
 
     for cid in drift_stale:
         bc = branch_state.get(cid)
-        if bc is not None:
+        mc = merged.get(cid)
+        if bc is not None and (mc is None or _same_effective_claim(bc, mc)):
             bc.status = INVALID
-        else:
-            mc = merged.get(cid)
-            if mc is not None:
-                inv = Claim.from_dict(mc.to_dict())
-                inv.status = INVALID
-                branch_state.put(inv)
+        elif mc is not None:
+            inv = Claim.from_dict(mc.to_dict())
+            inv.status = INVALID
+            branch_state.put(inv)
     return synced
 
 

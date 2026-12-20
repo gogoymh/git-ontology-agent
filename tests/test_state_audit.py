@@ -320,3 +320,51 @@ class SnapshotAudit(unittest.TestCase):
             self.assertEqual(st_payload["branches"]["cancelled"], ["cancelled/req/2"])
 
             self.assertEqual(repo.git("show-ref"), before)
+
+    def test_multi_branch_history_audit_uses_constant_git_processes(self):
+        from goa.snapshot_audit import audit_snapshots
+
+        with tempfile.TemporaryDirectory() as path:
+            repo = Repo(path)
+            repo.ensure_main()
+            state = State([Claim("item", DECISION, "ok")])
+            for i in range(19):
+                repo.commit_state("main", state, f"main step {i}", {})
+            refs = ["main"]
+            for b in range(1, 26):
+                br = f"req/{b}"
+                repo.branch(br, "main")
+                repo.commit_state(br, state, f"branch {b}", {"Branch": br})
+                refs.append(br)
+            before = repo.git("show-ref")
+
+            trace = os.path.join(path, "trace-multi")
+            ref_args = [arg for r in refs for arg in ("--ref", r)]
+            run = subprocess.run(
+                [sys.executable, "-m", "goa", "state", "--repo", path,
+                 "--audit", "--history", "20", "--json", *ref_args],
+                capture_output=True,
+                env=dict(os.environ, GIT_TRACE2_EVENT=trace),
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = json.loads(run.stdout)
+            self.assertEqual(len(rows), len(refs) * 20)
+            self.assertTrue(all(r["ok"] for r in rows))
+
+            # Verify first-parent history matches git rev-list for every branch
+            for ref in ("main", "req/1", "req/25"):
+                expected_shas = repo.git("rev-list", "--first-parent", "--max-count=20", ref).splitlines()
+                got_shas = [r["sha"] for r in rows if r["ref"] == ref]
+                self.assertEqual(got_shas, expected_shas)
+
+            with open(trace) as events:
+                starts = sum(json.loads(line)["event"] == "start" for line in events)
+            # Only 3 cat-file batch processes regardless of 26 branches (instead of 26 + 3 = 29)
+            self.assertEqual(starts, 3)
+
+            # Fallback to git rev-list still works cleanly if _commit_info raises
+            with patch.object(Repo, "_commit_info", side_effect=RuntimeError("corrupt cache")):
+                fallback_rows = audit_snapshots(repo, ["main", "req/1"], 5)
+            self.assertEqual(len(fallback_rows), 10)
+            self.assertTrue(all(r["ok"] for r in fallback_rows))
+            self.assertEqual(repo.git("show-ref"), before)

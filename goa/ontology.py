@@ -223,9 +223,14 @@ class State:
         targets = self.dependency_targets()
         origins = set(origins)
         frontier, seen, hit = list(ids), set(), set()
+        seen_patterns = set()
         while frontier:
             cur = self.claims.get(frontier.pop())
             for pattern in cur.depends_on if cur else ():
+                if pattern.endswith(".*"):
+                    if pattern in seen_patterns:
+                        continue
+                    seen_patterns.add(pattern)
                 for cid in targets(pattern):
                     if cid in seen:
                         continue
@@ -613,6 +618,7 @@ class State:
             return {"id": claim_id, "found": False, "upstream": [], "downstream": [], "history": []}
         upstream: List[str] = []
         seen = {claim_id}
+        seen_patterns = set()
         targets = self.dependency_targets()
         frontier = deque([claim_id])
         while frontier:
@@ -620,6 +626,10 @@ class State:
             if cur is None:
                 continue
             for pat in cur.depends_on:
+                if pat.endswith(".*"):
+                    if pat in seen_patterns:
+                        continue
+                    seen_patterns.add(pat)
                 for cid in targets(pat):
                     if cid not in seen:
                         seen.add(cid)
@@ -812,6 +822,7 @@ def _same_effective_claim(a: Optional[Claim], b: Optional[Claim]) -> bool:
         and a.status == b.status
         and a.value == b.value
         and a.alternatives == b.alternatives
+        and set(a.depends_on) == set(b.depends_on)
     )
 
 

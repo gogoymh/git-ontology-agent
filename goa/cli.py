@@ -278,6 +278,7 @@ def cmd_chat(args) -> int:
 
 
 HELP = (("/stop", "cancel active request(s) into cancelled/ (/stop [branch|all], alias /cancel)"),
+        ("/restore", "list cancelled requests · /restore [branch|n] reopens one"),
         ("/clear", "start a fresh conversation (archives the old one for /resume)"),
         ("/resume", "earlier conversations · /resume <number> carries on in one"),
         ("/tools", "show active built-in tools and connected MCP servers (alias /mcp)"),
@@ -307,7 +308,7 @@ def _slash(agent: Agent, line: str) -> bool:
     A change lands on the LLM every skill shares, so the next call's argv carries it, and is saved for the next run."""
     word, _, arg = line.strip().partition(" ")
     cmd, arg = word.lower(), arg.strip()
-    if cmd not in ("/model", "/effort", "/theme", "/logout", "/tools", "/mcp", "/stop", "/cancel", "/help", "/?"):
+    if cmd not in ("/model", "/effort", "/theme", "/logout", "/tools", "/mcp", "/stop", "/cancel", "/restore", "/help", "/?"):
         return False
     _live.clear()
     llm = agent.llm
@@ -343,6 +344,34 @@ def _slash(agent: Agent, line: str) -> bool:
             _say(f"stopped {one['branch']} (preserved at {one['cancelled_ref']})")
         else:
             _say(f"stopped {len(stopped)} open requests (preserved under cancelled/)")
+        return True
+    if cmd == "/restore":
+        if not arg:
+            with agent.lock, agent.repo.reading():
+                cancelled = sorted(
+                    (b for b in agent.repo.branches("cancelled/req/") if b.rsplit("/", 1)[-1].isdigit()),
+                    key=lambda b: int(b.rsplit("/", 1)[-1]),
+                )
+                if not cancelled:
+                    _say("no cancelled request to restore", ok=False)
+                    return True
+                print(_c("1", "  Cancelled requests"))
+                for b in cancelled:
+                    n_str = b.rsplit("/", 1)[-1]
+                    st = agent.repo.read_state(b)
+                    rc = st.get(f"req.{n_str}")
+                    title = (rc.label or str(rc.value or "")) if rc is not None else ""
+                    sha = agent.repo.short(agent.repo.rev(b) or "")
+                    detail = f"  {title}" if title else ""
+                    print(f"    {_c('2', '○')} {b} ({sha}){detail}")
+                print(_c("2", "  /restore <branch|n> reopens a cancelled request"), flush=True)
+            return True
+        try:
+            restored = agent.restore_task(arg)
+        except ValueError as e:
+            _say(str(e), ok=False)
+            return True
+        _say(f"restored {restored.branch}: {restored.title} (base {agent.repo.short(restored.base)})")
         return True
     if cmd in ("/tools", "/mcp"):
         info = agent.tools_info()
