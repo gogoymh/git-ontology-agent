@@ -147,8 +147,11 @@ class ProcessLock:
             if self._count:
                 self._count += 1
                 return False
-            os.makedirs(self.folder, exist_ok=True)
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+            except FileNotFoundError:  # a conversation folder not made yet
+                os.makedirs(self.folder, exist_ok=True)
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
             try:
                 self._take(fd)
             except BaseException:
