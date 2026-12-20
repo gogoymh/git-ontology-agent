@@ -326,6 +326,21 @@ Pass `--redundant` with `--audit` (`goa state --repo PATH --audit --redundant`) 
 
 With `--safety`, repeat `--ref` to inspect several snapshots or pass `--history N` to inspect up to N first-parent commits per ref, newest first. Batch JSON contains ordered rows with the requested ref, resolved SHA, and audit result or error. In serve and MCP, use `refs` in place of `ref`, or pass `history` with either form. Both return `{"rows": [...], "ok": ...}` in batch mode. Confidence and required IDs apply to every snapshot. State and safety audits report malformed JSON, including duplicate object keys and non-finite numbers, as errors for the affected snapshots.
 
+A safety report also includes `missing` (claim ID and unmatched dependency pairs),
+`cycles` (closed paths of claim IDs), and `stale` (confirmed Finding or Decision
+IDs downstream of unresolved inputs). Any nonempty list fails the snapshot.
+CLI text displays all three lists, and CLI JSON, serve, and MCP carry the same
+fields. The audit reads committed state without editing it.
+
+Run `python3 -m tests.snapshot_stream_benchmark` to measure Python allocation
+peaks and wall-clock time for 40 and 400 first-parent snapshots with distinct
+256 KiB values. The fixture is committed before tracing starts. The benchmark
+checks the full result and order and enforces a peak below 20 MiB at 400 snapshots.
+To measure the legacy implementation, copy the benchmark module into a checkout
+of `008e9bc` and run the same command with `--baseline`. Tracing excludes Git
+child memory. The reader retains diagnostics for the result rows and processes
+one complete blob at a time, so a single large blob can still raise the peak.
+
 ## Terminal UI
 
 `goa` on a terminal opens a React UI built with [Ink](https://github.com/vadimdemedes/ink), the approach Claude Code takes. It runs the engine as a child process and draws what the engine reports.
@@ -387,7 +402,7 @@ After installing GOA, register `goa mcp` as a local stdio server in your MCP cli
 - `goa_impact` takes `{"claim_id": "plan.hotel"}` (with optional `"ref"`, default `"main"`) and returns the resolved `ref`, `sha`, `short`, upstream dependency chain, provenance, correction history, and downstream dependents.
 - `goa_audit` takes `{}` (or `{"refs": ["main", "req/1"], "history": 30, "redundant": true}`) and audits committed snapshots for missing dependencies, cycles, stale confirmed results, and optional redundant edges, returning `{"rows", "ok", "redundant"}` without modifying Git refs.
 - `goa_diff` takes `{}` (or `{"ref": "req/1"}`) and returns the structured ontology claim diff (`added`, `changed`, `removed`) against the branch base or parent commit without modifying Git refs.
-- `goa_safety_audit` takes `{}` (or `{"ref": "main", "min_confidence": 0.7, "required_ids": [...]}`) and runs semantic conflict detection, counterfactual assumption auditing, and unresolved issue checks in one read-only call, returning `{"ref", "sha", "short", "ok", "semantic_conflicts", "assumptions", "unresolved"}`.
+- `goa_safety_audit` takes `{}` (or `{"ref": "main", "min_confidence": 0.7, "required_ids": [...]}`) and runs semantic conflict detection, counterfactual assumption auditing, and unresolved issue checks in one read-only call, returning `{"ref", "sha", "short", "ok", "semantic_conflicts", "assumptions", "unresolved", "missing", "cycles", "stale"}`.
 - `goa_stop` takes `{}` (or `{"branch": "req/1"}` / `{"branch": "all"}`) to cancel open request branch(es) into `cancelled/req/<n>` without merging into `main`, returning `{"stopped", "target"}`.
 - `goa_restore` takes `{"branch": "cancelled/req/1"}` (or `"req/1"`, `"1"`) to reopen a cancelled request branch back to `req/<n>` with its history intact, returning `{"n", "branch", "title", "base"}`.
 

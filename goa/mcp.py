@@ -146,7 +146,7 @@ RESTORE = {
 }
 SAFETY_AUDIT = {
     "name": "goa_safety_audit",
-    "description": "Audit a committed ontology state for semantic conflicts, low-confidence or missing required assumptions with counterfactual blast radius, and unresolved issues.",
+    "description": "Audit a committed ontology state for semantic conflicts, low-confidence or missing required assumptions with counterfactual blast radius, unresolved issues, missing dependencies, cycles, and stale confirmed results.",
     "inputSchema": {
         "type": "object",
         "properties": {

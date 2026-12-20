@@ -4,6 +4,7 @@ import io
 import os
 import re
 import subprocess
+import tempfile
 
 from .gitstore import _env
 from .ontology import STATE_FILE, State
@@ -36,27 +37,59 @@ def _objects(repo, names, kind):
     return objects
 
 
+@contextlib.contextmanager
+def _blob_stream(repo, blobs):
+    # Only stdout is a pipe. File-backed requests and stderr let Git read and
+    # report errors even while the caller is busy diagnosing a blob.
+    with tempfile.TemporaryFile() as requests, tempfile.TemporaryFile() as errors:
+        for oid in blobs:
+            requests.write(oid.encode("ascii") + b"\n")
+        requests.seek(0)
+        with subprocess.Popen(["git", "-C", repo.path, "cat-file", "--batch"],
+                              stdin=requests, stdout=subprocess.PIPE, stderr=errors,
+                              env=_env()) as proc:
+            protocol_error = None
+            try:
+                try:
+                    yield proc.stdout
+                except ValueError as exc:
+                    # Git's exit status and stderr take precedence over framing
+                    # errors, as with the buffered batch reader.
+                    protocol_error = exc
+                    while proc.stdout.read(64 * 1024):
+                        pass
+                status = proc.wait()
+            except BaseException:
+                proc.kill()
+                raise
+            if status:
+                errors.seek(0)
+                raise ValueError(errors.read().decode("utf-8", "replace").strip() or "cat-file failed")
+            if protocol_error is not None:
+                raise protocol_error
+
+
+def _diagnose_blob(stream, oid, diagnose):
+    header = stream.readline()
+    match = re.fullmatch(oid.encode() + rb" blob ([0-9]+)\n", header)
+    if not match:
+        raise ValueError("missing or invalid Git blob header")
+    size = int(match[1])
+    data = stream.read(size)
+    if len(data) != size or stream.read(1) != b"\n":
+        raise ValueError("invalid Git blob length")
+    try:
+        return diagnose(State.from_yaml(data.decode("utf-8"), strict=True))
+    except (ValueError, TypeError, RecursionError) as exc:
+        return dict(ok=False, error=str(exc))
+
+
 def _diagnostics(repo, blobs, diagnose):
-    blobs = list(dict.fromkeys(blobs))
-    stream = _batch(repo, "--batch", blobs)
-    results = {}
-    for oid in blobs:
-        header = stream.readline()
-        match = re.fullmatch(oid.encode() + rb" blob ([0-9]+)\n", header)
-        if not match:
-            raise ValueError("missing or invalid Git blob header")
-        size = int(match[1])
-        data = stream.read(size)
-        if len(data) != size or stream.read(1) != b"\n":
-            raise ValueError("invalid Git blob length")
-        try:
-            state = State.from_yaml(data.decode("utf-8"), strict=True)
-            result = diagnose(state)
-        except (ValueError, TypeError, RecursionError) as exc:
-            result = dict(ok=False, error=str(exc))
-        results[oid] = result
-    if stream.read():
-        raise ValueError("unexpected Git blob data")
+    blobs = dict.fromkeys(blobs)
+    with _blob_stream(repo, blobs) as stream:
+        results = {oid: _diagnose_blob(stream, oid, diagnose) for oid in blobs}
+        if stream.read(1):
+            raise ValueError("unexpected Git blob data")
     return results
 
 

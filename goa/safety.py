@@ -477,16 +477,22 @@ def safety_audit_state(
     required_ids: Sequence[str] = (),
     min_confidence: float = 0.7,
 ) -> Dict[str, Any]:
-    """Run semantic conflict detection, counterfactual assumption audit, and unresolved issue checks."""
+    """Audit dependency integrity, semantic conflicts, assumptions, and unresolved issues."""
     semantic_conflicts = detect_semantic_conflicts(state)
     assumptions = audit_assumptions(state, required_ids=required_ids, min_confidence=min_confidence)
     unresolved = state.unresolved_issues()
-    ok = not semantic_conflicts and assumptions["ok"] and not any(unresolved.values())
+    dependencies = state.audit_dependencies(include_redundant=False)
+    stale = state.stale_results()
+    ok = (dependencies["ok"] and not stale and not semantic_conflicts
+          and assumptions["ok"] and not any(unresolved.values()))
     return {
         "ok": ok,
         "semantic_conflicts": semantic_conflicts,
         "assumptions": assumptions,
         "unresolved": unresolved,
+        "missing": dependencies["missing"],
+        "cycles": dependencies["cycles"],
+        "stale": stale,
     }
 
 
