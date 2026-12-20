@@ -84,28 +84,52 @@ def _tarjan_scc(adj: Sequence[Sequence[int]]) -> Tuple[List[List[int]], List[int
     return sccs, scc_id
 
 
+def _impact_mask(indices):
+    mask = 0
+    for index in indices:
+        mask |= 1 << index
+    return mask
+
+
+def _union_impact(left, right):
+    """Keep small reachability sets independent of their claim indices."""
+    if not left or left is right:
+        return right
+    if not right:
+        return left
+    if isinstance(left, tuple) and isinstance(right, tuple):
+        indices = left + tuple(index for index in right if index not in left)
+        if len(indices) <= 8:
+            return indices
+        return _impact_mask(indices)
+    if isinstance(left, tuple):
+        return right | _impact_mask(left)
+    if isinstance(right, tuple):
+        return left | _impact_mask(right)
+    return left | right
+
+
 def audit_assumptions(state: State, required_ids: Sequence[str] = (),
                       min_confidence: float = 0.7) -> Dict[str, Any]:
     """Audit assumption provenance/confidence, missing required claims, and counterfactual blast radius."""
     low_confidence: List[Dict[str, Any]] = []
     unattributed: List[str] = []
     claims = list(state)
-    targets_to_query: List[Tuple[int, Claim]] = []
+    targets_to_query: List[int] = []
     for idx, c in enumerate(claims):
         if c.type == ASSUMPTION and c.status == CONFIRMED:
             if not c.evidence:
                 unattributed.append(c.id)
             if 0.0 < c.confidence < min_confidence:
                 low_confidence.append({"id": c.id, "confidence": c.confidence, "evidence": c.evidence})
-            targets_to_query.append((idx, c))
+            targets_to_query.append(idx)
         elif c.type == DECISION and c.status == CONFIRMED:
-            targets_to_query.append((idx, c))
+            targets_to_query.append(idx)
 
     counterfactual: Dict[str, List[str]] = {}
     if targets_to_query:
         num_real = len(claims)
         claim_ids = [c.id for c in claims]
-        bit_of = [1 << i for i in range(num_real)]
 
         reverse: Dict[str, List[int]] = defaultdict(list)
         for idx, c in enumerate(claims):
@@ -121,44 +145,43 @@ def audit_assumptions(state: State, required_ids: Sequence[str] = (),
                 hub_lists.append(dep_indices)
 
         total_nodes = num_real + len(hub_lists)
-        adj: List[List[int]] = [[] for _ in range(total_nodes)]
-        for h_idx, dep_indices in enumerate(hub_lists):
-            adj[num_real + h_idx] = dep_indices
+        adj: List[Sequence[int]] = [()] * total_nodes
+        adj[num_real:] = hub_lists
 
         for u, cid in enumerate(claim_ids):
-            u_adj: List[int] = [v for v in reverse.get(cid, ()) if v != u]
+            exact = reverse.get(cid)
+            neighbors = [v for v in exact if v != u] if exact else []
             if "." in cid and hub_of_pat:
-                for wpat in _wildcards(cid):
-                    h_node = hub_of_pat.get(wpat)
-                    if h_node is not None:
-                        u_adj.append(h_node)
-            adj[u] = u_adj
+                neighbors.extend(hub_of_pat[pat] for pat in _wildcards(cid) if pat in hub_of_pat)
+            if neighbors:
+                adj[u] = neighbors
+        del reverse
 
         sccs, scc_id = _tarjan_scc(adj)
-        scc_real_mask = [0] * len(sccs)
+        reachable = [()] * len(sccs)
         for sid, comp in enumerate(sccs):
-            if len(comp) == 1:
-                v = comp[0]
-                mask = bit_of[v] if v < num_real else 0
+            indices = tuple(v for v in comp if v < num_real)
+            reach = indices if len(indices) <= 8 else _impact_mask(indices)
+            for v in comp:
                 for nxt in adj[v]:
-                    mask |= scc_real_mask[scc_id[nxt]]
-                scc_real_mask[sid] = mask
-            else:
-                mask = 0
-                for v in comp:
-                    if v < num_real:
-                        mask |= bit_of[v]
-                    for nxt in adj[v]:
-                        nsid = scc_id[nxt]
-                        if nsid != sid:
-                            mask |= scc_real_mask[nsid]
-                scc_real_mask[sid] = mask
+                    nsid = scc_id[nxt]
+                    if nsid != sid:
+                        reach = _union_impact(reach, reachable[nsid])
+            reachable[sid] = reach
+        del sccs, adj
 
         mask_cache: Dict[int, Tuple[str, ...]] = {0: ()}
         block_cache: Dict[int, Tuple[str, ...]] = {}
         bc_get = block_cache.get
-        for u, c in targets_to_query:
-            reach_u = scc_real_mask[scc_id[u]] & ~bit_of[u]
+        for u in targets_to_query:
+            c = claims[u]
+            reach = reachable[scc_id[u]]
+            if isinstance(reach, tuple):
+                impact = [claim_ids[v] for v in sorted(reach) if v != u]
+                if impact or c.type == ASSUMPTION:
+                    counterfactual[c.id] = impact
+                continue
+            reach_u = reach & ~(1 << u)
             cached = mask_cache.get(reach_u)
             if cached is None:
                 if not (reach_u & (reach_u - 1)):

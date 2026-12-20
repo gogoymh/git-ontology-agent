@@ -10,9 +10,8 @@ from typing import Any, BinaryIO, Callable, Dict, Optional
 from . import __version__, log
 from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
-from .safety import safety_audit_state
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
-from .snapshot_audit import audit_snapshots
+from .snapshot_audit import audit_snapshots, safety_request, safety_snapshots
 
 _log = log.get("mcp")
 VERSIONS = ("2025-11-25", "2025-06-18")
@@ -153,6 +152,11 @@ SAFETY_AUDIT = {
         "properties": {
             "ref": {"type": "string", "pattern": r"\S", "default": "main",
                     "description": "Branch name or commit SHA to audit (default: main)."},
+            "refs": {"type": "array", "minItems": 1,
+                     "items": {"type": "string", "pattern": r"\S"},
+                     "description": "Ordered refs for a batch audit. Use instead of ref."},
+            "history": {"type": "integer", "minimum": 1,
+                        "description": "Audit up to this many first-parent commits per ref, newest first."},
             "min_confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7,
                                "description": "Minimum confidence threshold in [0.0, 1.0] for confirmed assumptions (default: 0.7)."},
             "required_ids": {"type": "array",
@@ -471,33 +475,21 @@ class Server:
         return {"n": restored.n, "branch": restored.branch, "title": restored.title, "base": base_short}
 
     def safety_audit(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if arguments.keys() - {"ref", "min_confidence", "required_ids"}:
-            raise ToolInputError("Pass optional ref, min_confidence, and required_ids arguments.")
-        ref = arguments.get("ref", "main")
-        if not isinstance(ref, str) or not ref.strip() or ref.strip().startswith("-") or any(c in ref for c in "\r\n\0"):
-            raise ToolInputError(f"Invalid ref {ref!r}.")
-        ref = ref.strip()
-        min_conf = 0.7
-        if "min_confidence" in arguments:
-            raw_mc = arguments["min_confidence"]
-            if isinstance(raw_mc, bool) or not isinstance(raw_mc, (int, float)):
-                raise ToolInputError("Pass min_confidence as a number between 0.0 and 1.0.")
-            min_conf = float(raw_mc)
-            if min_conf != min_conf or min_conf < 0.0 or min_conf > 1.0:
-                raise ToolInputError("Pass min_confidence between 0.0 and 1.0.")
-        req_ids = []
-        if "required_ids" in arguments:
-            raw_req = arguments["required_ids"]
-            if not isinstance(raw_req, list) or any(not isinstance(r, str) or not r.strip() for r in raw_req):
-                raise ToolInputError("Pass required_ids as an array of nonblank strings.")
-            req_ids = [r.strip() for r in raw_req]
+        if arguments.keys() - {"ref", "refs", "history", "min_confidence", "required_ids"}:
+            raise ToolInputError("Pass optional ref, refs, history, min_confidence, and required_ids arguments.")
+        try:
+            refs, history, options, batch = safety_request(arguments)
+        except ValueError as exc:
+            raise ToolInputError(str(exc)) from exc
         agent = self.agent
-        with agent.lock, agent.repo.reading():
-            sha = self._resolve_ref_sha(ref)
-            state = agent.repo.read_state(sha)
-            short = agent.repo.short(sha)
-        report = safety_audit_state(state, required_ids=req_ids, min_confidence=min_conf)
-        return {"ref": ref, "sha": sha, "short": short, **report}
+        with agent.lock:
+            rows = safety_snapshots(agent.repo, refs, history, **options)
+        if batch:
+            return {"rows": rows, "ok": all(row["ok"] for row in rows)}
+        row = rows[0]
+        if row["sha"] is None:
+            raise ToolInputError(f"Unknown ref {refs[0]!r}.")
+        return row
 
 
 def serve_mcp(make_agent: Callable[[], Agent], stdin: BinaryIO, stdout: BinaryIO) -> int:

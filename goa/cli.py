@@ -820,13 +820,13 @@ def cmd_log(args) -> int:
 def cmd_state(args) -> int:
     from .agent import DEFAULT_POLICY, _policy, preview_branch_merge
     repo = _existing_repo(args.repo)
-    if repo is None or (not args.audit and not repo.rev("main")):
+    safety = bool(getattr(args, "safety", False))
+    if repo is None or (not (args.audit or safety) and not repo.rev("main")):
         print(f"goa state: no conversation repository at {args.repo}", file=sys.stderr)
         return 1
     redundant = bool(getattr(args, "redundant", False))
     merge_preview = getattr(args, "merge_preview", None)
     impact = getattr(args, "impact", None)
-    safety = bool(getattr(args, "safety", False))
     if redundant and not args.audit:
         print("goa state: --redundant requires --audit", file=sys.stderr)
         return 1
@@ -834,8 +834,8 @@ def cmd_state(args) -> int:
         print("goa state: --audit, --merge-preview, --impact, and --safety are mutually exclusive", file=sys.stderr)
         return 1
     refs = args.ref or ["main"]
-    if args.history is not None and (not args.audit or args.history < 1):
-        print("goa state: --history requires --audit and a positive count", file=sys.stderr)
+    if args.history is not None and (not (args.audit or safety) or args.history < 1):
+        print("goa state: --history requires --audit or --safety and a positive count", file=sys.stderr)
         return 1
     if args.audit:
         from .snapshot_audit import audit_snapshots
@@ -852,6 +852,30 @@ def cmd_state(args) -> int:
                 else:
                     detail = f"missing={row['missing']} cycles={row['cycles']} held={row['held']} stale={row['stale']}"
                 print(f"{row['ref']} {row['sha'] or '-'} {detail}")
+        return int(any(not row["ok"] for row in rows))
+    if safety:
+        from .snapshot_audit import safety_snapshots
+
+        batch = len(refs) > 1 or args.history is not None
+        rows = safety_snapshots(repo, refs if batch else [refs[0] or "main"], args.history)
+        if args.json:
+            print(json.dumps(rows if batch else rows[0], ensure_ascii=False))
+        else:
+            for row in rows:
+                ref = row["ref"]
+                if row.get("error"):
+                    detail = f"Safety audit {ref}@{row['sha'] or '-'}: {row['error']}"
+                    print(detail, file=sys.stdout if batch else sys.stderr)
+                    continue
+                sha = row["sha"] if batch else row["short"]
+                verdict = "ok" if row["ok"] else "issues found"
+                print(_c("1", f"Safety audit {ref}@{sha}") + _c("2", f"  ({verdict})"))
+                print(f"  semantic_conflicts: {row['semantic_conflicts']}")
+                print(f"  unresolved: {row['unresolved']}")
+                assump = row["assumptions"]
+                print(f"  low_confidence: {assump['low_confidence']}")
+                print(f"  missing_required: {assump['missing_required']}")
+                print(f"  counterfactual_impact: {assump['counterfactual_impact']}")
         return int(any(not row["ok"] for row in rows))
     with repo.reading():
         if merge_preview is not None:
@@ -916,22 +940,6 @@ def cmd_state(args) -> int:
             if trace["history"]:
                 print(f"  history: {[h['id'] for h in trace['history']]}")
             return 0
-        if safety:
-            from .safety import safety_audit_state
-            report = safety_audit_state(state)
-            payload = {"ref": ref, "sha": sha, "short": repo.short(sha), **report}
-            if args.json:
-                print(json.dumps(payload, ensure_ascii=False))
-                return 0 if report["ok"] else 1
-            verdict = "ok" if report["ok"] else "issues found"
-            print(_c("1", f"Safety audit {ref}@{repo.short(sha)}") + _c("2", f"  ({verdict})"))
-            print(f"  semantic_conflicts: {report['semantic_conflicts']}")
-            print(f"  unresolved: {report['unresolved']}")
-            assump = report["assumptions"]
-            print(f"  low_confidence: {assump['low_confidence']}")
-            print(f"  missing_required: {assump['missing_required']}")
-            print(f"  counterfactual_impact: {assump['counterfactual_impact']}")
-            return 0 if report["ok"] else 1
         try:
             pol_text = repo.show(sha, "policy.yaml")
         except RuntimeError:
