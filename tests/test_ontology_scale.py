@@ -372,3 +372,189 @@ class GraphTests(unittest.TestCase):
             self.assertTrue(rep["ok"])
             self.assertEqual(len(rep["redundant"]), 10 * n)
             self.assertLess(dt, budget_s)
+
+    def test_dependency_rebase_cross_branch_drift_and_order_independence(self):
+        # Order-only depends_on change must NOT trigger false drift
+        b_ord = State([
+            Claim("a", FINDING, "1", "req.1"),
+            Claim("b", FINDING, "2", "req.1"),
+            Claim("out", DECISION, "ok", "req.1", depends_on=["a", "b"]),
+        ])
+        o_ord = b_ord.copy()
+        t_ord = b_ord.copy()
+        t_ord.put(Claim("out", DECISION, "ok", "req.2", depends_on=["b", "a"]))
+        m_ord, _ = merge3(b_ord, o_ord, t_ord)
+        self.assertEqual(stale_after_merge(b_ord, o_ord, t_ord, m_ord),
+                         {"all": [], "branch": [], "main": []})
+
+        # GOA-14 #1 forward: branch rebases booking depends_on from feed.legacy to feed.live (same value "open")
+        # while main changed feed.live to "closed"
+        base = State([
+            Claim("feed.legacy", FINDING, "open", "req.0", at=1),
+            Claim("feed.live", FINDING, "open", "req.0", at=1),
+            Claim("booking", DECISION, "open", "req.0", depends_on=["feed.legacy"], at=1),
+        ])
+        ours_fwd = base.copy()
+        ours_fwd.put(Claim("feed.live", FINDING, "closed", "req.2", at=2))
+        theirs_fwd = base.copy()
+        theirs_fwd.put(Claim("booking", DECISION, "open", "req.1", depends_on=["feed.live"], at=3))
+        merged_fwd, _ = merge3(base, ours_fwd, theirs_fwd)
+        self.assertEqual(stale_after_merge(base, ours_fwd, theirs_fwd, merged_fwd), {
+            "all": ["booking"],
+            "branch": ["booking"],
+            "main": [],
+        })
+
+        # GOA-14 #1 symmetric: main rebases booking depends_on to feed.live while branch changes feed.live to "closed"
+        ours_sym = base.copy()
+        ours_sym.put(Claim("booking", DECISION, "open", "req.2", depends_on=["feed.live"], at=2))
+        theirs_sym = base.copy()
+        theirs_sym.put(Claim("feed.live", FINDING, "closed", "req.1", at=3))
+        merged_sym, _ = merge3(base, ours_sym, theirs_sym)
+        self.assertEqual(stale_after_merge(base, ours_sym, theirs_sym, merged_sym), {
+            "all": ["booking"],
+            "branch": [],
+            "main": ["booking"],
+        })
+
+        # End-to-end Agent._merge: both recompute and stalled paths prevent merging obsolete "open" booking
+        for direction in ("branch_rebased", "main_rebased"):
+            for can_recompute in (True, False):
+                with self.subTest(direction=direction, can_recompute=can_recompute), TemporaryDirectory() as path:
+                    skill = QuotaSkill(())
+                    agent = Agent(path, lang="en", skills=[skill])
+                    seed = State([
+                        Claim("feed.legacy", FINDING, "open", "req.0", at=1),
+                        Claim("feed.live", FINDING, "open", "req.0", at=1),
+                        Claim("booking", FINDING, "open", "req.0", depends_on=["feed.legacy"], at=1),
+                    ])
+                    agent.repo.commit_state("main", seed, "seed feeds", {})
+                    agent.submit("update booking")
+
+                    first_step = (
+                        [Claim("booking", FINDING, "open", "req.1", depends_on=["feed.live"])]
+                        if direction == "branch_rebased"
+                        else [Claim("feed.live", FINDING, "closed", "req.1")]
+                    )
+
+                    def recompute_step(st, req, at):
+                        bk = st.get("booking")
+                        if bk is not None and bk.status == INVALID:
+                            if not can_recompute:
+                                return None
+                            dep_id = bk.depends_on[0]
+                            return [Claim("booking", FINDING, st.get(dep_id).value, req, depends_on=list(bk.depends_on))]
+                        return None
+
+                    with patch.object(skill, "next_step", side_effect=[first_step]), \
+                         patch.object(skill, "pending", return_value=[]):
+                        agent.tick()
+
+                    main_st = agent.repo.read_state("main")
+                    if direction == "branch_rebased":
+                        main_st.put(Claim("feed.live", FINDING, "closed", "req.99", at=50))
+                    else:
+                        main_st.put(Claim("booking", FINDING, "open", "req.99", depends_on=["feed.live"], at=50))
+                    agent.repo.commit_state("main", main_st, "concurrent main update", {})
+
+                    with patch.object(skill, "next_step", side_effect=recompute_step), \
+                         patch.object(skill, "pending", return_value=[]):
+                        agent.run()
+
+                    final_main = agent.repo.read_state("main")
+                    if can_recompute:
+                        self.assertEqual(agent.tasks[0].status, "merged")
+                        self.assertEqual(final_main.get("booking").value, "closed")
+                        self.assertEqual(final_main.get("booking").status, CONFIRMED)
+                    else:
+                        self.assertEqual(agent.tasks[0].outcome, "stalled")
+                        self.assertFalse(agent.tasks[0].conversation_merged)
+
+    def test_synced_main_trailer_restored_across_restart_prevents_resync_loop(self):
+        with TemporaryDirectory() as path:
+            skill = QuotaSkill(())
+            agent = Agent(path, lang="en", skills=[skill])
+            agent.submit("start")
+            initial = [
+                Claim("source.city", ASSUMPTION, "Busan", "req.1"),
+                Claim("answer", DECISION, "Busan plan", "req.1", depends_on=["source.city"]),
+            ]
+            with patch.object(skill, "next_step", side_effect=[initial]), \
+                 patch.object(skill, "pending", return_value=[]):
+                agent.tick()
+
+            main = agent.repo.read_state("main")
+            main.put(Claim("source.city", ASSUMPTION, "Daegu", "req.2", corrects="req.1", at=50))
+            main_head = agent.repo.commit_state("main", main, "correct city on main", {})
+
+            # Tick 1 triggers drift sync commit with Synced-Main trailer
+            with patch.object(skill, "next_step", return_value=None), \
+                 patch.object(skill, "pending", return_value=[]):
+                agent.tick()
+            self.assertEqual(agent.tasks[0].synced_main_head, main_head)
+            self.assertIn(f"Synced-Main: {main_head}", agent.repo.message("req/1"))
+
+            # Restart Agent and have stubborn skill keep producing stale drift at the same main_head
+            def stubborn_recompute(state, req, at):
+                if state.get("answer") and state.get("answer").status == INVALID:
+                    state.claims["source.city"] = Claim("source.city", ASSUMPTION, "Busan", "req.1", at=1)
+                    return [Claim("answer", DECISION, "stale Busan plan", "req.1", depends_on=["source.city"])]
+                return None
+
+            reopened = Agent(path, lang="en", skills=[skill])
+            self.assertEqual(reopened.tasks[0].synced_main_head, main_head)
+            commits_before = len(reopened.repo.log("req/1", n=50))
+            with patch.object(skill, "next_step", side_effect=stubborn_recompute), \
+                 patch.object(skill, "pending", return_value=[]):
+                reopened.run(max_ticks=10)
+            self.assertEqual(reopened.tasks[0].outcome, "stalled")
+            self.assertFalse(reopened.tasks[0].conversation_merged)
+            # Only 1 recompute commit happened after restart, no repeated sync main commit
+            self.assertEqual(len(reopened.repo.log("req/1", n=50)), commits_before + 1)
+
+    def test_shared_wildcard_trace_causes_bases_and_drift_sync_scale(self):
+        import time
+        from goa.agent import _sync_drift_to_branch
+
+        # Exact order and semantic equivalence on mixed direct + shared wildcard graph
+        small = State([
+            Claim("src.0", FINDING, "a"),
+            Claim("src.1", FINDING, "b"),
+            Claim("mid.0", FINDING, "m0", depends_on=["src.*", "src.1"]),
+            Claim("mid.1", FINDING, "m1", depends_on=["src.*"]),
+            Claim("out.0", DECISION, "o0", depends_on=["mid.*", "src.0"]),
+        ])
+        trace = small.trace_causes("out.0")
+        self.assertEqual(trace["upstream"], ["mid.0", "mid.1", "src.0", "src.1"])
+        self.assertEqual(small.bases(["out.0"], ["src.1", "mid.0"]), ["src.1", "mid.0"])
+
+        # Scale benchmark at n=2000 shared wildcard fan-in/fan-out
+        n = 2000
+        large = State(
+            [Claim(f"src.{i}", FINDING, i) for i in range(n)]
+            + [Claim(f"mid.{i}", FINDING, i, depends_on=["src.*"]) for i in range(n)]
+            + [Claim("out.0", DECISION, 0, depends_on=["mid.*"])]
+        )
+        t0 = time.process_time()
+        tc = large.trace_causes("out.0")
+        dt_trace = time.process_time() - t0
+        self.assertEqual(len(tc["upstream"]), 2 * n)
+        self.assertEqual(tc["upstream"][:3], ["mid.0", "mid.1", "mid.2"])
+        self.assertEqual(tc["upstream"][n:n + 3], ["src.0", "src.1", "src.2"])
+        self.assertLess(dt_trace, 0.05)
+
+        t0 = time.process_time()
+        bs = large.bases(["out.0"], ["src.0", f"src.{n - 1}"])
+        dt_bases = time.process_time() - t0
+        self.assertEqual(bs, ["src.0", f"src.{n - 1}"])
+        self.assertLess(dt_bases, 0.05)
+
+        branch_copy = large.copy()
+        merged_copy = large.copy()
+        merged_copy.put(Claim("src.0", FINDING, 999))
+        t0 = time.process_time()
+        synced = _sync_drift_to_branch(branch_copy, merged_copy, ["out.0"])
+        dt_sync = time.process_time() - t0
+        self.assertEqual(synced, ["src.0"])
+        self.assertEqual(branch_copy.get("out.0").status, INVALID)
+        self.assertLess(dt_sync, 0.08)

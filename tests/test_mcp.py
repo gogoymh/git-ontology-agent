@@ -70,10 +70,22 @@ class MCP(unittest.TestCase):
                 self.assertIn("tools", init["result"]["capabilities"])
                 self.assertEqual(ping["result"], {})
                 tools = {entry["name"]: entry for entry in listed["result"]["tools"]}
-                self.assertEqual(set(tools), {"goa_ask", "goa_history", "goa_state"})
+                expected_tools = {
+                    "goa_ask",
+                    "goa_history",
+                    "goa_state",
+                    "goa_preview_merge",
+                    "goa_impact",
+                    "goa_audit",
+                    "goa_diff",
+                }
+                self.assertEqual(set(tools), expected_tools)
                 self.assertEqual(tools["goa_ask"]["inputSchema"]["required"], ["messages"])
-                self.assertTrue(tools["goa_history"]["annotations"]["readOnlyHint"])
-                self.assertTrue(tools["goa_state"]["annotations"]["readOnlyHint"])
+                self.assertEqual(tools["goa_impact"]["inputSchema"]["required"], ["claim_id"])
+                for name in expected_tools:
+                    self.assertIs(tools[name]["inputSchema"]["additionalProperties"], False)
+                for ro_name in expected_tools - {"goa_ask"}:
+                    self.assertTrue(tools[ro_name]["annotations"]["readOnlyHint"])
                 self.assertFalse(self.repo.exists())
 
     def test_ask_merges_request_and_follow_up(self):
@@ -135,5 +147,109 @@ class MCP(unittest.TestCase):
         argv = [config["command"], *config["args"]]
         argv[argv.index("--repo") + 1] = str(self.repo)
         _, listed = self.exchange([*handshake(), request(2, "tools/list")], argv=argv)
-        self.assertEqual({entry["name"] for entry in listed["result"]["tools"]},
-                         {"goa_ask", "goa_history", "goa_state"})
+        expected_tools = {
+            "goa_ask",
+            "goa_history",
+            "goa_state",
+            "goa_preview_merge",
+            "goa_impact",
+            "goa_audit",
+            "goa_diff",
+        }
+        self.assertEqual({entry["name"] for entry in listed["result"]["tools"]}, expected_tools)
+        for tool_name in expected_tools:
+            self.assertIn(f"`{tool_name}`", readme)
+
+    def test_readonly_inspection_tools_and_single_pass_state(self):
+        from unittest.mock import patch
+        from goa.agent import Agent
+        from goa.gitstore import Repo
+        from goa.mcp import Server
+        from goa.ontology import CONSTRAINT, DECISION, FINDING, Claim, State
+
+        agent = Agent(str(self.repo), llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        for _ in range(4):
+            agent.tick()
+        # Add a second cancelled branch and a branch with a redundant edge for goa_audit
+        agent.repo.branch("cancelled/req/2", "main")
+        red_state = State([
+            Claim("src.a", FINDING, "1"),
+            Claim("src.b", FINDING, "2", depends_on=["src.a"]),
+            Claim("out", DECISION, "3", depends_on=["src.*", "src.a"]),
+        ])
+        agent.repo.commit_state("cancelled/req/2", red_state, "archived redundant", {"Branch": "req/2"})
+
+        main_state = agent.repo.read_state("main")
+        main_state.put(Claim("constraint.budget", CONSTRAINT, "₩500,000", "req.9", label="budget", at=99))
+        agent.repo.commit_state("main", main_state, "budget on main", {})
+        refs_before = agent.repo.git("show-ref")
+
+        # 1. Server.state uses reading() + merged_into() instead of 2N is_ancestor calls
+        srv = Server(lambda: agent)
+        with patch.object(Repo, "is_ancestor", side_effect=AssertionError("is_ancestor should not be called")):
+            st_data = srv.state({})
+        self.assertEqual(st_data["branches"]["open"], ["req/1"])
+        self.assertEqual(st_data["branches"]["cancelled"], ["cancelled/req/2"])
+
+        # 2. Exercise goa_preview_merge, goa_impact, goa_audit, goa_diff + error inputs over stdio MCP
+        replies = self.exchange([
+            *handshake(),
+            tool(1, "goa_preview_merge", branch="req/1"),
+            tool(2, "goa_preview_merge"),
+            tool(3, "goa_impact", claim_id="plan.hotel", ref="req/1"),
+            tool(4, "goa_impact", claim_id="missing.claim"),
+            tool(5, "goa_audit", refs=["main", "cancelled/req/2"], history=2),
+            tool(6, "goa_audit", refs=["cancelled/req/2"], redundant=True),
+            tool(7, "goa_diff", ref="req/1"),
+            tool(8, "goa_diff"),
+            tool(9, "goa_audit", refs=["req/1"]),
+            tool(10, "goa_preview_merge", branch="req/999"),
+            tool(11, "goa_impact", claim_id="  "),
+            tool(12, "goa_audit", refs=[]),
+            tool(13, "goa_audit", history=True),
+            tool(14, "goa_diff", ref="--bad"),
+        ])
+        preview1 = self.tool_result(replies[1])
+        preview_default = self.tool_result(replies[2])
+        self.assertEqual(preview1["branch"], "req/1")
+        self.assertEqual(preview_default["branch"], "req/1")
+        self.assertFalse(preview1["ready_to_merge"])
+        self.assertIn("plan.hotel", preview1["stale"])
+
+        impact = self.tool_result(replies[3])
+        self.assertTrue(impact["found"])
+        self.assertEqual(impact["ref"], "req/1")
+        self.assertEqual(len(impact["short"]), 7)
+        self.assertIn("hotel.candidates", impact["upstream"])
+        self.assertIn("plan.total", impact["downstream"])
+
+        miss_impact = self.tool_result(replies[4])
+        self.assertFalse(miss_impact["found"])
+        self.assertEqual(miss_impact["ref"], "main")
+
+        audit_res = self.tool_result(replies[5])
+        self.assertTrue(audit_res["ok"])
+        self.assertFalse(audit_res["redundant"])
+        self.assertEqual(len(audit_res["rows"]), 4)
+        self.assertTrue(all("redundant" not in r for r in audit_res["rows"]))
+
+        audit_red = self.tool_result(replies[6])
+        self.assertTrue(audit_red["ok"])
+        self.assertTrue(audit_red["redundant"])
+        self.assertEqual(audit_red["rows"][0]["redundant"], [["out", "src.a"]])
+
+        diff1 = self.tool_result(replies[7])
+        diff_default = self.tool_result(replies[8])
+        self.assertEqual(diff1["ref"], "req/1")
+        self.assertEqual(diff_default["ref"], "req/1")
+        self.assertTrue(any(c["id"] == "plan.hotel" for c in diff1["added"]))
+
+        audit_missing = self.tool_result(replies[9])
+        self.assertFalse(audit_missing["ok"])
+        self.assertTrue(audit_missing["rows"][0]["missing"])
+
+        for err_reply in replies[10:]:
+            self.assertTrue(err_reply["result"]["isError"], err_reply)
+
+        self.assertEqual(agent.repo.git("show-ref"), refs_before)

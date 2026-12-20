@@ -74,6 +74,63 @@ class Stage5SafetyTests(unittest.TestCase):
         self.assertTrue(is_verification_stale(st.get("csv.output"), "new_fp"))
         self.assertFalse(is_verification_stale(st.get("csv.output"), "old_fp"))
 
+    def test_wildcard_and_transitive_semantic_conflicts_and_scale(self):
+        import time
+        from goa.ontology import CONFLICT, IN_PROGRESS, SUPERSEDED
+
+        # 1. Direct wildcard constraint.* and transitive decision -> finding -> constraint.*
+        st = State([
+            Claim("constraint.tier", CONSTRAINT, "exclude luxury", "req.1"),
+            Claim("constraint.meal", CONSTRAINT, "no seafood", "req.1"),
+            Claim("hotel.candidates", FINDING, "luxury suite, standard", "req.1",
+                  depends_on=["constraint.*"]),
+            Claim("plan.hotel", DECISION, "book luxury suite", "req.1",
+                  depends_on=["hotel.candidates"]),
+            Claim("plan.dinner", DECISION, "seafood course", "req.1",
+                  depends_on=["constraint.*"]),
+            Claim("plan.safe", DECISION, "standard room without luxury", "req.1",
+                  depends_on=["constraint.*"]),
+            Claim("archive.mid#req.0", FINDING, "old", "req.0", status=SUPERSEDED,
+                  depends_on=["constraint.*"]),
+            Claim("plan.archived_only", DECISION, "luxury archive", "req.1",
+                  depends_on=["archive.mid#req.0"]),
+        ])
+        violations = [c for c in detect_semantic_conflicts(st) if c["kind"] == "constraint_violation"]
+        self.assertEqual(
+            [(v["constraint"], v["decision"]) for v in violations],
+            [("constraint.tier", "plan.hotel"), ("constraint.meal", "plan.dinner")],
+        )
+
+        # 2. Direct and transitive stale_dependent (invalid, conflict, in_progress Finding), skipping SUPERSEDED
+        for src_type, src_status in ((DECISION, INVALID), (ASSUMPTION, CONFLICT), (FINDING, IN_PROGRESS)):
+            st_stale = State([
+                Claim("src.feed", src_type, "raw", "req.1", status=src_status),
+                Claim("mid.parse", FINDING, "parsed", "req.1", depends_on=["src.*"]),
+                Claim("out.plan", DECISION, "final", "req.1", depends_on=["mid.parse"]),
+                Claim("old.mid#req.0", FINDING, "archived", "req.0", status=SUPERSEDED, depends_on=["src.feed"]),
+                Claim("out.behind_archive", DECISION, "safe", "req.1", depends_on=["old.mid#req.0"]),
+            ])
+            stale_conflicts = [c for c in detect_semantic_conflicts(st_stale) if c["kind"] == "stale_dependent"]
+            self.assertEqual(
+                [(c["claim"], c["dependency"], c["dependency_status"]) for c in stale_conflicts],
+                [
+                    ("mid.parse", "src.feed", src_status),
+                    ("out.plan", "src.feed", src_status),
+                ],
+            )
+
+        # 3. Linear-time O(C + D + E) scale on 400 wildcard constraints x 400 decisions
+        n = 400
+        st_scale = State(
+            [Claim(f"c.{i}.rule", CONSTRAINT, f"exclude tok{i}", "req.1") for i in range(n)]
+            + [Claim(f"d.{j}.plan", DECISION, f"use tok{j}", "req.1", depends_on=["c.*"]) for j in range(n)]
+        )
+        t0 = time.process_time()
+        found = detect_semantic_conflicts(st_scale)
+        dt = time.process_time() - t0
+        self.assertEqual(len(found), n)
+        self.assertLess(dt, 0.2)
+
     def test_fault_injection_cancelled_context_leak_prevented(self):
         agent = Agent(self.tmp, llm="offline", decision="local", lang="en")
         agent.submit("Plan my Busan business trip next week")

@@ -11,11 +11,13 @@ import hashlib
 import logging
 import re
 import time
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from . import log
-from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, REQUEST, SUPERSEDED, Claim, State
+from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, REQUEST,
+                       SUPERSEDED, Claim, State, _wildcards)
 
 _log = log.get("safety")
 
@@ -99,46 +101,198 @@ def classify_risk(changed_files: Sequence[str], diff_text: str = "") -> Dict[str
 
 # --- Post-Merge Semantic Conflict & Stale Verification -----------------------
 
+_BAN_RE = re.compile(r"(?:exclude|forbid|disallow|no)\s+([a-z0-9_]+)")
+_WORD_RE = re.compile(r"[a-z0-9_]+")
+
+
 def detect_semantic_conflicts(state: State) -> List[Dict[str, Any]]:
     """Detect post-merge semantic conflicts even when git text merge succeeded cleanly.
 
     Checks for:
-    - Confirmed findings and decisions with an invalid or conflicting direct dependency.
-    - Contradictory constraints/decisions (e.g., 'exclude X' alongside a decision explicitly including X).
+    - Confirmed findings and decisions directly or transitively downstream of an invalid,
+      conflicting, or in-progress Finding dependency (excluding SUPERSEDED archive paths).
+    - Contradictory constraints/decisions connected by direct, wildcard (`constraint.*`),
+      or transitive dependencies (or sharing a top-level prefix) in O(C + D + E).
     """
     conflicts: List[Dict[str, Any]] = []
-    targets = state.dependency_targets()
+    superseded: Set[str] = {c.id for c in state if c.status == SUPERSEDED}
+    reverse: Dict[str, List[str]] = defaultdict(list)
     for c in state:
-        if c.type not in (DECISION, FINDING) or c.status != CONFIRMED:
+        if c.status == SUPERSEDED:
             continue
-        for dep in dict.fromkeys(cid for pattern in c.depends_on for cid in targets(pattern)):
-            target = state.get(dep)
-            if target is not None and target.status in ("invalid", "conflict"):
+        for pattern in c.depends_on:
+            reverse[pattern].append(c.id)
+
+    # 1. Direct and transitive stale dependents via reverse dependency graph
+    stale_sources = [
+        c.id for c in state
+        if c.status in (INVALID, CONFLICT) or (c.type == FINDING and c.status == IN_PROGRESS)
+    ]
+    if stale_sources:
+        direct_stale: Dict[str, List[str]] = defaultdict(list)
+        first_source: Dict[str, str] = {}
+        for src_id in stale_sources:
+            first_source[src_id] = src_id
+            for pat in (src_id, *_wildcards(src_id)):
+                for dep_cid in reverse.get(pat, ()):
+                    if dep_cid != src_id and src_id not in direct_stale[dep_cid]:
+                        direct_stale[dep_cid].append(src_id)
+
+        expanded_stale_pats: Set[str] = set()
+        queue = deque(stale_sources)
+        while queue:
+            cur = queue.popleft()
+            origin = first_source[cur]
+            for pat in (cur, *_wildcards(cur)):
+                if pat in expanded_stale_pats:
+                    continue
+                expanded_stale_pats.add(pat)
+                for nxt in reverse.get(pat, ()):
+                    if nxt in superseded or nxt in first_source:
+                        continue
+                    first_source[nxt] = origin
+                    queue.append(nxt)
+
+        for c in state:
+            if c.type not in (DECISION, FINDING) or c.status != CONFIRMED:
+                continue
+            if c.id in direct_stale:
+                d_list = direct_stale[c.id]
+                if len(d_list) > 1:
+                    d_set = set(d_list)
+                    ordered: List[str] = []
+                    for pat in c.depends_on:
+                        if pat.endswith(".*"):
+                            for sid in d_list:
+                                if pat in _wildcards(sid) and sid not in ordered:
+                                    ordered.append(sid)
+                        elif pat in d_set and pat not in ordered:
+                            ordered.append(pat)
+                    d_list = ordered
+                for dep_id in d_list:
+                    target = state.claims[dep_id]
+                    conflicts.append({
+                        "kind": "stale_dependent",
+                        "claim": c.id,
+                        "dependency": dep_id,
+                        "dependency_status": target.status,
+                    })
+            elif c.id in first_source:
+                origin = first_source[c.id]
+                target = state.claims[origin]
                 conflicts.append({
                     "kind": "stale_dependent",
                     "claim": c.id,
-                    "dependency": dep,
+                    "dependency": origin,
                     "dependency_status": target.status,
                 })
-    # Check explicit constraint vs decision contradictions on common key tokens
-    constraints = [c for c in state if c.type == CONSTRAINT and c.status == CONFIRMED]
-    decisions = [c for c in state if c.type == DECISION and c.status == CONFIRMED]
-    for con in constraints:
-        con_s = str(con.value).lower()
-        m_ex = re.search(r"(?:exclude|forbid|disallow|no)\s+([a-z0-9_]+)", con_s)
+
+    # 2. Wildcard & transitive constraint violations in O(C + D + E)
+    active_constraints: List[Tuple[int, Claim, str]] = []
+    banned_vocab: Set[str] = set()
+    cons_by_prefix_tok: Dict[str, Dict[str, List[Tuple[int, Claim]]]] = defaultdict(lambda: defaultdict(list))
+    for con in state:
+        if con.type != CONSTRAINT or con.status != CONFIRMED:
+            continue
+        m_ex = _BAN_RE.search(str(con.value).lower())
         if not m_ex:
             continue
         banned = m_ex.group(1)
-        for dec in decisions:
-            if con.id in dec.depends_on or con.id.split(".")[0] == dec.id.split(".")[0]:
-                dec_s = str(dec.value).lower()
-                if banned in dec_s and f"exclude {banned}" not in dec_s and f"without {banned}" not in dec_s:
-                    conflicts.append({
-                        "kind": "constraint_violation",
-                        "constraint": con.id,
-                        "decision": dec.id,
-                        "detail": f"decision {dec.id} mentions forbidden token {banned!r}",
-                    })
+        c_idx = len(active_constraints)
+        active_constraints.append((c_idx, con, banned))
+        banned_vocab.add(banned)
+        cons_by_prefix_tok[con.id.split(".", 1)[0]][banned].append((c_idx, con))
+
+    if not active_constraints:
+        return conflicts
+
+    dec_index_by_id: Dict[str, int] = {}
+    decisions: List[Claim] = []
+    dec_hit_tokens: List[List[str]] = []
+    violations: Dict[Tuple[int, int], str] = {}
+
+    for dec in state:
+        if dec.type != DECISION or dec.status != CONFIRMED:
+            continue
+        dec_s = str(dec.value).lower()
+        words = set(_WORD_RE.findall(dec_s))
+        if any("_" in w for w in words):
+            words.update(sub for w in list(words) if "_" in w for sub in w.split("_") if sub)
+        hits = [
+            tok for tok in (words & banned_vocab)
+            if f"exclude {tok}" not in dec_s and f"without {tok}" not in dec_s
+        ]
+        if not hits:
+            continue
+        d_idx = len(decisions)
+        dec_index_by_id[dec.id] = d_idx
+        decisions.append(dec)
+        dec_hit_tokens.append(hits)
+        prefix_map = cons_by_prefix_tok.get(dec.id.split(".", 1)[0])
+        if prefix_map:
+            for tok in hits:
+                for c_idx, _ in prefix_map.get(tok, ()):
+                    violations[(c_idx, d_idx)] = tok
+
+    if not decisions:
+        return conflicts
+
+    hub_cons: Dict[str, Dict[str, List[int]]] = defaultdict(lambda: defaultdict(list))
+    for c_idx, con, banned in active_constraints:
+        for pat in _wildcards(con.id):
+            if pat in reverse:
+                hub_cons[pat][banned].append(c_idx)
+        if con.id in reverse:
+            seen_exact = {con.id}
+            exact_q = deque([con.id])
+            while exact_q:
+                cur = exact_q.popleft()
+                for nxt in reverse.get(cur, ()):
+                    if nxt in superseded or nxt in seen_exact:
+                        continue
+                    seen_exact.add(nxt)
+                    d_idx = dec_index_by_id.get(nxt)
+                    if d_idx is not None and banned in dec_hit_tokens[d_idx]:
+                        violations[(c_idx, d_idx)] = banned
+                    for wpat in _wildcards(nxt):
+                        if wpat in reverse:
+                            hub_cons[wpat][banned].append(c_idx)
+                    if nxt in reverse:
+                        exact_q.append(nxt)
+
+    for hub_pat, tok_map in list(hub_cons.items()):
+        seen_nodes: Set[str] = set()
+        expanded_pats: Set[str] = {hub_pat}
+        hub_q = deque()
+        for nxt in reverse.get(hub_pat, ()):
+            if nxt not in superseded and nxt not in seen_nodes:
+                seen_nodes.add(nxt)
+                hub_q.append(nxt)
+        while hub_q:
+            cur = hub_q.popleft()
+            d_idx = dec_index_by_id.get(cur)
+            if d_idx is not None:
+                for tok in dec_hit_tokens[d_idx]:
+                    for c_idx in tok_map.get(tok, ()):
+                        violations[(c_idx, d_idx)] = tok
+            for pat in (cur, *_wildcards(cur)):
+                if pat in expanded_pats:
+                    continue
+                expanded_pats.add(pat)
+                for nxt in reverse.get(pat, ()):
+                    if nxt not in superseded and nxt not in seen_nodes:
+                        seen_nodes.add(nxt)
+                        hub_q.append(nxt)
+
+    for (c_idx, d_idx), banned in sorted(violations.items()):
+        con = active_constraints[c_idx][1]
+        dec = decisions[d_idx]
+        conflicts.append({
+            "kind": "constraint_violation",
+            "constraint": con.id,
+            "decision": dec.id,
+            "detail": f"decision {dec.id} mentions forbidden token {banned!r}",
+        })
     return conflicts
 
 

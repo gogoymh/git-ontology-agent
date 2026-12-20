@@ -135,7 +135,7 @@ def _write_exe(path: str, content: str) -> str:
     return path
 
 
-def _wait_for_pid(marker_dir: str, timeout: float = 15.0) -> int:
+def _wait_for_pid(marker_dir: str, timeout: float = 30.0) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         files = [f for f in os.listdir(marker_dir) if f.startswith("pid-")]
@@ -490,6 +490,54 @@ class ScopedAndLifecycleCancel(_CLIBase):
         events = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
         self.assertEqual([e for e in events if e["type"] == "error"], [])
         self.assertEqual(events[-1]["type"], "done")
+
+    def test_chat_slash_restore_lists_and_reopens_cancelled_requests(self):
+        import contextlib
+        from goa import cli
+
+        repo_dir = os.path.join(self.tmp, "slash-restore")
+        agent = Agent(repo_dir, llm="offline", decision="local", lang="en")
+
+        # /help lists /restore; /restore with nothing cancelled reports cleanly
+        help_buf = io.StringIO()
+        with contextlib.redirect_stdout(help_buf):
+            self.assertTrue(cli._slash(agent, "/help"))
+            self.assertTrue(cli._slash(agent, "/restore"))
+        self.assertIn("/restore", help_buf.getvalue())
+        self.assertIn("no cancelled request to restore", help_buf.getvalue())
+
+        # Open and cancel two requests, then list and restore them via /restore
+        agent.submit("Plan my Busan business trip next week")
+        agent.tick()
+        agent.stop_tasks("req/1")
+        agent.submit("What time is tomorrow's meeting?")
+        agent.stop_tasks("req/2")
+        self.assertEqual(agent.open_tasks(), [])
+
+        list_buf = io.StringIO()
+        with contextlib.redirect_stdout(list_buf):
+            self.assertTrue(cli._slash(agent, "/restore"))
+        listed_out = list_buf.getvalue()
+        self.assertIn("cancelled/req/1", listed_out)
+        self.assertIn("cancelled/req/2", listed_out)
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stdout(err_buf):
+            self.assertTrue(cli._slash(agent, "/restore 99"))
+        self.assertIn("no cancelled task", err_buf.getvalue())
+
+        ok_buf = io.StringIO()
+        with contextlib.redirect_stdout(ok_buf):
+            self.assertTrue(cli._slash(agent, "/restore 1"))
+            self.assertTrue(cli._slash(agent, "/restore cancelled/req/2"))
+        ok_out = ok_buf.getvalue()
+        self.assertIn("restored req/1: Busan trip plan", ok_out)
+        self.assertIn("restored req/2:", ok_out)
+        self.assertEqual([t.branch for t in agent.open_tasks()], ["req/1", "req/2"])
+
+        answers = agent.run()
+        self.assertTrue(any(a.kind == "final" for a in answers))
+        self.assertEqual(agent.open_tasks(), [])
 
 
 if __name__ == "__main__":

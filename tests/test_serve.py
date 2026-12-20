@@ -217,6 +217,67 @@ class Serve(Case):
         self.assertTrue(any("invalid ref" in m for m in errors), errors)
         self.assertEqual(agent.repo.git("show-ref"), refs_before)
 
+    def test_audit_and_restore_commands(self):
+        from goa.agent import Agent
+        from goa.ontology import DECISION, FINDING, Claim, State
+
+        conv = os.path.join(self.tmp, "conv")
+        agent = Agent(conv, llm="offline", decision="local", lang="en")
+        agent.submit("Plan my Busan business trip next week")
+        agent.tick()
+        agent.stop_tasks("req/1")
+        self.assertIsNotNone(agent.repo.rev("cancelled/req/1"))
+
+        # Add an auxiliary snapshot with a redundant edge for audit redundant=True
+        agent.repo.branch("check/red", "main")
+        agent.repo.commit_state("check/red", State([
+            Claim("src.a", FINDING, "1"),
+            Claim("src.b", FINDING, "2", depends_on=["src.a"]),
+            Claim("out", DECISION, "3", depends_on=["src.*", "src.a"]),
+        ]), "redundant fixture", {})
+        refs_before_audit = agent.repo.git("show-ref")
+
+        # 1. Read-only audit + validation errors leave Git refs untouched
+        audit_events = self.piped([
+            json.dumps({"type": "audit"}),
+            json.dumps({"type": "audit", "refs": ["main", "check/red"], "history": 2, "redundant": True}),
+            json.dumps({"type": "audit", "refs": []}),
+            json.dumps({"type": "audit", "history": 0}),
+            json.dumps({"type": "audit", "redundant": "yes"}),
+            json.dumps({"type": "quit"}),
+        ], "--llm", "offline", "--decision", "local")
+        audits = [e for e in audit_events if e["type"] == "audit"]
+        self.assertEqual(len(audits), 2)
+        self.assertTrue(audits[0]["ok"])
+        self.assertFalse(audits[0]["redundant"])
+        self.assertEqual([r["ref"] for r in audits[0]["rows"]], ["main"])
+        self.assertTrue(audits[1]["ok"])
+        self.assertTrue(audits[1]["redundant"])
+        red_rows = [r for r in audits[1]["rows"] if r["ref"] == "check/red" and r.get("redundant")]
+        self.assertEqual(red_rows[0]["redundant"], [["out", "src.a"]])
+        audit_errors = [e["message"] for e in audit_events if e["type"] == "error"]
+        self.assertEqual(len(audit_errors), 3)
+        self.assertEqual(agent.repo.git("show-ref"), refs_before_audit)
+
+        # 2. restore reopens cancelled/req/1, emits restored + tasks, and wakes worker to merge into main
+        restore_events = self.piped([
+            json.dumps({"type": "restore", "branch": "cancelled/req/99"}),
+            json.dumps({"type": "restore", "branch": "cancelled/req/1"}),
+        ], "--llm", "offline", "--decision", "local")
+        restore_errors = [e["message"] for e in restore_events if e["type"] == "error"]
+        self.assertTrue(any("no cancelled task" in m for m in restore_errors), restore_errors)
+        restored = next(e for e in restore_events if e["type"] == "restored")
+        self.assertEqual((restored["n"], restored["branch"], restored["title"]),
+                         (1, "req/1", "Busan trip plan"))
+        self.assertRegex(restored["base"], r"^[0-9a-f]{7}$")
+        tasks_events = [e["open"] for e in restore_events if e["type"] == "tasks"]
+        self.assertTrue(any(open_list == [{"n": 1, "title": "Busan trip plan", "branch": "req/1"}]
+                            for open_list in tasks_events))
+        self.assertEqual(tasks_events[-1], [])
+        finals = [e for e in restore_events if e["type"] == "answer" and e["kind"] == "final"]
+        self.assertEqual(len(finals), 1)
+        self.assertIn("Busan", finals[0]["text"])
+
 
 class Stub:
     """What `Server` reads from an agent, with no request open."""

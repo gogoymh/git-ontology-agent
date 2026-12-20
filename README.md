@@ -381,6 +381,10 @@ After installing GOA, register `goa mcp` as a local stdio server in your MCP cli
 - `goa_ask` takes `{"messages": ["Plan my Busan business trip next week", "Keep the budget under 500,000 won"]}` and returns interim and final answers with Git source and answer commits. All messages are submitted in order before the engine runs the work. If `needs_clarification` is true, `pending` holds the waiting question (`{"n", "question"}`) and the next call answers it; the question waits in git, so a restarted server still takes it as the reply.
 - `goa_history` takes `{}` for recent turns. Set `limit` to change the page size and pass `next_before` from the result as `before` to read an older page.
 - `goa_state` takes `{}` (or `{"ref": "req/1"}`) and returns the ontology claims, branches (`open`, `merged`, `cancelled`), `policy`, and any `pending` clarifying question at that ref or commit.
+- `goa_preview_merge` takes `{}` (or `{"branch": "req/1"}`) and previews the 3-way ontology merge of an open or cancelled request branch into `main` (`added`, `changed`, `stacked_constraints`, `conflicts`, `stale`, `semantic_conflicts`, `ready_to_merge`) without modifying Git refs.
+- `goa_impact` takes `{"claim_id": "plan.hotel"}` (with optional `"ref"`, default `"main"`) and returns the resolved `ref`, `sha`, `short`, upstream dependency chain, provenance, correction history, and downstream dependents.
+- `goa_audit` takes `{}` (or `{"refs": ["main", "req/1"], "history": 30, "redundant": true}`) and audits committed snapshots for missing dependencies, cycles, stale confirmed results, and optional redundant edges, returning `{"rows", "ok", "redundant"}` without modifying Git refs.
+- `goa_diff` takes `{}` (or `{"ref": "req/1"}`) and returns the structured ontology claim diff (`added`, `changed`, `removed`) against the branch base or parent commit without modifying Git refs.
 
 The example uses the offline demo skills. Choose `--llm auto --decision auto` to use your [configured provider](#providers). Use one running server per conversation repository. Omit `--repo` for a temporary conversation that is removed on normal shutdown.
 

@@ -11,6 +11,7 @@ from . import __version__, log
 from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
+from .snapshot_audit import audit_snapshots
 
 _log = log.get("mcp")
 VERSIONS = ("2025-11-25", "2025-06-18")
@@ -57,6 +58,68 @@ STATE = {
     },
     "annotations": {"readOnlyHint": True},
 }
+PREVIEW_MERGE = {
+    "name": "goa_preview_merge",
+    "description": "Preview the 3-way ontology merge of a request branch into main without changing Git refs.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "branch": {"type": "string", "pattern": r"\S",
+                       "description": "Request branch (e.g. req/1, cancelled/req/1, or 1); defaults to the latest open request."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+IMPACT = {
+    "name": "goa_impact",
+    "description": "Trace upstream causes, provenance, history, and downstream dependents of a claim at a ref or commit.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "claim_id": {"type": "string", "pattern": r"\S",
+                         "description": "Claim ID to trace (e.g. trip.city or plan.hotel)."},
+            "ref": {"type": "string", "pattern": r"\S", "default": "main",
+                    "description": "Branch name or commit SHA to inspect (default: main)."},
+        },
+        "required": ["claim_id"],
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+AUDIT = {
+    "name": "goa_audit",
+    "description": "Audit committed ontology snapshots for missing dependencies, cycles, stale confirmed results, and optional redundant edges.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "refs": {"type": "array", "minItems": 1,
+                     "items": {"type": "string", "pattern": r"\S"},
+                     "default": ["main"],
+                     "description": "Branches or commit SHAs to audit (default: [\"main\"])."},
+            "history": {"type": "integer", "minimum": 1,
+                        "description": "Maximum number of first-parent commits to audit per ref, newest first."},
+            "redundant": {"type": "boolean", "default": False,
+                          "description": "Include redundant transitive dependency edges in each audited row."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+DIFF = {
+    "name": "goa_diff",
+    "description": "Compute a read-only structured ontology claim diff for a branch against its base commit (or main against its parent).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "ref": {"type": "string", "pattern": r"\S",
+                    "description": "Branch or commit ref to diff; defaults to the latest open request branch or main."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True},
+}
+TOOLS = (ASK, HISTORY, STATE, PREVIEW_MERGE, IMPACT, AUDIT, DIFF)
 
 
 class RPCError(Exception):
@@ -128,7 +191,7 @@ class Server:
         if method == "tools/list":
             if params.get("cursor") is not None:
                 raise RPCError(-32602, "Unknown tools cursor")
-            return {"tools": [ASK, HISTORY, STATE]}
+            return {"tools": list(TOOLS)}
         if method == "tools/call":
             return self.call_tool(params)
         raise RPCError(-32601, "Method not found")
@@ -151,7 +214,15 @@ class Server:
         arguments = params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RPCError(-32602, "tools/call requires a tool name and an arguments object")
-        tools = {ASK["name"]: self.ask, HISTORY["name"]: self.history, STATE["name"]: self.state}
+        tools = {
+            ASK["name"]: self.ask,
+            HISTORY["name"]: self.history,
+            STATE["name"]: self.state,
+            PREVIEW_MERGE["name"]: self.preview_merge,
+            IMPACT["name"]: self.impact,
+            AUDIT["name"]: self.audit,
+            DIFF["name"]: self.diff,
+        }
         if name not in tools:
             raise RPCError(-32602, "Unknown tool")
         try:
@@ -199,37 +270,127 @@ class Server:
         oldest = next((item["commit"] for item in items if item["type"] == "answer"), "")
         return {"items": items, "next_before": oldest if oldest and agent.has_older(oldest) else None}
 
+    def _resolve_ref_sha(self, ref: str) -> str:
+        repo = self.agent.repo
+        sha = repo.rev(ref)
+        if not sha:
+            sha = repo.resolve(ref)
+        if not sha:
+            try:
+                sha = repo.git("rev-parse", "-q", "--verify", f"{repo._ref(ref)}^{{commit}}")
+            except RuntimeError:
+                sha = None
+        if not sha:
+            raise ToolInputError(f"Unknown ref {ref!r}.")
+        return sha
+
     def state(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if arguments.keys() - {"ref"}:
             raise ToolInputError("Pass an optional ref (branch name or commit SHA).")
         ref = arguments.get("ref", "main")
-        if not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
+        if not isinstance(ref, str) or not ref.strip() or ref.strip().startswith("-") or any(c in ref for c in "\r\n\0"):
             raise ToolInputError(f"Invalid ref {ref!r}.")
         ref = ref.strip()
         agent = self.agent
-        try:
-            sha = agent.repo.git("rev-parse", "-q", "--verify", f"{agent.repo._ref(ref)}^{{commit}}")
-        except RuntimeError:
-            raise ToolInputError(f"Unknown ref {ref!r}.")
-        state = agent.repo.read_state(sha)
-        try:
-            pol_text = agent.repo.git("show", f"{sha}:policy.yaml")
-        except RuntimeError:
-            pol_text = DEFAULT_POLICY
-        policy = _policy(pol_text)
-        req_branches = sorted(agent.repo.branches("req/"))
-        open_b = [b for b in req_branches if not agent.repo.is_ancestor(b, "main")]
-        merged_b = [b for b in req_branches if agent.repo.is_ancestor(b, "main")]
-        cancelled_b = sorted(agent.repo.branches("cancelled/"))
+        repo = agent.repo
+        with agent.lock, repo.reading():
+            sha = self._resolve_ref_sha(ref)
+            state = repo.read_state(sha)
+            try:
+                pol_text = repo.show(sha, "policy.yaml")
+            except RuntimeError:
+                pol_text = DEFAULT_POLICY
+            policy = _policy(pol_text)
+            req_branches = sorted(repo.branches("req/"))
+            merged_set = repo.merged_into("main", req_branches)
+            open_b = [b for b in req_branches if b not in merged_set]
+            merged_b = [b for b in req_branches if b in merged_set]
+            cancelled_b = sorted(repo.branches("cancelled/"))
+            waiting = pending(agent)
+            short = repo.short(sha)
         return {
             "ref": ref,
             "sha": sha,
-            "short": agent.repo.short(sha),
+            "short": short,
             "policy": policy,
             "branches": {"open": open_b, "merged": merged_b, "cancelled": cancelled_b},
-            "pending": pending(agent),
+            "pending": waiting,
             "claims": [c.to_dict() for c in state],
         }
+
+    def preview_merge(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"branch"}:
+            raise ToolInputError("Pass an optional branch name.")
+        branch = ""
+        if "branch" in arguments:
+            raw = arguments["branch"]
+            if not isinstance(raw, str) or not raw.strip() or raw.strip().startswith("-") or any(c in raw for c in "\r\n\0"):
+                raise ToolInputError(f"Invalid branch {raw!r}.")
+            branch = raw.strip()
+        try:
+            return self.agent.preview_merge(branch)
+        except ValueError as exc:
+            raise ToolInputError(str(exc))
+
+    def impact(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"claim_id", "ref"} or "claim_id" not in arguments:
+            raise ToolInputError("Pass a required claim_id and an optional ref.")
+        claim_id = arguments.get("claim_id")
+        if not isinstance(claim_id, str) or not claim_id.strip():
+            raise ToolInputError("Provide claim_id as a nonblank string.")
+        claim_id = claim_id.strip()
+        ref = arguments.get("ref", "main")
+        if not isinstance(ref, str) or not ref.strip() or ref.strip().startswith("-") or any(c in ref for c in "\r\n\0"):
+            raise ToolInputError(f"Invalid ref {ref!r}.")
+        ref = ref.strip()
+        agent = self.agent
+        with agent.lock, agent.repo.reading():
+            sha = self._resolve_ref_sha(ref)
+            trace = agent.repo.read_state(sha).trace_causes(claim_id)
+            short = agent.repo.short(sha)
+        return {"ref": ref, "sha": sha, "short": short, **trace}
+
+    def audit(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"refs", "history", "redundant"}:
+            raise ToolInputError("Pass optional refs, history, and redundant arguments.")
+        refs = arguments.get("refs", ["main"])
+        if not isinstance(refs, list) or not refs or any(not isinstance(r, str) or not r.strip() for r in refs):
+            raise ToolInputError("Provide refs as a nonempty array of nonblank strings.")
+        history = None
+        if "history" in arguments:
+            raw_hist = arguments["history"]
+            if type(raw_hist) is not int or raw_hist < 1:
+                raise ToolInputError("Pass history as a positive integer.")
+            history = raw_hist
+        redundant = arguments.get("redundant", False)
+        if type(redundant) is not bool:
+            raise ToolInputError("Pass redundant as a boolean.")
+        agent = self.agent
+        with agent.lock:
+            raw_rows = audit_snapshots(agent.repo, refs, history, include_redundant=redundant)
+        rows = []
+        for r in raw_rows:
+            item = dict(r)
+            if item.get("missing") is not None:
+                item["missing"] = [list(pair) for pair in item["missing"]]
+            if item.get("redundant") is not None:
+                item["redundant"] = [list(pair) for pair in item["redundant"]]
+            rows.append(item)
+        return {"rows": rows, "ok": all(r["ok"] for r in rows), "redundant": redundant}
+
+    def diff(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.keys() - {"ref"}:
+            raise ToolInputError("Pass an optional ref (branch name or commit SHA).")
+        ref = ""
+        if "ref" in arguments:
+            raw = arguments["ref"]
+            if not isinstance(raw, str) or not raw.strip() or raw.strip().startswith("-") or any(c in raw for c in "\r\n\0"):
+                raise ToolInputError(f"Invalid ref {raw!r}.")
+            ref = raw.strip()
+        try:
+            return self.agent.diff_ref(ref)
+        except ValueError as exc:
+            raise ToolInputError(str(exc))
 
 
 def serve_mcp(make_agent: Callable[[], Agent], stdin: BinaryIO, stdout: BinaryIO) -> int:

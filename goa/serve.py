@@ -10,7 +10,9 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "diff", "ref": ""}            structured claim diff for a branch against base (or latest main commit)
     {"type": "preview_merge", "branch": "..."}  read-only 3-way merge preview against main (emits merge_preview)
     {"type": "impact", "claim_id": "...", "ref": "main"}  upstream causes, provenance, and downstream impact (emits impact)
+    {"type": "audit", "refs": [...], "history": N, "redundant": false}  read-only snapshot audit (emits audit)
     {"type": "stop", "branch": ""}         cancel latest open request, a named branch, or "all"
+    {"type": "restore", "branch": "cancelled/req/1"}  reopen a cancelled request branch (emits restored + tasks)
     {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
     {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
@@ -371,6 +373,39 @@ class Server:
             if "type" in trace:
                 trace["claim_type"] = trace.pop("type")
             self.ev.emit("impact", ref=ref, sha=sha, short=short, **trace)
+        elif kind == "audit":
+            raw_refs = cmd.get("refs")
+            if raw_refs is None:
+                refs = ["main"]
+            elif isinstance(raw_refs, list) and raw_refs and all(isinstance(r, str) and r.strip() for r in raw_refs):
+                refs = raw_refs
+            else:
+                self.ev.emit("error", message="refs must be a non-empty list of strings")
+                return True
+            raw_history = cmd.get("history")
+            if raw_history is None:
+                history = None
+            elif type(raw_history) is int and raw_history >= 1:
+                history = raw_history
+            else:
+                self.ev.emit("error", message=f"bad audit history {raw_history!r}")
+                return True
+            raw_redundant = cmd.get("redundant", False)
+            if type(raw_redundant) is not bool:
+                self.ev.emit("error", message=f"bad redundant flag {raw_redundant!r}")
+                return True
+            from .snapshot_audit import audit_snapshots
+            with self.agent.lock:
+                raw_rows = audit_snapshots(self.agent.repo, refs, history, include_redundant=raw_redundant)
+            rows = []
+            for r in raw_rows:
+                item = dict(r)
+                if item.get("missing") is not None:
+                    item["missing"] = [list(pair) for pair in item["missing"]]
+                if item.get("redundant") is not None:
+                    item["redundant"] = [list(pair) for pair in item["redundant"]]
+                rows.append(item)
+            self.ev.emit("audit", rows=rows, ok=all(r["ok"] for r in rows), redundant=raw_redundant)
         elif kind in ("stop", "cancel"):
             branch = str(cmd.get("branch") or "")
             with self.inbox.message():
@@ -380,6 +415,19 @@ class Server:
                     self.ev.emit("error", message=str(e))
                     return True
             self.ev.emit("stopped", tasks=stopped, target=branch)
+            self.tasks()
+            self._notify()
+        elif kind == "restore":
+            raw_branch = cmd.get("branch")
+            branch = "" if raw_branch is None or isinstance(raw_branch, bool) else str(raw_branch).strip()
+            with self.inbox.message():
+                try:
+                    restored = self.agent.restore_task(branch)
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
+                    return True
+                base_short = self.agent.repo.short(restored.base) if restored.base else ""
+            self.ev.emit("restored", n=restored.n, branch=restored.branch, title=restored.title, base=base_short)
             self.tasks()
             self._notify()
         elif kind == "policy":

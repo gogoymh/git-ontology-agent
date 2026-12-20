@@ -1,5 +1,7 @@
 """Read-only, batched inspection of committed conversation states."""
+import contextlib
 import io
+import os
 import re
 import subprocess
 
@@ -85,23 +87,50 @@ def audit_snapshots(repo, refs, history, include_redundant=False):
         if history:
             expanded = []
             walks = {}
-            for row in rows:
-                tip = row["sha"]
-                if not tip:
-                    expanded.append(row)
-                    continue
-                try:
-                    if tip not in walks:
-                        walk = repo.git("rev-list", "--first-parent", f"--max-count={history}",
-                                        tip).splitlines()
-                        if not walk or walk[0] != tip:
-                            raise ValueError("invalid Git history")
-                        walks[tip] = walk
-                    for sha in walks[tip]:
-                        expanded.append(dict(row, ref=row["ref"] if len(refs) > 1 else sha,
-                                             sha=sha))
-                except (OSError, RuntimeError, ValueError) as exc:
-                    expanded.append(dict(row, error=str(exc)))
+            unique_tips = {row["sha"] for row in rows if row["sha"]}
+            gitdir = getattr(repo, "_gitdir", None)
+            use_python_walk = (
+                len(unique_tips) >= 2
+                and bool(gitdir)
+                and not os.path.exists(os.path.join(gitdir, "shallow"))
+            )
+            read_ctx = repo.reading() if use_python_walk else contextlib.nullcontext()
+            with read_ctx:
+                for row in rows:
+                    tip = row["sha"]
+                    if not tip:
+                        expanded.append(row)
+                        continue
+                    try:
+                        if tip not in walks:
+                            walk = None
+                            if use_python_walk:
+                                try:
+                                    py_walk = []
+                                    cur = tip
+                                    for _ in range(history):
+                                        if cur in walks:
+                                            py_walk.extend(walks[cur][:history - len(py_walk)])
+                                            break
+                                        parents = repo._commit_info(cur)[1]
+                                        py_walk.append(cur)
+                                        if not parents:
+                                            break
+                                        cur = parents[0]
+                                    walk = py_walk
+                                except (OSError, RuntimeError, ValueError):
+                                    walk = None
+                            if walk is None:
+                                walk = repo.git("rev-list", "--first-parent", f"--max-count={history}",
+                                                tip).splitlines()
+                            if not walk or walk[0] != tip:
+                                raise ValueError("invalid Git history")
+                            walks[tip] = walk
+                        for sha in walks[tip]:
+                            expanded.append(dict(row, ref=row["ref"] if len(refs) > 1 else sha,
+                                                 sha=sha))
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        expanded.append(dict(row, error=str(exc)))
             rows = expanded
         paths = {r["sha"]: f"{r['sha']}:{STATE_FILE}" for r in rows if r["sha"]}
         blobs = _objects(repo, paths.values(), "blob")
