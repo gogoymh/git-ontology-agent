@@ -38,5 +38,16 @@
                         "w": {"if": [{"lte": [{"sum": [{"ref": "catering.cost"}, {"ref": "venue.fee"}]},
                                               {"ref": "event.budget"}]}, "within", "over"]},
                         "b": {"ref": "event.budget"}}}}
+  ],
+  "examples": [
+    {"text": "행사 60명, 예산 200만원", "lang": "ko", "expect": {"event.guests": 60, "event.budget": 2000000}},
+    {"text": "workshop for 60 guests and budget 2,000,000 won", "lang": "en", "expect": {"event.guests": 60, "event.budget": 2000000}},
+    {"text": "60명 행사 예산은 200만 원", "lang": "ko", "expect": {"event.guests": 60, "event.budget": 2000000}},
+    {"text": "Prepare the team offsite event for 60 guests", "lang": "en", "expect": {"event.guests": 60}},
+    {"text": "Rooftop에서 워크숍 열자", "lang": "ko", "expect": {"event.venue": "Rooftop"}},
+    {"text": "Plan our workshop event, budget 2,000,000 won", "lang": "en", "expect": {"event.budget": 2000000}},
+    {"text": "행사 준비 시작해줘", "lang": "ko", "expect": {}},
+    {"text": "Event: switch the catering", "lang": "en", "expect": {}, "mentions": true},
+    {"text": "행사 케이터링 바꿔", "lang": "ko", "expect": {}, "mentions": true}
   ]
 }

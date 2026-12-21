@@ -1,0 +1,255 @@
+{
+ "name": "office",
+ "title": {
+  "en": "Office move",
+  "ko": "사무실 이전"
+ },
+ "triggers": [
+  "office move",
+  "office relocation",
+  "relocate the office",
+  "move the office",
+  "사무실 이전",
+  "사무실 이사"
+ ],
+ "inputs": [
+  {
+   "id": "office.staff",
+   "type": "Constraint",
+   "label": {
+    "en": "staff",
+    "ko": "인원"
+   },
+   "default": 30,
+   "parse": "number",
+   "keywords": [
+    "staff",
+    "employees",
+    "people",
+    "명",
+    "직원"
+   ]
+  },
+  {
+   "id": "office.months",
+   "type": "Constraint",
+   "label": {
+    "en": "lease length",
+    "ko": "임대 기간"
+   },
+   "default": 24,
+   "parse": "number",
+   "keywords": [
+    "months",
+    "month",
+    "개월"
+   ]
+  },
+  {
+   "id": "office.district",
+   "type": "Assumption",
+   "label": {
+    "en": "district",
+    "ko": "지역"
+   },
+   "default": "Seongsu",
+   "parse": "choice",
+   "options": [
+    "Gangnam",
+    "Pangyo",
+    "Seongsu"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "office.area",
+   "type": "Finding",
+   "label": {
+    "en": "floor area",
+    "ko": "필요 면적"
+   },
+   "depends_on": [
+    "office.staff"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "office.staff"
+     },
+     10
+    ]
+   }
+  },
+  {
+   "id": "office.rate",
+   "type": "Finding",
+   "label": {
+    "en": "rent per m²",
+    "ko": "㎡당 임대료"
+   },
+   "depends_on": [
+    "office.district"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "office.district"
+    },
+    "table": {
+     "Gangnam": 45000,
+     "Pangyo": 35000,
+     "Seongsu": 30000
+    },
+    "default": 30000
+   }
+  },
+  {
+   "id": "office.rent",
+   "type": "Finding",
+   "label": {
+    "en": "monthly rent",
+    "ko": "월 임대료"
+   },
+   "depends_on": [
+    "office.area",
+    "office.rate"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "office.area"
+     },
+     {
+      "ref": "office.rate"
+     }
+    ]
+   }
+  },
+  {
+   "id": "office.lease",
+   "type": "Decision",
+   "label": {
+    "en": "lease total",
+    "ko": "임대 총액"
+   },
+   "depends_on": [
+    "office.rent",
+    "office.months"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "office.rent"
+     },
+     {
+      "ref": "office.months"
+     }
+    ]
+   }
+  },
+  {
+   "id": "office.movers",
+   "type": "Decision",
+   "label": {
+    "en": "movers",
+    "ko": "이삿짐"
+   },
+   "depends_on": [
+    "office.staff"
+   ],
+   "value": {
+    "format": "{b} boxes and {d} desks",
+    "args": {
+     "b": {
+      "mul": [
+       {
+        "ref": "office.staff"
+       },
+       6
+      ]
+     },
+     "d": {
+      "ref": "office.staff"
+     }
+    }
+   }
+  },
+  {
+   "id": "office.plan",
+   "type": "Decision",
+   "label": {
+    "en": "move plan",
+    "ko": "이전 계획"
+   },
+   "depends_on": [
+    "office.district",
+    "office.area",
+    "office.lease"
+   ],
+   "value": {
+    "format": "{a} m² in {d}, ₩{l} over the lease",
+    "args": {
+     "a": {
+      "ref": "office.area"
+     },
+     "d": {
+      "ref": "office.district"
+     },
+     "l": {
+      "ref": "office.lease"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "사무실 이전: 직원 40명, 임대 36개월",
+   "lang": "ko",
+   "expect": {
+    "office.staff": 40,
+    "office.months": 36
+   }
+  },
+  {
+   "text": "Plan the office move for 25 employees on a 12 month lease",
+   "lang": "en",
+   "expect": {
+    "office.staff": 25,
+    "office.months": 12
+   }
+  },
+  {
+   "text": "Pangyo로 사무실 이사 준비",
+   "lang": "ko",
+   "expect": {
+    "office.district": "Pangyo"
+   }
+  },
+  {
+   "text": "Relocate the office to Gangnam",
+   "lang": "en",
+   "expect": {
+    "office.district": "Gangnam"
+   }
+  },
+  {
+   "text": "사무실 이전 체크해줘",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Office move for 50 staff",
+   "lang": "en",
+   "expect": {
+    "office.staff": 50
+   }
+  },
+  {
+   "text": "Office move: lower the monthly rent",
+   "lang": "en",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}

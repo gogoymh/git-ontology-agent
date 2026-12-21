@@ -1,0 +1,256 @@
+{
+ "name": "campaign",
+ "title": {
+  "en": "Marketing campaign",
+  "ko": "마케팅 캠페인"
+ },
+ "triggers": [
+  "marketing campaign",
+  "campaign",
+  "캠페인"
+ ],
+ "inputs": [
+  {
+   "id": "campaign.budget",
+   "type": "Constraint",
+   "label": {
+    "en": "ad budget",
+    "ko": "광고 예산"
+   },
+   "default": 5000000,
+   "parse": "number",
+   "keywords": [
+    "budget",
+    "won",
+    "예산",
+    "원"
+   ]
+  },
+  {
+   "id": "campaign.weeks",
+   "type": "Constraint",
+   "label": {
+    "en": "duration",
+    "ko": "기간"
+   },
+   "default": 4,
+   "parse": "number",
+   "keywords": [
+    "weeks",
+    "week",
+    "주"
+   ]
+  },
+  {
+   "id": "campaign.channel",
+   "type": "Assumption",
+   "label": {
+    "en": "channel",
+    "ko": "채널"
+   },
+   "default": "Search",
+   "parse": "choice",
+   "options": [
+    "Search",
+    "Social",
+    "Email"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "campaign.cost_per_click",
+   "type": "Finding",
+   "label": {
+    "en": "cost per click",
+    "ko": "클릭당 비용"
+   },
+   "depends_on": [
+    "campaign.channel"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "campaign.channel"
+    },
+    "table": {
+     "Search": 500,
+     "Social": 250,
+     "Email": 100
+    },
+    "default": 500
+   }
+  },
+  {
+   "id": "campaign.clicks",
+   "type": "Finding",
+   "label": {
+    "en": "expected clicks",
+    "ko": "예상 클릭"
+   },
+   "depends_on": [
+    "campaign.budget",
+    "campaign.channel"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "campaign.budget"
+     },
+     {
+      "lookup": {
+       "ref": "campaign.channel"
+      },
+      "table": {
+       "Search": 0.002,
+       "Social": 0.004,
+       "Email": 0.01
+      },
+      "default": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "campaign.signups",
+   "type": "Finding",
+   "label": {
+    "en": "expected signups",
+    "ko": "예상 가입"
+   },
+   "depends_on": [
+    "campaign.clicks"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "campaign.clicks"
+     },
+     0.05
+    ]
+   }
+  },
+  {
+   "id": "campaign.flights",
+   "type": "Decision",
+   "label": {
+    "en": "ad flights",
+    "ko": "집행 회차"
+   },
+   "depends_on": [
+    "campaign.weeks",
+    "campaign.channel"
+   ],
+   "value": {
+    "format": "{w} weekly flights on {c}",
+    "args": {
+     "w": {
+      "ref": "campaign.weeks"
+     },
+     "c": {
+      "ref": "campaign.channel"
+     }
+    }
+   }
+  },
+  {
+   "id": "campaign.creatives",
+   "type": "Decision",
+   "label": {
+    "en": "creatives",
+    "ko": "소재"
+   },
+   "depends_on": [
+    "campaign.channel"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "campaign.channel"
+    },
+    "table": {
+     "Search": "6 text ads",
+     "Social": "4 short videos",
+     "Email": "2 newsletters"
+    },
+    "default": "3 banners"
+   }
+  },
+  {
+   "id": "campaign.plan",
+   "type": "Decision",
+   "label": {
+    "en": "campaign plan",
+    "ko": "캠페인 계획"
+   },
+   "depends_on": [
+    "campaign.budget",
+    "campaign.flights",
+    "campaign.signups"
+   ],
+   "value": {
+    "format": "₩{b} over {f}, about {s} signups",
+    "args": {
+     "b": {
+      "ref": "campaign.budget"
+     },
+     "f": {
+      "ref": "campaign.flights"
+     },
+     "s": {
+      "ref": "campaign.signups"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "마케팅 캠페인 예산 500만원, 기간 6주",
+   "lang": "ko",
+   "expect": {
+    "campaign.budget": 5000000,
+    "campaign.weeks": 6
+   }
+  },
+  {
+   "text": "Run a campaign for 3 weeks with a budget of 2m won",
+   "lang": "en",
+   "expect": {
+    "campaign.budget": 2000000,
+    "campaign.weeks": 3
+   }
+  },
+  {
+   "text": "Social 캠페인 기획해줘",
+   "lang": "ko",
+   "expect": {
+    "campaign.channel": "Social"
+   }
+  },
+  {
+   "text": "Plan an Email campaign, budget 800,000 won",
+   "lang": "en",
+   "expect": {
+    "campaign.channel": "Email",
+    "campaign.budget": 800000
+   }
+  },
+  {
+   "text": "캠페인 성과 정리해줘",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Marketing campaign for 8 weeks",
+   "lang": "en",
+   "expect": {
+    "campaign.weeks": 8
+   }
+  },
+  {
+   "text": "Bump the campaign expected clicks",
+   "lang": "en",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}

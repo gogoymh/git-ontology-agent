@@ -1,0 +1,261 @@
+{
+ "name": "launch",
+ "title": {
+  "en": "Product launch",
+  "ko": "제품 출시"
+ },
+ "triggers": [
+  "product launch",
+  "launch plan",
+  "launch the product",
+  "제품 출시",
+  "출시 계획"
+ ],
+ "inputs": [
+  {
+   "id": "launch.price",
+   "type": "Constraint",
+   "label": {
+    "en": "price",
+    "ko": "판매가"
+   },
+   "default": 50000,
+   "parse": "number",
+   "keywords": [
+    "price",
+    "won",
+    "가격",
+    "판매가",
+    "원"
+   ]
+  },
+  {
+   "id": "launch.units",
+   "type": "Constraint",
+   "label": {
+    "en": "units",
+    "ko": "물량"
+   },
+   "default": 1000,
+   "parse": "number",
+   "keywords": [
+    "units",
+    "unit",
+    "pieces",
+    "개",
+    "대",
+    "물량"
+   ]
+  },
+  {
+   "id": "launch.market",
+   "type": "Assumption",
+   "label": {
+    "en": "market",
+    "ko": "시장"
+   },
+   "default": "Korea",
+   "parse": "choice",
+   "options": [
+    "Korea",
+    "Japan",
+    "USA"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "launch.revenue",
+   "type": "Finding",
+   "label": {
+    "en": "revenue",
+    "ko": "매출"
+   },
+   "depends_on": [
+    "launch.price",
+    "launch.units"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "launch.price"
+     },
+     {
+      "ref": "launch.units"
+     }
+    ]
+   }
+  },
+  {
+   "id": "launch.tax_rate",
+   "type": "Finding",
+   "label": {
+    "en": "sales tax",
+    "ko": "판매세율"
+   },
+   "depends_on": [
+    "launch.market"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "launch.market"
+    },
+    "table": {
+     "Korea": 10,
+     "Japan": 10,
+     "USA": 8
+    },
+    "default": 10
+   }
+  },
+  {
+   "id": "launch.tax",
+   "type": "Finding",
+   "label": {
+    "en": "tax due",
+    "ko": "납부 세액"
+   },
+   "depends_on": [
+    "launch.revenue",
+    "launch.tax_rate"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "launch.revenue"
+     },
+     {
+      "ref": "launch.tax_rate"
+     },
+     0.01
+    ]
+   }
+  },
+  {
+   "id": "launch.marketing",
+   "type": "Decision",
+   "label": {
+    "en": "launch marketing",
+    "ko": "출시 마케팅비"
+   },
+   "depends_on": [
+    "launch.revenue"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "launch.revenue"
+     },
+     0.15
+    ]
+   }
+  },
+  {
+   "id": "launch.stock",
+   "type": "Decision",
+   "label": {
+    "en": "stock order",
+    "ko": "재고 발주"
+   },
+   "depends_on": [
+    "launch.units"
+   ],
+   "value": {
+    "sum": [
+     {
+      "ref": "launch.units"
+     },
+     {
+      "mul": [
+       {
+        "ref": "launch.units"
+       },
+       0.1
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "launch.plan",
+   "type": "Decision",
+   "label": {
+    "en": "launch summary",
+    "ko": "출시 요약"
+   },
+   "depends_on": [
+    "launch.market",
+    "launch.revenue",
+    "launch.tax",
+    "launch.marketing"
+   ],
+   "value": {
+    "format": "{m}: ₩{r} revenue, ₩{t} tax, ₩{k} marketing",
+    "args": {
+     "m": {
+      "ref": "launch.market"
+     },
+     "r": {
+      "ref": "launch.revenue"
+     },
+     "t": {
+      "ref": "launch.tax"
+     },
+     "k": {
+      "ref": "launch.marketing"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "제품 출시: 판매가 39000원, 물량 2000개",
+   "lang": "ko",
+   "expect": {
+    "launch.price": 39000,
+    "launch.units": 2000
+   }
+  },
+  {
+   "text": "Product launch at a price of 120,000 won for 500 units",
+   "lang": "en",
+   "expect": {
+    "launch.price": 120000,
+    "launch.units": 500
+   }
+  },
+  {
+   "text": "Japan 제품 출시 준비",
+   "lang": "ko",
+   "expect": {
+    "launch.market": "Japan"
+   }
+  },
+  {
+   "text": "Launch plan for the USA",
+   "lang": "en",
+   "expect": {
+    "launch.market": "USA"
+   }
+  },
+  {
+   "text": "출시 계획 세워줘",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Product launch with 3k units",
+   "lang": "en",
+   "expect": {
+    "launch.units": 3000
+   }
+  },
+  {
+   "text": "Product launch: cut the stock order",
+   "lang": "en",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}

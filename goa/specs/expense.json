@@ -1,0 +1,258 @@
+{
+ "name": "expense",
+ "title": {
+  "en": "Monthly expense report",
+  "ko": "월 경비 보고"
+ },
+ "triggers": [
+  "expense report",
+  "expenses",
+  "경비 보고",
+  "경비 정산",
+  "경비"
+ ],
+ "inputs": [
+  {
+   "id": "expense.meals",
+   "type": "Constraint",
+   "label": {
+    "en": "meals",
+    "ko": "식비"
+   },
+   "default": 300000,
+   "parse": "number",
+   "keywords": [
+    "meals",
+    "meal",
+    "food",
+    "식비"
+   ]
+  },
+  {
+   "id": "expense.transport",
+   "type": "Constraint",
+   "label": {
+    "en": "transport",
+    "ko": "교통비"
+   },
+   "default": 150000,
+   "parse": "number",
+   "keywords": [
+    "transport",
+    "taxi",
+    "교통비"
+   ]
+  },
+  {
+   "id": "expense.limit",
+   "type": "Constraint",
+   "label": {
+    "en": "monthly limit",
+    "ko": "월 한도"
+   },
+   "default": 500000,
+   "parse": "number",
+   "keywords": [
+    "limit",
+    "cap",
+    "한도"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "expense.total",
+   "type": "Finding",
+   "label": {
+    "en": "total spent",
+    "ko": "총 지출"
+   },
+   "depends_on": [
+    "expense.meals",
+    "expense.transport"
+   ],
+   "value": {
+    "sum": [
+     {
+      "ref": "expense.meals"
+     },
+     {
+      "ref": "expense.transport"
+     }
+    ]
+   }
+  },
+  {
+   "id": "expense.covered",
+   "type": "Decision",
+   "label": {
+    "en": "reimbursed",
+    "ko": "환급액"
+   },
+   "depends_on": [
+    "expense.total",
+    "expense.limit"
+   ],
+   "value": {
+    "min": [
+     {
+      "ref": "expense.total"
+     },
+     {
+      "ref": "expense.limit"
+     }
+    ]
+   }
+  },
+  {
+   "id": "expense.uncovered",
+   "type": "Finding",
+   "label": {
+    "en": "over the limit",
+    "ko": "한도 초과액"
+   },
+   "depends_on": [
+    "expense.total",
+    "expense.covered"
+   ],
+   "value": {
+    "sub": [
+     {
+      "ref": "expense.total"
+     },
+     {
+      "ref": "expense.covered"
+     }
+    ]
+   }
+  },
+  {
+   "id": "expense.receipts",
+   "type": "Decision",
+   "label": {
+    "en": "receipts",
+    "ko": "영수증"
+   },
+   "depends_on": [
+    "expense.meals",
+    "expense.transport"
+   ],
+   "value": {
+    "format": "Attach receipts for ₩{m} meals and ₩{t} transport",
+    "args": {
+     "m": {
+      "ref": "expense.meals"
+     },
+     "t": {
+      "ref": "expense.transport"
+     }
+    }
+   }
+  },
+  {
+   "id": "expense.approval",
+   "type": "Decision",
+   "label": {
+    "en": "approval",
+    "ko": "결재"
+   },
+   "depends_on": [
+    "expense.total",
+    "expense.limit"
+   ],
+   "value": {
+    "if": [
+     {
+      "lte": [
+       {
+        "ref": "expense.total"
+       },
+       {
+        "ref": "expense.limit"
+       }
+      ]
+     },
+     "team lead approves",
+     "finance must approve"
+    ]
+   }
+  },
+  {
+   "id": "expense.report",
+   "type": "Decision",
+   "label": {
+    "en": "report",
+    "ko": "보고서"
+   },
+   "depends_on": [
+    "expense.total",
+    "expense.covered",
+    "expense.approval"
+   ],
+   "value": {
+    "format": "₩{t} spent, ₩{c} reimbursed; {a}",
+    "args": {
+     "t": {
+      "ref": "expense.total"
+     },
+     "c": {
+      "ref": "expense.covered"
+     },
+     "a": {
+      "ref": "expense.approval"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "이번 달 경비 보고: 식비 32만원, 교통비 12만원",
+   "lang": "ko",
+   "expect": {
+    "expense.meals": 320000,
+    "expense.transport": 120000
+   }
+  },
+  {
+   "text": "Expense report with meals 250,000 and taxi 80,000",
+   "lang": "en",
+   "expect": {
+    "expense.meals": 250000,
+    "expense.transport": 80000
+   }
+  },
+  {
+   "text": "경비 정산 한도 60만원",
+   "lang": "ko",
+   "expect": {
+    "expense.limit": 600000
+   }
+  },
+  {
+   "text": "File my expenses, limit 400k",
+   "lang": "en",
+   "expect": {
+    "expense.limit": 400000
+   }
+  },
+  {
+   "text": "경비 보고서 써줘",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Expenses: food 90,000",
+   "lang": "en",
+   "expect": {
+    "expense.meals": 90000
+   }
+  },
+  {
+   "text": "경비 환급액 다시 봐줘",
+   "lang": "ko",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}

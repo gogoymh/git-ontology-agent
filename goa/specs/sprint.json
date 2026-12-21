@@ -1,0 +1,245 @@
+{
+ "name": "sprint",
+ "title": {
+  "en": "Sprint plan",
+  "ko": "스프린트 계획"
+ },
+ "triggers": [
+  "sprint",
+  "스프린트"
+ ],
+ "inputs": [
+  {
+   "id": "sprint.engineers",
+   "type": "Constraint",
+   "label": {
+    "en": "engineers",
+    "ko": "개발자"
+   },
+   "default": 4,
+   "parse": "number",
+   "keywords": [
+    "engineers",
+    "developers",
+    "devs",
+    "명",
+    "개발자"
+   ]
+  },
+  {
+   "id": "sprint.weeks",
+   "type": "Constraint",
+   "label": {
+    "en": "sprint length",
+    "ko": "스프린트 기간"
+   },
+   "default": 2,
+   "parse": "number",
+   "keywords": [
+    "weeks",
+    "week",
+    "주"
+   ]
+  },
+  {
+   "id": "sprint.focus",
+   "type": "Assumption",
+   "label": {
+    "en": "focus",
+    "ko": "초점"
+   },
+   "default": "Features",
+   "parse": "choice",
+   "options": [
+    "Features",
+    "Bugs",
+    "Tech debt"
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "id": "sprint.capacity",
+   "type": "Finding",
+   "label": {
+    "en": "capacity",
+    "ko": "가용 포인트"
+   },
+   "depends_on": [
+    "sprint.engineers",
+    "sprint.weeks"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "sprint.engineers"
+     },
+     {
+      "ref": "sprint.weeks"
+     },
+     8
+    ]
+   }
+  },
+  {
+   "id": "sprint.commit",
+   "type": "Decision",
+   "label": {
+    "en": "committed points",
+    "ko": "약속 포인트"
+   },
+   "depends_on": [
+    "sprint.capacity"
+   ],
+   "value": {
+    "mul": [
+     {
+      "ref": "sprint.capacity"
+     },
+     0.75
+    ]
+   }
+  },
+  {
+   "id": "sprint.buffer",
+   "type": "Finding",
+   "label": {
+    "en": "buffer",
+    "ko": "여유 포인트"
+   },
+   "depends_on": [
+    "sprint.capacity",
+    "sprint.commit"
+   ],
+   "value": {
+    "sub": [
+     {
+      "ref": "sprint.capacity"
+     },
+     {
+      "ref": "sprint.commit"
+     }
+    ]
+   }
+  },
+  {
+   "id": "sprint.board",
+   "type": "Decision",
+   "label": {
+    "en": "board columns",
+    "ko": "보드 열"
+   },
+   "depends_on": [
+    "sprint.focus"
+   ],
+   "value": {
+    "lookup": {
+     "ref": "sprint.focus"
+    },
+    "table": {
+     "Features": "Spec, Build, Review, Done",
+     "Bugs": "Triage, Fix, Verify, Done",
+     "Tech debt": "Measure, Refactor, Benchmark, Done"
+    },
+    "default": "To do, Doing, Done"
+   }
+  },
+  {
+   "id": "sprint.demo",
+   "type": "Decision",
+   "label": {
+    "en": "demo day",
+    "ko": "데모 데이"
+   },
+   "depends_on": [
+    "sprint.weeks"
+   ],
+   "value": {
+    "format": "Demo at the end of week {w}",
+    "args": {
+     "w": {
+      "ref": "sprint.weeks"
+     }
+    }
+   }
+  },
+  {
+   "id": "sprint.plan",
+   "type": "Decision",
+   "label": {
+    "en": "sprint goal",
+    "ko": "스프린트 목표"
+   },
+   "depends_on": [
+    "sprint.commit",
+    "sprint.focus",
+    "sprint.engineers"
+   ],
+   "value": {
+    "format": "{p} points of {f} for {e} engineers",
+    "args": {
+     "p": {
+      "ref": "sprint.commit"
+     },
+     "f": {
+      "ref": "sprint.focus"
+     },
+     "e": {
+      "ref": "sprint.engineers"
+     }
+    }
+   }
+  }
+ ],
+ "examples": [
+  {
+   "text": "다음 스프린트 개발자 5명, 3주",
+   "lang": "ko",
+   "expect": {
+    "sprint.engineers": 5,
+    "sprint.weeks": 3
+   }
+  },
+  {
+   "text": "Plan a 2 week sprint for 6 engineers",
+   "lang": "en",
+   "expect": {
+    "sprint.engineers": 6,
+    "sprint.weeks": 2
+   }
+  },
+  {
+   "text": "Bugs 위주로 스프린트 짜줘",
+   "lang": "ko",
+   "expect": {
+    "sprint.focus": "Bugs"
+   }
+  },
+  {
+   "text": "Sprint on Tech debt with 3 devs",
+   "lang": "en",
+   "expect": {
+    "sprint.focus": "Tech debt",
+    "sprint.engineers": 3
+   }
+  },
+  {
+   "text": "스프린트 회고 정리",
+   "lang": "ko",
+   "expect": {}
+  },
+  {
+   "text": "Next sprint is 1 week long",
+   "lang": "en",
+   "expect": {
+    "sprint.weeks": 1
+   }
+  },
+  {
+   "text": "Raise the sprint buffer",
+   "lang": "en",
+   "expect": {},
+   "mentions": true
+  }
+ ]
+}
