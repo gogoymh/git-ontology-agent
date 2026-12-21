@@ -4,3 +4,4 @@
 4. 병합 전 검사에서 실패하면 보고된 테스트를 단독으로 확인한 뒤 `sh .preconquer/merge-check.sh`를 직접 실행해 전체 결과를 확인한다.
 5. `.goa`에 쓰는 구간(요청 열기, 커밋, ref 갱신, 병합)은 반드시 `Agent.lock`(프로세스 간 잠금 `goa.lock`)을 거친다. 같은 대화를 여러 프로세스가 열 수 있기 때문이다.
 6. JSON 스펙(`goa/specs/*.json`)을 추가하거나 고치면 ko/en 예문 6개 이상을 `examples`에 넣고 `python3 -m goa tools --check-specs`로 확인한다. 예문은 그 스펙의 트리거를 담아 그 스펙만 소유해야 하고(`tests/test_spec_ownership.py`), 원/명 같은 단위 단어는 입력 하나에만 키워드로 둔다.
+7. 병합 워크플로우(`preconquer-gogoymh-ywdvic to main`, `origin to local main/preconquer-gogoymh-ywdvic`)와 `preconquer-cua` 동작은 Preconquer 앱이 관리하고 이 저장소에는 정의가 없다. 그쪽 추천 티켓은 GOA에서 고치지 않고 `preconquer` 프로젝트 작업으로 넘긴 뒤 닫는다.
