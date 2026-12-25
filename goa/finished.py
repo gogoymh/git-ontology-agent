@@ -36,6 +36,7 @@ def _held(a: "Agent", text: str) -> List["inquiry.Job"]:
     busy = {t.skill.name for t in a.open_tasks()}
     held = [s for s in settled.jobs(a.skills, main) if s.name not in busy and isinstance(s, SpecSkill)]
     own = settled.owners(a.skills, text)
+    own = [s for s in own if s.name in {h.name for h in held}] or own   # a quote of several items is called "견적" too
     if any(s.name not in {h.name for h in held} for s in own) or any(settled.another(text, s) for s in own):
         return []
     named = settled.named(text, held, main) if held else []

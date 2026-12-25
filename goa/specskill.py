@@ -70,7 +70,7 @@ import math
 import os
 import re
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 try:
     from re import _constants as _sre, _parser as _sre_parse  # Python 3.11+
@@ -103,6 +103,9 @@ OPS: Dict[str, Tuple[str, ...]] = {
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
     "div": (), "ceil": (), "round": (), "pow": (),
 }
+# op -> how it is computed, from its evaluated argument and the language: what only the work a conversation makes itself
+# is computed with (goa.lists, goa.ownformula). A spec file cannot name them.
+EXTRA: Dict[str, Callable[[Any, str], Any]] = {}
 _WHERE = ("field", "has", "lte", "gte", "eq")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -510,8 +513,10 @@ def evaluate(e: Any, env: Dict[str, Any], lang: str = "en") -> Any:
         return [evaluate(x, env, lang) for x in e] if isinstance(e, list) else e
     if _is_text(e):
         return _say(e, lang)
-    op = next(k for k in e if k in OPS)
+    op = next(k for k in e if k in OPS or k in EXTRA)
     arg = e[op]
+    if op in EXTRA:
+        return EXTRA[op](evaluate(arg, env, lang), lang)
     if op == "const":
         return _say(arg, lang)
     if op == "ref":
@@ -993,7 +998,7 @@ class SpecSkill(Skill):
             read: Dict[str, Any] = {}
             refused: List[Tuple[str, str, str, Any]] = []
             left, beside = t, []  # type: str, List[str]
-            if len(self._num_keywords) and not self.name.startswith("own"):
+            if len(self._num_keywords) and not self.name.startswith(("own", "list")):
                 for x in unplaced.strangers(t, [w for w in self._mention_words if w not in UNITS], lambda text: set(bind_numbers(text, self._num_keywords))):
                     left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
                     beside.append(x.said)

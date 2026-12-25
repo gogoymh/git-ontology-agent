@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, log, relative, seek, settled
+from . import i18n, lists, log, relative, seek, settled
 from .gitstore import Repo
 from .intake import reading
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
@@ -201,6 +201,7 @@ def _number(v: Any) -> bool:
 
 def _finish(skill: Skill, state: State) -> State:
     """`state` (changed in place) with every step of `skill` that is left done; nothing is committed."""
+    skill = skill.on(state)
     for _ in range(MAX_STEPS):
         claims = skill.next_step(state, "probe", 0)
         if not claims:
@@ -440,6 +441,8 @@ class _NoAnswer(Exception):
 
 def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
+    if isinstance(skill, lists.ListSkill):
+        t = skill._clear(t).lower()
     if not isinstance(skill, SpecSkill) or not _HOW_FAR.search(t) or not _asks(t):
         return None
     base = _finish(skill, job.state.copy())
@@ -764,6 +767,7 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
         return None
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
+    among = among or [j for j in jobs if isinstance(j.skill, lists.ListSkill) and j.skill.owns(text)]
     if not among or any(settled.another(text, j.skill) for j in among if j.skill.name in own):
         return None  # work of its own, which none of these is
     if not own:

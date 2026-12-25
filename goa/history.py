@@ -148,11 +148,13 @@ def _owner(rows: Sequence[Tuple[str, Any]], skills: Sequence[Skill]) -> Optional
 def first_values(repo: Any, skill: Skill, state: State, first: State, ref: str, only: Sequence[str] = (), request: str = "") -> Optional[Correction]:
     """A correction that brings every input of `skill` on `state`, or only the ones in `only`, back to what it is on `first`."""
     rows: List[Tuple[str, Optional[Claim]]] = []
+    then = skill.on(first.copy())   # an item taken out since is one of this work too
+    mine = lambda cid: bool(skill.names(cid) or then.names(cid))  # noqa: E731
     for c in state:
-        if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and skill.names(c.id):
+        if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and mine(c.id):
             was = first.get(c.id)
             if was is None or not same_value(was.value, c.value):
                 rows.append((c.id, was))
-    rows += [(c.id, c) for c in first if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and skill.names(c.id) and state.get(c.id) is None]
+    rows += [(c.id, c) for c in first if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and mine(c.id) and state.get(c.id) is None]
     rows = [r for r in rows if not only or r[0] in only]
     return Correction(request, ref, skill, rows, [c.id for c in first if "#" in c.id]) if rows else None

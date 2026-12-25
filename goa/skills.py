@@ -139,6 +139,10 @@ class Skill:
         """What this skill calls the claim `cid`, in every language it speaks; [] when the claim is not its own."""
         return []
 
+    def on(self, state: State) -> "Skill":
+        """This skill as `state` needs it: work made of items (see goa.lists) has the items of that state."""
+        return self
+
     def title_on(self, text: str, state: State) -> str:
         """The title of work already on `state` that `text` follows up on."""
         return self.title(text)

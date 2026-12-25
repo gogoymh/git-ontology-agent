@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import arith, i18n, log
+from . import arith, i18n, lists, log
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, IN_PROGRESS, Claim, State
 from .skills import Skill
 from .specskill import Called, SpecError, SpecSkill
@@ -283,12 +283,21 @@ class Shelf:
     """The skills of one conversation: the built-in ones and what its formulas add to them."""
 
     def __init__(self, skills: Sequence[Skill], lang: str):
-        self.base, self.lang = list(skills), lang
+        self.fixed, self.lang = list(skills), lang     # `base` adds the lists of the conversation to these
+        self.base = list(skills)
+        self._lists_seen: Any = ()
         self._seen: Any = ()
         self.now: List[Skill] = list(skills)
 
     def update(self, states: Sequence[State]) -> List[Skill]:
-        """The skills with the formulas `states` hold, the later states before the earlier ones."""
+        """The skills with the lists and the formulas `states` hold, the later states before the earlier ones."""
+        seen = lists.signature(states)
+        if seen != self._lists_seen:
+            made = lists.skills(states, self.lang)
+            for s in made:
+                s.conversation = self.fixed[0].conversation if self.fixed else s.conversation
+            self._lists_seen, self._seen = seen, ()
+            self.base = [*self.fixed[:-1], *made, *self.fixed[-1:]]
         if not any(c.startswith("own.f") for s in states for c in s.claims):
             self._seen, self.now = (), list(self.base)
             return self.now
@@ -309,7 +318,7 @@ class Shelf:
         out: List[Skill] = []
         for s in self.base:
             more = _following(own, s) if isinstance(s, SpecSkill) else []
-            out.append(LinkedSkill(s, more) if more else s)
+            out.append(lists.ListSkill(s._from, s.name, s.lang, more) if more and isinstance(s, lists.ListSkill) else LinkedSkill(s, more) if more else s)
         for s in out:
             s.conversation = self.base[0].conversation if self.base else s.conversation
         self.now = [*out[:-1], own, out[-1]]

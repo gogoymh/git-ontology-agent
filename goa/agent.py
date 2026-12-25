@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, limits, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
+from . import dialog, i18n, inquiry, limits, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -645,6 +645,8 @@ class Agent:
             open_ = self.open_tasks()
             if not open_ and self.repo.read_state("main").held():
                 return [raw]
+        if self.llm.offline and listing.begins(raw, self.skills):
+            return [raw]
         if self.llm.offline:
             jobs = settled.split_jobs(raw, self.skills)
             if len(jobs) > 1:
@@ -1388,8 +1390,11 @@ class Agent:
         return [self._say("interim", {"kind": "held", "title": self._name(task), "refused": reasons}, task, task.req,
                           "", 1.0)]
 
-    def _start(self, text: str, n: int, independent: bool) -> Tuple[Task, List[Answer]]:
-        skill = self._route(text, self.open_tasks() if independent else ())
+    def _start(self, text: str, n: int, independent: bool, skill: Optional[Skill] = None,
+               claims: Sequence[Claim] = ()) -> Tuple[Task, List[Answer]]:
+        """Open req/<n> for new work. `skill` and `claims` are given for a list, which is made from the message itself."""
+        made = skill is not None
+        skill = skill or self._route(text, self.open_tasks() if independent else ())
         base = self.repo.rev("main")
         task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(text),
                     turn_missions_baseline=count_turn_mission_lines())
@@ -1406,7 +1411,7 @@ class Agent:
                 "title": task.title,
                 "started": task.title,
                 "still_working": still,
-                "refused": skill.refused(text, self.repo.read_state("main")),
+                "refused": [] if made else skill.refused(text, self.repo.read_state("main")),
                 **start_facts,
             }
             if self._last_start_text:
@@ -1430,7 +1435,7 @@ class Agent:
             self.clock += 1
             state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock,
                             source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else ""))
-            for c in skill.interpret(text, task.req, state, self.clock):
+            for c in [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock):
                 state.put(c)
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
                 state.put(Claim("progress.held", PROGRESS, " ".join(skill.waiting(state)), task.req, label="held",
@@ -1443,7 +1448,8 @@ class Agent:
                 "Request": task.req, "Relation": "k3 independent" if independent else "",
                 "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale),
                 "Worktree-Branch": task.worktree.branch if task.worktree else "",
-                "Worktree-Base": task.worktree.base if task.worktree else ""})
+                "Worktree-Base": task.worktree.base if task.worktree else "",
+                "Skill": skill.name if made else ""})
         except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
             _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
             self._discard_worktree(task)
@@ -1974,6 +1980,7 @@ class Agent:
         claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
         # one walk for the whole request: a corrected claim is never invalidated by its sibling
         olds, invalid = state.correct_all(claims)
+        before = {c.id for c in state if c.status == INVALID}
         gone = [(cid, c) for cid, c in undo.before if c is None or c.value is None] if undo else []
         for cid in [i for i in state.claims if undo and "#" in i]:  # the values it left are history of git only
             if cid.split("#")[0] in dict(undo.before) and cid not in undo.past:
@@ -1986,6 +1993,8 @@ class Agent:
         if gone:
             dropped_own = ownformula.prune(state)
             invalid = [i for i in invalid if i not in dropped_own]
+        target.skill = target.skill.on(state)  # an item that came or went changes what the work is made of
+        invalid += [c.id for c in state if c.status == INVALID and c.id not in before and c.id not in invalid]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
         fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value)]
@@ -2690,7 +2699,7 @@ class Agent:
             return Task(n=n, text=text, skill=skill, base=base, independent=independent, status=status,
                         requests=requests, title=skill.title_on(text, state), corrects=True,
                         synced_main_head=synced_main_head)
-        skill = self._route(text)
+        skill = shelf.called(open_trailers.get("Skill", ""), self.skills) or self._route(text)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):
             subj = body.splitlines()[0] if body else ""

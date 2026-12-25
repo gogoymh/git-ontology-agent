@@ -249,6 +249,7 @@ def _trial(skill: SpecSkill, state: State, claims: Sequence[Claim], undo: Option
         trial.claims.pop(cid, None)
     if gone:
         trial.invalidate(gone)
+    skill = skill.on(trial)
     return inquiry._finish(skill, trial)
 
 

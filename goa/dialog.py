@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, log, negation, notes, ownformula, plans, settled, smalltalk, tables, todo
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -133,7 +133,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = todo.answer(a, text, n)
     if got is not None:
         return got
-    got = plans.answer(a, text, n)
+    got = plans.answer(a, text, n) or listing.answer(a, text, n)
     if got is not None:
         return got
     if history.times_asked(text):
@@ -313,11 +313,12 @@ def _inputs_named(t: str, job: "inquiry.Job") -> List[str]:
 def _first_state(a: "Agent", skill: Any) -> Optional[State]:
     """The state main had right after the current piece of `skill`'s work was first merged."""
     commits = a.repo.first_parents("main", inquiry.MAX_COMMITS)
-    if skill.name == ownformula.NAME:  # each value as it first came to main
+    prefix = "own." if skill.name == ownformula.NAME else skill.name + "." if skill.name.startswith("list") else ""
+    if prefix:  # each value as it first came to main
         out = State()
         for sha, _ in reversed(commits):
             for c in a.repo.read_state(sha):
-                if c.id.startswith("own.") and "#" not in c.id and out.get(c.id) is None and c.value is not None:
+                if c.id.startswith(prefix) and "#" not in c.id and out.get(c.id) is None and c.value is not None:
                     out.put(c)
         return out
     n = earlier.current(skill, a.repo.read_state("main"), a.repo)
