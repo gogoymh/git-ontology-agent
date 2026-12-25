@@ -301,11 +301,20 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "How many units keep the total under 1,000,000 won?" | 60: a bounded search over one input, with the next value that breaks the limit |
 | "Why is the grand total 330,000?" | every value it is built on, with the request or default each came from |
 | "Raise the unit price by 10%", "double the quantity" | changes the value there is; for an input that is itself a percentage, asks whether you mean a ratio or points |
-| "Undo that" | a new correction commit restores the values before the last one; history stays |
+| "Undo that", "Redo that", "Reset to the first values" | a new correction commit restores the values; history stays |
+| "Don't change the quantity", "Keep the quantity as it is and set the unit price to 20,000" | what you rule out stays; only the rest changes |
+| "Set the discount to 30,000 won", "make it 30" | a number that fits no input, or could mean several, is asked about; a known unit such as 240 months on a loan in years is converted |
+| "New quote: 10 units at 15,000 won", then "Change the first quote's quantity to 30" | both quotes stay on `main`; only the first is worked out again |
+| "Add up the two quote totals. How much is it?" | the sum, with the total of each |
+| "profit = grand total - 200000" | your own formula becomes a claim, recomputed when the quote changes |
+| "What is 15% of 80,000?", "What is 10% of the grand total?" | answered on the spot; nothing is stored |
+| "Show that as a table", "Export it as CSV", "Show a table of the total for 10, 20 and 30 units" | every value with where it came from, or one row per value tried |
+| "Which input affects the total the most?" | each input raised by 10% in turn, ranked by how far the total moves |
+| "What can you do?" | the work it knows, and how to ask |
 | "What was the original quantity?", "What changed?" | read from the commits |
 | Two jobs in one message | each runs on its own branch with its own values |
 
-API keys in a message are masked before anything is committed.
+API keys, tokens, passwords, database URLs, card numbers and Korean resident registration numbers in a message are masked before anything is committed.
 
 ## Quick start
 

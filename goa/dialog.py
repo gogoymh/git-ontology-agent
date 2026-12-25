@@ -157,7 +157,7 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     p = earlier.pick(text, a.skills, a.repo, main, _open_pieces(a))
     if p is None:
         return None
-    t = p.text.lower()
+    t = (p.text if p.job.ref else text).lower()  # without a piece to point at, `text` only says how many there are
     say = inquiry._Words(a.lang)
     title = p.job.skill.title_on("", main)
     change = bool(settled.CHANGE.search(t)) and not inquiry.supposes(t)

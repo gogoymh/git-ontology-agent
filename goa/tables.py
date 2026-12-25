@@ -25,6 +25,9 @@ IMPACT = 10            # percent each input is raised by
 
 _TABLE = re.compile(r"표로|표를|표 ?(?:하나|좀|만들|그려|보여)|도표|\btable\b")
 _CSV = re.compile(r"(?<![a-z])csv(?![a-z])|씨에스브이|(?:엑셀|스프레드시트)(?:에|로|용)|\b(?:for|in|into) (?:excel|a spreadsheet)\b", re.IGNORECASE)
+# "수량 10, 20, 30일 때": the values to try, one by one.
+_ONE = r"\d+(?:,\d{3})*(?:\.\d+)?\s?(?:천만|백만|십만|만|천|억|k\b|m\b)?"
+_LISTED = re.compile(rf"{_ONE}[가-힣%]{{0,2}}(?:(?:,\s*and\s+|,\s+|\s*(?:와|과|랑|하고|and)\s+|\s*/\s*){_ONE}[가-힣%]{{0,2}})+")
 _RANGE_KO = re.compile(r"부터|에서")
 _IMPACT = re.compile(r"영향(?:이|을|력|도)?.{0,12}(?:크|큰|많|미치|주는|순|큰지|뭐|무엇)|(?:민감도|기여도)|가장.{0,10}(?:영향|좌우|크게 ?(?:바꾸|바뀌|움직))|(?:좌우하는|크게 ?바꾸는)"
                      r"|\b(?:biggest|most|largest|greatest|strongest) (?:impact|effect|influence)\b|\bsensitivity\b|\b(?:affects?|moves?|influences?|drives?|matters?)\b.*\bmost\b|\bmost sensitive\b")
@@ -70,7 +73,7 @@ def _names_new_work(t: str, about: Sequence[Job]) -> bool:
 def _values_of(job: Job) -> Tuple[State, List[Claim]]:
     state = _finish(job.skill, job.state.copy())
     rows = [c for c in state if c.type not in (REQUEST, PROGRESS) and "#" not in c.id and c.status == CONFIRMED
-            and job.skill.names(c.id) and c.value is not None]
+            and job.skill.names(c.id) and c.value is not None and not (c.id.startswith("own.") and job.skill.name != "own")]
     made = {cid: i for i, cid in enumerate(job.skill.produces)}
     asked = {i["id"]: k for k, i in enumerate(getattr(job.skill, "inputs", ()))}
     rows.sort(key=lambda c: (c.id in made, made.get(c.id, asked.get(c.id, 0))))
@@ -129,12 +132,16 @@ def _sweep(t: str, job: Job, say: _Words, csv: bool) -> Optional[str]:
         return None
     m = (re.search(r"(?P<a>\d[\d,.]*\s?(?:천만|백만|십만|만|천|억)?)[^\d,.]{0,8}?(?:부터|에서)\s*(?P<b>\d[\d,.]*\s?(?:천만|백만|십만|만|천|억)?)[^\d]{0,8}?(?:까지|사이)", t)
          or re.search(r"(?:from|between)\s+[₩$]?(?P<a>\d[\d,.]*\s?(?:k|m)?)\b[^\d]{0,12}?(?:to|and|through)\s+[₩$]?(?P<b>\d[\d,.]*\s?(?:k|m)?)", t))
+    named = None if m else _LISTED.search(t)
+    if named:
+        m = named
     if not m:
         return None
-    ends = [_amount(m.group(g)) for g in ("a", "b")]
+    listed = [_amount(x) for x in re.findall(_ONE, m.group())] if named else []
+    ends = [_amount(m.group(g)) for g in ("a", "b")] if not named else [listed[0], listed[-1]]
     step = re.search(r"(?P<s>\d[\d,.]*\s?(?:천만|백만|십만|만|천|억)?)[^\d\s]{0,3}\s?(?:씩|단위|간격)", t[m.end():]) \
         or re.search(r"(?:by|steps? of|every|increments? of)\s+[₩$]?(?P<s>\d[\d,.]*\s?(?:k|m)?)", t[m.end():])
-    if None in ends:
+    if None in ends or None in listed:
         return None
     start, stop = ends
     base = _finish(skill, job.state.copy())
@@ -150,13 +157,13 @@ def _sweep(t: str, job: Job, say: _Words, csv: bool) -> Optional[str]:
     cid = (before or inputs)[-1 if before else 0]
     item, label = skill._items[cid], skill.label(cid)
     by = _amount(step.group("s")) if step else None
-    if by is None:
+    if by is None and not named:
         by = _round_step(abs(stop - start))
-    if not by:
+    if not by and not named:
         return say("간격은 0보다 커야 합니다. 예: ‘10씩’.", "The step has to be more than 0, like “in steps of 10”.")
     way = 1 if stop >= start else -1
-    many = int(abs(stop - start) / by) + 1
-    values = [start + way * by * k for k in range(min(many, MAX_ROWS))]
+    many = len(listed) or int(abs(stop - start) / by) + 1
+    values = listed[:MAX_ROWS] or [start + way * by * k for k in range(min(many, MAX_ROWS))]
     values = [int(v) if v == v.to_integral_value() else float(v) for v in values]
     refused = [v for v in values if skill._outside(cid, v)]
     values = [v for v in values if v not in refused]

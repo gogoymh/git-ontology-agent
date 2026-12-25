@@ -2317,7 +2317,9 @@ class Agent:
         own |= {c.id for t in roots if t.corrects for c in merged if c.id in t.skill.produces}
         involved = own | {c.id for t in roots for c in self.repo.read_state(t.branch) if c.from_ in t.requests}
         # a decision left in conflict shows both values; only the conflicts the others are built on are asked
-        plan = [(c.label or c.id, c.value if c.status != CONFLICT else " / ".join(str(shown(v)) for v in c.alternatives))
+        mixed = any(t.skill.name != ownformula.NAME for t in roots)  # "이익" beside the results of a quote needs its name
+        plan = [(c.label or c.id, (f"{c.label} {i18n.number(c.value)}" if mixed and c.id.startswith("own.") and type(c.value) in (int, float)
+                                   else c.value) if c.status != CONFLICT else " / ".join(str(shown(v)) for v in c.alternatives))
                 for c in merged if c.type == DECISION and (c.id in own and c.status == CONFIRMED
                                                            or c.id in involved and c.status == CONFLICT)]
         lookup = not plan  # a lookup ends in findings, not decisions ("what time is the meeting?")

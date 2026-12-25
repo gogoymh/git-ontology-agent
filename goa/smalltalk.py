@@ -73,8 +73,8 @@ def summary(jobs: Sequence[Job], lang: str) -> str:
     lines = []
     for job in jobs[:6]:
         state = _finish(job.skill, job.state.copy())
-        ids = [cid for cid in job.skill.produces if state.get(cid) is not None and state.get(cid).status == CONFIRMED]
-        inputs = [c.id for c in state if c.id not in ids and "#" not in c.id and c.status == CONFIRMED and job.skill.names(c.id) and not c.id.startswith("own.f")]
+        ids = [cid for cid in job.skill.produces if not (cid.startswith("own.") and job.skill.name != "own") and state.get(cid) is not None and state.get(cid).status == CONFIRMED]
+        inputs = [c.id for c in state if c.id not in ids and "#" not in c.id and c.status == CONFIRMED and job.skill.names(c.id) and not c.id.startswith("own.f" if job.skill.name == "own" else "own.")]
         said = [say.named(job.skill, state, i, state.get(i).value) for i in inputs[:6]]
         done = [say.named(job.skill, state, i, state.get(i).value) for i in _rows(job.skill, ids, state)[-4:]
                 if _number(state.get(i).value) or len(str(state.get(i).value)) < 80]

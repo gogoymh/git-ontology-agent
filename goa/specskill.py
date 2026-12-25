@@ -1107,7 +1107,7 @@ class SpecSkill(Skill):
         """(inputs whose default must wait, sentences) for the numbers of a new request that no input took. `bare`: of a
         change that says nothing but a number ("2박스로 바꿔줘")."""
         scan = self._numbers(text.lower())
-        if not scan.loose or not (bare or self.owns(text)) or state is None:
+        if not scan.loose or not self._num_keywords or not (bare or self.owns(text)) or state is None:
             return [], []
         done = {*scan.read, *(cid for cid, *_ in scan.refused), *(c.cid for c in scan.changes)}
         left = [cid for cid, _ in self._num_keywords if cid not in done]

@@ -253,7 +253,7 @@ def _asked(t: str, skill: Skill, state: State) -> str:
     said = [c for c in said if c in skill.produces] or said
     if said:
         return said[0]
-    ends = [cid for cid in skill.produces if state.get(cid) is not None and state.get(cid).type == DECISION and inquiry._number(state.get(cid).value)]
+    ends = [cid for cid in skill.produces if not (cid.startswith("own.") and skill.name != "own") and state.get(cid) is not None and state.get(cid).type == DECISION and inquiry._number(state.get(cid).value)]
     return ends[-1] if ends else ""
 
 
