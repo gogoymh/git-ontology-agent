@@ -15,6 +15,7 @@ import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import explain, i18n, lists, log, relative, seek, settled
+from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
@@ -44,47 +45,47 @@ class Reply(NamedTuple):
 
 # --- what kind of question it is ------------------------------------------------------------------------------------
 _END = r"(?=[\s,?？.!]|$)"
-_IF_KO = re.compile(r"만약|만일|(?:이라|라|이|하|되|리|추|꾸|이|[\d가-힣%])면(?:은|요)?" + _END)
-_IF_EN = re.compile(r"\bif\b|\bsuppos(?:e|ing)\b|\bassum(?:e|ing)\b|\bhypothetically\b"
+_IF_KO = lazy(r"만약|만일|(?:이라|라|이|하|되|리|추|꾸|이|[\d가-힣%])면(?:은|요)?" + _END)
+_IF_EN = lazy(r"\bif\b|\bsuppos(?:e|ing)\b|\bassum(?:e|ing)\b|\bhypothetically\b"
                     r"|\bwould\b.*\b(?:be|cost|come|look|change|happen)\b")
 # A request to change something, whatever condition it comes with ("괜찮으면 30개로 바꿔줘", "can you set it to 30?").
-_ORDER = re.compile(r"(?:바꿔|바꾸어|고쳐|늘려|줄여|올려|낮춰|높여|내려|맞춰|잡아|짜|써|(?:변경|수정|정정|반영|적용|설정|준비|작성|진행)해"
+_ORDER = lazy(r"(?:바꿔|바꾸어|고쳐|늘려|줄여|올려|낮춰|높여|내려|맞춰|잡아|짜|써|(?:변경|수정|정정|반영|적용|설정|준비|작성|진행)해"
                     r"|(?<![가-힣])해) ?(?:줘|주세요|줄래|주실|줄 ?수|놔|둬|라(?![가-힣]))"
                     r"|^\W*(?:(?:please|ok|okay|and|so|then|just),? )*(?:(?:can|could|would|will) you (?:please )?)?"
                     r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch|use|keep|cap|put)\b"
                     r"|,\s*(?:(?:please|then|just|can you|could you|would you|will you) )*"
                     r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch)\b")
-_WHAT_IF = re.compile(r"\bwhat (?:if|happens|would)\b|\bhow much would\b")
-_OUTCOME = re.compile(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
-_WHY = re.compile(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
+_WHAT_IF = lazy(r"\bwhat (?:if|happens|would)\b|\bhow much would\b")
+_OUTCOME = lazy(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
+_WHY = lazy(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
                   r"(?:calculated|computed|worked out|get|come (?:to|out))")
-_WHY_ONLY = re.compile(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|는|은)?\s*왜 ?(?:이렇게|그렇게|이런|그런)?\s*(?:나왔|나온|됐|된|돼|거|결과|값)"
+_WHY_ONLY = lazy(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|는|은)?\s*왜 ?(?:이렇게|그렇게|이런|그런)?\s*(?:나왔|나온|됐|된|돼|거|결과|값)"
                        r"[가-힣 ]*\W*$|^\W*why (?:is|was) (?:it|this|that)(?: so| the result| like this)?\W*$|^\W*(?:왜|why)\W*$")
-_COMPARE = re.compile(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
-_AT_MOST = re.compile(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지|넘기지|미만|초과하지|못 ?넘|\b(?:under|below|within|at most|up to|no more than"
+_COMPARE = lazy(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
+_AT_MOST = lazy(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지|넘기지|미만|초과하지|못 ?넘|\b(?:under|below|within|at most|up to|no more than"
                       r"|not exceed|less than|or less|max(?:imum)? of)\b")
-_AT_LEAST = re.compile(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
-_HOW_FAR = re.compile(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
+_AT_LEAST = lazy(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
+_HOW_FAR = lazy(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
                       r"|\b(?:max(?:imum)?|min(?:imum)?|most|least|largest|biggest|highest|lowest|smallest)\b|\bwhat\b")
-_GOAL = re.compile(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bbrings?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
-_WAS = re.compile(r"원래(?!대로)|처음|최초|당초|이전|(?<![가-힣])전(?:에|엔|에는)(?![가-힣])|(?:바꾸|바뀌|고치)기 ?전|직전"
+_GOAL = lazy(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bbrings?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
+_WAS = lazy(r"원래(?!대로)|처음|최초|당초|이전|(?<![가-힣])전(?:에|엔|에는)(?![가-힣])|(?:바꾸|바뀌|고치)기 ?전|직전"
                   r"|\boriginal(?:ly)?\b|\binitial(?:ly)?\b|\bbefore\b|\bprevious(?:ly)?\b|\bused to be\b|\bat first\b")
-_CHANGED = re.compile(r"(?:뭐|뭘|무엇|무슨|어떤|어디).{0,12}(?:바뀌|바꿨|바뀐|변경|달라|고쳤|고친)|(?:바뀐|바꾼|변경된?|고친) ?(?:거|것|게|내용|점|값|부분|항목|내역|사항)"
+_CHANGED = lazy(r"(?:뭐|뭘|무엇|무슨|어떤|어디).{0,12}(?:바뀌|바꿨|바뀐|변경|달라|고쳤|고친)|(?:바뀐|바꾼|변경된?|고친) ?(?:거|것|게|내용|점|값|부분|항목|내역|사항)"
                       r"|변경 ?(?:내역|이력|사항)|(?:바뀐|수정) ?이력|\bwhat(?:['’]s| has| have| did)?(?: \w+)? change[ds]?\b|\bchange (?:history|log)\b"
                       r"|\b(?:list|show)(?: me)? .*\bchanges\b")
-_IS_IT = re.compile(r"(?:맞아요?|맞지|맞나요?|맞습니까|이?야|이?예요|이에요|인가요?|인지|입니까|이?지)\s*[?？]\s*$|^\W*(?:is|are|was|were)\b")
-_UNDO = re.compile(r"되돌려|되돌리자|되돌릴게|원래대로|원상 ?복구|이전 ?(?:값|상태|걸|것)?(?:으)?로 ?(?:돌려|복구|바꿔)"
+_IS_IT = lazy(r"(?:맞아요?|맞지|맞나요?|맞습니까|이?야|이?예요|이에요|인가요?|인지|입니까|이?지)\s*[?？]\s*$|^\W*(?:is|are|was|were)\b")
+_UNDO = lazy(r"되돌려|되돌리자|되돌릴게|원래대로|원상 ?복구|이전 ?(?:값|상태|걸|것)?(?:으)?로 ?(?:돌려|복구|바꿔)"
                    r"|(?:방금|아까|직전|마지막).{0,8}(?:바꾼|바꿨던|고친|수정|정정|변경).{0,8}(?:취소|물러|없던)"
                    r"|\bundo\b|\brevert\b|\broll(?:ing)? ?(?:it |that )?back\b|\b(?:put|change|set) (?:it|that|this) back\b"
                    r"|\bback to (?:what|how) it was\b")
-_NO_UNDO = re.compile(r"되돌리면|되돌려도|되돌릴 ?수|\bhow (?:do|can|to)\b|\bcan i\b|\bif i\b|\bdon['’]?t\b|\bdo not\b|지 ?마")
+_NO_UNDO = lazy(r"되돌리면|되돌려도|되돌릴 ?수|\bhow (?:do|can|to)\b|\bcan i\b|\bif i\b|\bdon['’]?t\b|\bdo not\b|지 ?마")
 
 _ORDINAL_KO = {w: n for n, w in enumerate(("첫", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"), 1)}
 _ORDINAL_EN = {i18n.ordinal(n, "en"): n for n in range(1, 11)}
-_NTH = re.compile(rf"(?P<ko>{'|'.join(_ORDINAL_KO)}) ?번째|(?P<n>\d+) ?(?:번째|st\b|nd\b|rd\b|th\b)|(?P<start>맨 ?처음|첫 (?!번))"
+_NTH = lazy(rf"(?P<ko>{'|'.join(_ORDINAL_KO)}) ?번째|(?P<n>\d+) ?(?:번째|st\b|nd\b|rd\b|th\b)|(?P<start>맨 ?처음|첫 (?!번))"
                   rf"|\b(?P<en>{'|'.join(_ORDINAL_EN)})\b|(?P<last>지난번?|저번|이전|\b(?:previous|last)\b)")
 # Words such a question may hold besides the names of values and of the work.
-_SMALL_TALK = re.compile(
+_SMALL_TALK = lazy(
     r"왜|이유[가-힣]*|근거[가-힣]*|어째서|이렇게|그렇게|이런|그런|나왔[가-힣]*|나온[가-힣]*|된|됐[가-힣]*|된거야|거야|건가요?|건지|거지|그래[가-힣]*|그런[가-힣]*|거기[가-힣]*|거예요|계산[가-힣]*"
     r"|설명[가-힣]*|원래[가-힣]*|처음[가-힣]*|최초[가-힣]*|당초|이전[가-힣]*|전에[가-힣]*|전엔|직전[가-힣]*|바뀌기|바꾸기|고치기|전|였[가-힣]*|이었[가-힣]*"
     r"|얼마였[가-힣]*|몇|개였[가-힣]*|[개명원일년주시간회건]+(?:였|이었)[가-힣]*|번째|첫|두|세|네|\d+|요청[가-힣]*|했[가-힣]*|줬[가-힣]*|높[가-힣]*|많[가-힣]*|낮[가-힣]*|비싸[가-힣]*|적[가-힣]*"
@@ -128,8 +129,8 @@ class Said(NamedTuple):
     cid: str
 
 
-_TOTAL = re.compile(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total)\b")
-_TOTAL_NAME = re.compile(r"^합계|총액$|\btotal$")
+_TOTAL = lazy(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total)\b")
+_TOTAL_NAME = lazy(r"^합계|총액$|\btotal$")
 
 
 def _spoken(t: str, skill: Skill, state: State) -> List[Said]:

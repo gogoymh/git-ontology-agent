@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
 from . import i18n, inquiry, lists, log, notes, settled
+from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
 from .specskill import SpecSkill
@@ -17,17 +18,17 @@ if TYPE_CHECKING:
 
 _log = log.get("listing")
 
-_ADD = re.compile(r"추가|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
-_REMOVE = re.compile(r"(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
-_ASK_ALL = re.compile(r"목록|항목(?:들)?(?:은|이|을)?\s*(?:뭐|무엇|보여|알려|전부|모두)|\b(?:list|show)\b.*\b(?:items?|stages?|list)\b|\bwhat(?:'s| is) on the list\b")
-_MOST = re.compile(r"(?:제일|가장|최고로?)\s*(?P<ko>크|큰|비싼|비싸|많|작|작은|싼|적|긴|길|짧)|\b(?P<en>biggest|largest|highest|most expensive|costliest|longest|smallest|cheapest|lowest|shortest)\b")
-_WHEN = re.compile(r"언제|며칠|몇 ?일|날짜|\bwhen\b|\bwhat (?:day|date)\b")
-_ENDS = re.compile(r"끝|완료|종료|마감|마무리|\b(?:end|ends|finish|finishes|finished|done|complete|over)\b")
-_BEGINS = re.compile(r"시작|착수|\b(?:start|starts|begin|begins)\b")
-_AFTER = re.compile(r"^\W*(?P<name>.{1,40}?)\s*(?P<at>다음에?|뒤에?|후에?|앞에?|전에?|이전에?)\s+(?P<rest>.*)$")
-_AFTER_EN = re.compile(r"^(?P<rest>.*?)\s+(?P<at>after|before)\s+(?:the )?(?P<name>[a-z][a-z -]*?)\W*$", re.IGNORECASE)
-_EACH = re.compile(r"^\W*(?:(?:한|하나|1)?\s?(?:개|대|명|장|권)?당|각각|각자|하나에|한 ?개에|씩|단가|each|per (?:unit|item|one)|unit price|apiece)")
-_ALL = re.compile(r"^\W*(?:모두|전부|다 ?합|합쳐|합해|합계|총|통틀어|(?:the )?total|all together|altogether|in total|together|for all)")
+_ADD = lazy(r"추가|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
+_REMOVE = lazy(r"(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
+_ASK_ALL = lazy(r"목록|항목(?:들)?(?:은|이|을)?\s*(?:뭐|무엇|보여|알려|전부|모두)|\b(?:list|show)\b.*\b(?:items?|stages?|list)\b|\bwhat(?:'s| is) on the list\b")
+_MOST = lazy(r"(?:제일|가장|최고로?)\s*(?P<ko>크|큰|비싼|비싸|많|작|작은|싼|적|긴|길|짧)|\b(?P<en>biggest|largest|highest|most expensive|costliest|longest|smallest|cheapest|lowest|shortest)\b")
+_WHEN = lazy(r"언제|며칠|몇 ?일|날짜|\bwhen\b|\bwhat (?:day|date)\b")
+_ENDS = lazy(r"끝|완료|종료|마감|마무리|\b(?:end|ends|finish|finishes|finished|done|complete|over)\b")
+_BEGINS = lazy(r"시작|착수|\b(?:start|starts|begin|begins)\b")
+_AFTER = lazy(r"^\W*(?P<name>.{1,40}?)\s*(?P<at>다음에?|뒤에?|후에?|앞에?|전에?|이전에?)\s+(?P<rest>.*)$")
+_AFTER_EN = lazy(r"^(?P<rest>.*?)\s+(?P<at>after|before)\s+(?:the )?(?P<name>[a-z][a-z -]*?)\W*$", re.IGNORECASE)
+_EACH = lazy(r"^\W*(?:(?:한|하나|1)?\s?(?:개|대|명|장|권)?당|각각|각자|하나에|한 ?개에|씩|단가|each|per (?:unit|item|one)|unit price|apiece)")
+_ALL = lazy(r"^\W*(?:모두|전부|다 ?합|합쳐|합해|합계|총|통틀어|(?:the )?total|all together|altogether|in total|together|for all)")
 
 
 def begins(text: str, skills: Sequence[Any]) -> bool:

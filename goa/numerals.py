@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import List, NamedTuple, Optional
 
+from .patterns import lazy
+
 _DIGIT = {c: i for i, c in enumerate("일이삼사오육칠팔구", 1)}
 _SMALL = {"십": 10, "백": 100, "천": 1000}
 _BIG = {"만": 10 ** 4, "억": 10 ** 8}
@@ -16,12 +18,12 @@ _ONES = {"하나": 1, "한": 1, "둘": 2, "두": 2, "셋": 3, "세": 3, "넷": 4
 _TENS = {"열": 10, "스물": 20, "스무": 20, "서른": 30, "마흔": 40, "쉰": 50, "예순": 60, "일흔": 70, "여든": 80, "아흔": 90}
 
 _COUNTED = (r"개월|개|명|건|대|편|회|시간|주(?![가-힣]{2}|년|말|일|소|변|문|간|로)|인분|인승|층|세션|좌석|박스|세트|킬로|km")
-_NATIVE = re.compile(rf"(?<![가-힣\d])([일이삼사오육칠팔구]?백)?((?:{'|'.join(_TENS)})?(?:{'|'.join(_ONES)})?)"
+_NATIVE = lazy(rf"(?<![가-힣\d])([일이삼사오육칠팔구]?백)?((?:{'|'.join(_TENS)})?(?:{'|'.join(_ONES)})?)"
                      rf"(?=\s?(?:{_COUNTED}|살|달))")
-_SINO = re.compile(r"(?:(?<![가-힣\d])|(?<=\d[만억]))[일이삼사오육칠팔구십백천만억]{1,24}(?:\s[일이삼사오육칠팔구십백천만]{2,20})?")
-_SINO_UNIT = re.compile(rf"\s?(?:원|won|krw|달러|유로|퍼센트|프로(?![가-힣]{{2}})|%|㎡|년|일(?![가-힣]{{2}})|{_COUNTED})")
-_SINO_END = re.compile(r"(?:으로|로|이고|이면|이라면|에서|까지|을|를|은|는|이야|입니다)?\s*(?:$|[\s,.;!?])")
-_VAGUE = re.compile(r"(?<![가-힣])(?:(?:몇|수)\s?[십백천만억]+|(?:열|스물|서른|마흔|쉰|[이삼사오육칠팔구]?십)\s?몇)(?=\s?(?:원|"
+_SINO = lazy(r"(?:(?<![가-힣\d])|(?<=\d[만억]))[일이삼사오육칠팔구십백천만억]{1,24}(?:\s[일이삼사오육칠팔구십백천만]{2,20})?")
+_SINO_UNIT = lazy(rf"\s?(?:원|won|krw|달러|유로|퍼센트|프로(?![가-힣]{{2}})|%|㎡|년|일(?![가-힣]{{2}})|{_COUNTED})")
+_SINO_END = lazy(r"(?:으로|로|이고|이면|이라면|에서|까지|을|를|은|는|이야|입니다)?\s*(?:$|[\s,.;!?])")
+_VAGUE = lazy(r"(?<![가-힣])(?:(?:몇|수)\s?[십백천만억]+|(?:열|스물|서른|마흔|쉰|[이삼사오육칠팔구]?십)\s?몇)(?=\s?(?:원|"
                     + _COUNTED + "))")
 
 
@@ -97,8 +99,8 @@ _EN = {w: i for i, w in enumerate("one two three four five six seven eight nine 
 _EN_TENS = {w: i * 10 for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
 _EN_BIG = {"hundred": 100, "thousand": 1000, "million": 10 ** 6}
 _EN_WORD = "|".join([*_EN, *_EN_TENS, *_EN_BIG])
-_EN_RUN = re.compile(rf"\b(?:{_EN_WORD})(?:(?:[\s-]+(?:and\s+)?)(?:{_EN_WORD})){{0,8}}\b")
-_EN_COUNTED = re.compile(r"[\s-](?:units?|pcs|pieces|items|people|guests|persons?|attendees|employees|staff|seats?|users|licenses|learners|students|hires"
+_EN_RUN = lazy(rf"\b(?:{_EN_WORD})(?:(?:[\s-]+(?:and\s+)?)(?:{_EN_WORD})){{0,8}}\b")
+_EN_COUNTED = lazy(r"[\s-](?:units?|pcs|pieces|items|people|guests|persons?|attendees|employees|staff|seats?|users|licenses|learners|students|hires"
                          r"|engineers|developers|posts|articles|sessions|boxes|coats?|riders|passengers|percent|won|krw|dollars|years?|months?|weeks?|days?|hours?|k?m)\b")
 
 
@@ -129,15 +131,15 @@ _PLACE = {"십": 10, "백": 100, "천": 1000}
 _MYRIAD = {"만": 10 ** 4, "억": 10 ** 8, "조": 10 ** 12}
 _COUNT = (rf"(?:원|won|krw|달러|유로|퍼센트|프로(?![가-힣]{{2}})|%|㎡|년|일(?![가-힣]{{2}})|층|장|권|잔|병|곳|통|벌|켤레|마리|그루|{_COUNTED})")
 # "3천5백", "2백", "1억2천만5천", "2만3천 5백": digits with a scale word after each.
-_MIXED = re.compile(rf"(?<![\w.,])(?P<n>{_DIGITS}\s?[십백천]?[만억조]?(?:\s?(?:\d+[십백천][만억조]?|\d+[만억]|(?<=\S)\d{{1,4}}))*)(?=\s?{_COUNT}|\s*(?:$|[\s,.;:!?)*+/×÷=-])"
+_MIXED = lazy(rf"(?<![\w.,])(?P<n>{_DIGITS}\s?[십백천]?[만억조]?(?:\s?(?:\d+[십백천][만억조]?|\d+[만억]|(?<=\S)\d{{1,4}}))*)(?=\s?{_COUNT}|\s*(?:$|[\s,.;:!?)*+/×÷=-])"
                     r"|(?:으로|로|이고|이면|이라면|에서|까지|을|를|은|는|이야|입니다|짜리|씩))")
-_STEP = re.compile(rf"({_DIGITS})\s?([십백천]?)([만억조]?)\s?")
-_NEEDS = re.compile(r"\d\s?(?:[십백](?![만])|조)|[만억천]\s?\d+[십백천]")
-_DOZEN = re.compile(rf"(?<![\w가-힣])(?:(?P<n>{_DIGITS})|(?P<w>한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|반))\s?(?:다스|타스)(?!\w{{2}})")
-_DOZEN_EN = re.compile(rf"(?<![\w.])(?:(?P<n>{_DIGITS})|(?P<w>half a|a|one|two|three|four|five|six|ten))\s+dozen\b(?!s| of the)(?:\s+of\b)?", re.IGNORECASE)
-_POWER = re.compile(r"(?<![\w.,])(\d{1,9}(?:\.\d{1,9})?)e([+-]?\d{1,2})(?![a-z0-9_]|\.\d)", re.IGNORECASE)
+_STEP = lazy(rf"({_DIGITS})\s?([십백천]?)([만억조]?)\s?")
+_NEEDS = lazy(r"\d\s?(?:[십백](?![만])|조)|[만억천]\s?\d+[십백천]")
+_DOZEN = lazy(rf"(?<![\w가-힣])(?:(?P<n>{_DIGITS})|(?P<w>한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|반))\s?(?:다스|타스)(?!\w{{2}})")
+_DOZEN_EN = lazy(rf"(?<![\w.])(?:(?P<n>{_DIGITS})|(?P<w>half a|a|one|two|three|four|five|six|ten))\s+dozen\b(?!s| of the)(?:\s+of\b)?", re.IGNORECASE)
+_POWER = lazy(r"(?<![\w.,])(\d{1,9}(?:\.\d{1,9})?)e([+-]?\d{1,2})(?![a-z0-9_]|\.\d)", re.IGNORECASE)
 _HALF = {"반": 0.5, "half a": 0.5, "a": 1, **{k: _ONES.get(k, 0) for k in _ONES}, "열": 10, **_EN}
-_LEFT = re.compile(rf"\s?(?:[십백천만억조]+(?=\s?{_COUNT}|\s*$|[\s,.;:!?)]|으로|로)|e[+-]?\d)", re.IGNORECASE)
+_LEFT = lazy(rf"\s?(?:[십백천만억조]+(?=\s?{_COUNT}|\s*$|[\s,.;:!?)]|으로|로)|e[+-]?\d)", re.IGNORECASE)
 LIMIT = 10 ** 15    # a number over this is left as it is written, so what reads it says that it is too large
 
 

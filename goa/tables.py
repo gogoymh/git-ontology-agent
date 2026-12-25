@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any, List, Optional, Sequence, Tuple
 
 from . import calculator, i18n, inquiry, log, settled
+from .patterns import lazy
 from .inquiry import Job, Reply, _finish, _number, _spoken, _suppose, _Words
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import Skill
@@ -25,16 +26,16 @@ MAX_ROWS = 30          # rows of one sweep
 MAX_COLUMNS = 4        # results of one sweep
 IMPACT = 10            # percent each input is raised by
 
-_TABLE = re.compile(r"표로|표를|표 ?(?:하나|좀|만들|그려|보여)|도표|\btable\b")
-_CSV = re.compile(r"(?<![a-z])csv(?![a-z])|씨에스브이|(?:엑셀|스프레드시트)(?:에|로|용)|\b(?:for|in|into) (?:excel|a spreadsheet)\b", re.IGNORECASE)
-_JSON = re.compile(r"(?<![a-z])json(?![a-z])|제이슨", re.IGNORECASE)
+_TABLE = lazy(r"표로|표를|표 ?(?:하나|좀|만들|그려|보여)|도표|\btable\b")
+_CSV = lazy(r"(?<![a-z])csv(?![a-z])|씨에스브이|(?:엑셀|스프레드시트)(?:에|로|용)|\b(?:for|in|into) (?:excel|a spreadsheet)\b", re.IGNORECASE)
+_JSON = lazy(r"(?<![a-z])json(?![a-z])|제이슨", re.IGNORECASE)
 # "수량 10, 20, 30일 때": the values to try, one by one.
 _ONE = r"\d+(?:,\d{3})*(?:\.\d+)?\s?(?:천만|백만|십만|만|천|억|k\b|m\b)?"
-_LISTED = re.compile(rf"{_ONE}[가-힣%]{{0,2}}(?:(?:,\s*and\s+|,\s+|\s*(?:와|과|랑|하고|and)\s+|\s*/\s*){_ONE}[가-힣%]{{0,2}})+")
-_RANGE_KO = re.compile(r"부터|에서")
-_IMPACT = re.compile(r"영향(?:이|을|력|도)?.{0,12}(?:크|큰|많|미치|주는|순|큰지|뭐|무엇)|(?:민감도|기여도)|가장.{0,10}(?:영향|좌우|크게 ?(?:바꾸|바뀌|움직))|(?:좌우하는|크게 ?바꾸는)"
+_LISTED = lazy(rf"{_ONE}[가-힣%]{{0,2}}(?:(?:,\s*and\s+|,\s+|\s*(?:와|과|랑|하고|and)\s+|\s*/\s*){_ONE}[가-힣%]{{0,2}})+")
+_RANGE_KO = lazy(r"부터|에서")
+_IMPACT = lazy(r"영향(?:이|을|력|도)?.{0,12}(?:크|큰|많|미치|주는|순|큰지|뭐|무엇)|(?:민감도|기여도)|가장.{0,10}(?:영향|좌우|크게 ?(?:바꾸|바뀌|움직))|(?:좌우하는|크게 ?바꾸는)"
                      r"|\b(?:biggest|most|largest|greatest|strongest) (?:impact|effect|influence)\b|\bsensitivity\b|\b(?:affects?|moves?|influences?|drives?|matters?)\b.*\bmost\b|\bmost sensitive\b")
-_OTHER = re.compile(r"비교|\bcompar")
+_OTHER = lazy(r"비교|\bcompar")
 
 
 def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], lang: str) -> Optional[Reply]:

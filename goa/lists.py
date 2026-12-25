@@ -18,6 +18,7 @@ import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import arith, i18n, log
+from .patterns import lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, Claim, State, same_value
 from .specskill import EXTRA, CalcError, SpecSkill
 
@@ -26,9 +27,9 @@ _log = log.get("lists")
 QUOTE, SPENT, SPLIT, PLAN, TABLE = "quote", "spent", "split", "plan", "table"
 MAX_ITEMS = 40
 MAX_DAYS = 3650
-_NAME = re.compile(r"list\d+$")
-_CLAIM = re.compile(r"(list\d+)\.[a-z]+\d*$")
-_ISO = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+_NAME = lazy(r"list\d+$")
+_CLAIM = lazy(r"(list\d+)\.[a-z]+\d*$")
+_ISO = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 
 
 # --- what the results are computed with ---------------------------------------------------------------------------------------
@@ -313,7 +314,7 @@ class ListSkill(SpecSkill):
         return out
 
 
-_VALUE = re.compile(rf"[₩$]?(?P<n>{arith.AMOUNT})(?P<unit>\s?(?:%|퍼센트|percent|원|won\b|krw\b|개월|개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|일|주(?:일)?|units?\b|pcs\b|pieces?\b|sets?\b|boxes\b|days?\b|weeks?\b))?", re.IGNORECASE)
+_VALUE = lazy(rf"[₩$]?(?P<n>{arith.AMOUNT})(?P<unit>\s?(?:%|퍼센트|percent|원|won\b|krw\b|개월|개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|일|주(?:일)?|units?\b|pcs\b|pieces?\b|sets?\b|boxes\b|days?\b|weeks?\b))?", re.IGNORECASE)
 
 
 def _uncounted(seg: str) -> str:
@@ -371,27 +372,27 @@ class Read(NamedTuple):
     unread: List[str]            # parts with a number that are no item
 
 
-_COLON = re.compile(r"^(?P<head>[^:：\n\d]{1,40})[:：\n]\s*(?P<body>.+)$", re.DOTALL)
-_LINE = re.compile(r"^(?P<head>[^.\d,\n]{1,40}?(?:줘|주세요|please))[.\s]+(?P<body>.+)$", re.DOTALL)
-_KINDS = ((PLAN, re.compile(r"일정|스케줄|\bschedule\b|\btimeline\b|\bproject plan\b")), (SPLIT, re.compile(r"(?<!경비 )(?<!비용 )(?<!지출 )정산|더치 ?페이|n ?빵|\bsplit\b|\bsettle\b|\bshared? (?:bill|costs?)\b")),
-          (QUOTE, re.compile(r"견적|청구서|인보이스|\bquot(?:e|ation)\b|\binvoice\b|\bestimate\b")),
-          (SPENT, re.compile(r"지출|비용 ?목록|가계부|영수증|장보기|경비|쓴 ?돈|구매 ?목록|\bexpenses?\b|\bspending\b|\bspent\b|\bshopping list\b|\bcosts\b")),
-          (TABLE, re.compile(r"^\W*표|표로|목록|\btable\b|\blist\b")))
-_OTHER_WORK = re.compile(r"출장|여행|스프린트|회의|\btrip\b|\btravel\b|\bsprint\b|\bmeeting\b|콘텐츠|\bcontent\b")
-_PART = re.compile(r",(?!\d)|[;\n]+|\.(?=\s|$)|\s(?:그리고|and)\s", re.IGNORECASE)
+_COLON = lazy(r"^(?P<head>[^:：\n\d]{1,40})[:：\n]\s*(?P<body>.+)$", re.DOTALL)
+_LINE = lazy(r"^(?P<head>[^.\d,\n]{1,40}?(?:줘|주세요|please))[.\s]+(?P<body>.+)$", re.DOTALL)
+_KINDS = ((PLAN, lazy(r"일정|스케줄|\bschedule\b|\btimeline\b|\bproject plan\b")), (SPLIT, lazy(r"(?<!경비 )(?<!비용 )(?<!지출 )정산|더치 ?페이|n ?빵|\bsplit\b|\bsettle\b|\bshared? (?:bill|costs?)\b")),
+          (QUOTE, lazy(r"견적|청구서|인보이스|\bquot(?:e|ation)\b|\binvoice\b|\bestimate\b")),
+          (SPENT, lazy(r"지출|비용 ?목록|가계부|영수증|장보기|경비|쓴 ?돈|구매 ?목록|\bexpenses?\b|\bspending\b|\bspent\b|\bshopping list\b|\bcosts\b")),
+          (TABLE, lazy(r"^\W*표|표로|목록|\btable\b|\blist\b")))
+_OTHER_WORK = lazy(r"출장|여행|스프린트|회의|\btrip\b|\btravel\b|\bsprint\b|\bmeeting\b|콘텐츠|\bcontent\b")
+_PART = lazy(r",(?!\d)|[;\n]+|\.(?=\s|$)|\s(?:그리고|and)\s", re.IGNORECASE)
 _COUNT = r"(?:개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|units?|pcs|pieces?|sets?|boxes)"
 _A = rf"[₩$]?(?:{arith.AMOUNT})\s?(?:원|won\b|krw\b|dollars?\b)?"
 _EACH = r"(?:개당|대당|하나당|한 ?[개대병장권잔]에?|명당|장당|권당|병당|잔당|박스당|세트당|각각|각|단가|each|apiece|@|at|per \w+)"
 _ALL_OF = r"(?:총액?|합계|모두(?: ?합(?:쳐|해)서?)?|전부|합쳐서?|합해서?|total(?: of)?|in total|altogether)"
 _LEAD_NAME = r"(?P<name>[^\d:：₩$]{1,40}?)"
-_KO_ITEM = re.compile(rf"^{_LEAD_NAME}\s*[:：]?\s*(?P<q>\d[\d,]*(?:\.\d+)?)\s?{_COUNT}\s*(?:에|를|을|x|X|×|\*|-)?\s*(?P<e1>{_EACH}|{_ALL_OF})?\s*(?:은|는|이|가|에)?\s*(?P<p>{_A})(?:짜리)?\s*(?P<e2>씩|{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
-_KO_PRICE_FIRST = re.compile(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
-_EN_ITEM = re.compile(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
-_AMOUNT = re.compile(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
-_STAGE = re.compile(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
-_START = re.compile(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")
-_WEEKDAYS = re.compile(r"평일|영업일|주말(?:은|을)? ?(?:제외|빼)|\b(?:weekdays|working days|business days)\b", re.IGNORECASE)
-_NO_ITEM = re.compile(r"^(?:총액?|합계|총|소계|시작일?|종료일?|마감일?|예산|한도|total|sum|start|end|budget|deadline|discount|vat|tax|할인율?|부가세율?)$", re.IGNORECASE)
+_KO_ITEM = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?P<q>\d[\d,]*(?:\.\d+)?)\s?{_COUNT}\s*(?:에|를|을|x|X|×|\*|-)?\s*(?P<e1>{_EACH}|{_ALL_OF})?\s*(?:은|는|이|가|에)?\s*(?P<p>{_A})(?:짜리)?\s*(?P<e2>씩|{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
+_KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
+_EN_ITEM = lazy(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
+_AMOUNT = lazy(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
+_STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
+_START = lazy(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")
+_WEEKDAYS = lazy(r"평일|영업일|주말(?:은|을)? ?(?:제외|빼)|\b(?:weekdays|working days|business days)\b", re.IGNORECASE)
+_NO_ITEM = lazy(r"^(?:총액?|합계|총|소계|시작일?|종료일?|마감일?|예산|한도|total|sum|start|end|budget|deadline|discount|vat|tax|할인율?|부가세율?)$", re.IGNORECASE)
 
 
 def dates(text: str, today: Optional[datetime.date] = None) -> str:
@@ -477,10 +478,10 @@ def _ok(m: "re.Match[str]") -> bool:
     return bool(re.search(r"[^\W\d_]", m.group("name"))) and not _NO_ITEM.match(_named(m)) and len(_named(m)) <= 30
 
 
-_ASKED_KO = re.compile(r"^(?P<body>[^\n]*\d[^\n]*?)(?:에 ?대한|으로|로|의)?\s+(?P<head>견적서?|청구서|인보이스)(?:를|을)?\s*(?:좀\s*)?(?:내|뽑아?|작성해?|만들어|써|부탁해?|해)?\s*(?:줘요?|주세요|줄래요?|요)?\s*[.!]*$")
-_ASKED_EN = re.compile(r"^(?:please\s+)?(?:(?:make|give me|write|prepare|create|i need|draft)\s+)?(?:an?\s+)?(?P<head>quote|quotation|invoice|estimate)\s+(?:for\s+|of\s+)?(?P<body>\d[^\n]*)$", re.IGNORECASE)
+_ASKED_KO = lazy(r"^(?P<body>[^\n]*\d[^\n]*?)(?:에 ?대한|으로|로|의)?\s+(?P<head>견적서?|청구서|인보이스)(?:를|을)?\s*(?:좀\s*)?(?:내|뽑아?|작성해?|만들어|써|부탁해?|해)?\s*(?:줘요?|주세요|줄래요?|요)?\s*[.!]*$")
+_ASKED_EN = lazy(r"^(?:please\s+)?(?:(?:make|give me|write|prepare|create|i need|draft)\s+)?(?:an?\s+)?(?P<head>quote|quotation|invoice|estimate)\s+(?:for\s+|of\s+)?(?P<body>\d[^\n]*)$", re.IGNORECASE)
 # "의자 20개, 단가 15000원": the price belongs to the item before it
-_PRICE_OF = re.compile(r"(?<=[^\W\d_]),\s*(?=(?:단가|개당|대당|하나당|unit price|price)\b)", re.IGNORECASE)
+_PRICE_OF = lazy(r"(?<=[^\W\d_]),\s*(?=(?:단가|개당|대당|하나당|unit price|price)\b)", re.IGNORECASE)
 
 
 def _body(text: str) -> Tuple[str, str]:

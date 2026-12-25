@@ -6,12 +6,13 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 from . import i18n
+from .patterns import lazy
 from .ontology import State
 from .skills import Skill
 from .specskill import SpecSkill
 
 # "계산식 보여줘", "공식이 뭐야?": asked for the formula itself
-FORMULA = re.compile(r"계산 ?식|산식|수식|공식|계산 ?(?:방법|과정)|어떻게 ?(?:구한|구했|구해|계산한|계산했|계산된|계산됐|산출)|\bformulas?\b|\bhow (?:do|did) you (?:get|calculate|work out)\b")
+FORMULA = lazy(r"계산 ?식|산식|수식|공식|계산 ?(?:방법|과정)|어떻게 ?(?:구한|구했|구해|계산한|계산했|계산된|계산됐|산출)|\bformulas?\b|\bhow (?:do|did) you (?:get|calculate|work out)\b")
 _SIGN = {"sum": " + ", "sub": " − ", "mul": " × ", "div": " ÷ ", "pow": " ^ ", "power": " ^ "}
 _RANK = {"sum": 1, "sub": 1, "mul": 2, "div": 2, "pow": 3, "power": 3}
 _CALL = {"max": ("최댓값", "max"), "min": ("최솟값", "min"), "round": ("반올림", "round"), "ceil": ("올림", "round up"), "floor": ("내림", "round down"),
@@ -107,11 +108,11 @@ def rule(skill: Skill, state: State, cid: str, ko: bool) -> str:
 
 
 # "부가세율이 몇 퍼센트로 계산된 거야?" asks for the value; "부가세 빼고 얼마야?" for the net amount.
-_WORKED = re.compile(r"(몇 ?(?:퍼센트|프로|%|[가-힣]{1,3}?)|얼마|뭐|무엇)(?:으로|로)\s*(?:계산|적용|반영|처리)(?:된|한|했|됐|되어|돼|하)[가-힣 ]*(?=[?？.!\s]*$)")
-_WORKED_EN = re.compile(r"^\W*what (.+?) (?:did you use|was used|did you apply|was applied|is (?:used|applied))\W*$")
-_NET = re.compile(r"^\W*(?:(?:그럼|그러면|혹시)\s+)?(?:부가세|부가가치세|세금|vat)(?:를|을|는|은)?\s*(?:빼고|빼면|뺀|제외하고|제외하면|제외한|제외|별도로?|없이)\s*(?:금액|값|가격|합계)?(?:은|는|이|가)?\s*(?:얼마[가-힣]*|알려\s*(?:줘|주세요)|계산해\s*(?:줘|주세요)|보여\s*(?:줘|주세요))?\W*$"
+_WORKED = lazy(r"(몇 ?(?:퍼센트|프로|%|[가-힣]{1,3}?)|얼마|뭐|무엇)(?:으로|로)\s*(?:계산|적용|반영|처리)(?:된|한|했|됐|되어|돼|하)[가-힣 ]*(?=[?？.!\s]*$)")
+_WORKED_EN = lazy(r"^\W*what (.+?) (?:did you use|was used|did you apply|was applied|is (?:used|applied))\W*$")
+_NET = lazy(r"^\W*(?:(?:그럼|그러면|혹시)\s+)?(?:부가세|부가가치세|세금|vat)(?:를|을|는|은)?\s*(?:빼고|빼면|뺀|제외하고|제외하면|제외한|제외|별도로?|없이)\s*(?:금액|값|가격|합계)?(?:은|는|이|가)?\s*(?:얼마[가-힣]*|알려\s*(?:줘|주세요)|계산해\s*(?:줘|주세요)|보여\s*(?:줘|주세요))?\W*$"
                   r"|^\W*(?:(?:so|and|ok),? )?(?:how much|what)(?: is it| is that| would it be|['’]s it|['’]s that| is the total| does it come to)? (?:without|before|excluding|net of|minus) (?:the )?(?:vat|tax)\W*$", re.IGNORECASE)
-_GROSS = re.compile(r"^\W*(?:(?:그럼|그러면|혹시)\s+)?(?:부가세|부가가치세|vat)(?:를|을|는|은|까지)?\s*(?:포함(?:하면|해서|하고|한)?|더하면|합치면|넣으면)\s*(?:금액|값|가격|합계)?(?:은|는|이|가)?\s*(?:얼마[가-힣]*|알려\s*(?:줘|주세요))\W*$"
+_GROSS = lazy(r"^\W*(?:(?:그럼|그러면|혹시)\s+)?(?:부가세|부가가치세|vat)(?:를|을|는|은|까지)?\s*(?:포함(?:하면|해서|하고|한)?|더하면|합치면|넣으면)\s*(?:금액|값|가격|합계)?(?:은|는|이|가)?\s*(?:얼마[가-힣]*|알려\s*(?:줘|주세요))\W*$"
                     r"|^\W*(?:(?:so|and|ok),? )?(?:how much|what)(?: is it| is that| would it be|['’]s it|['’]s that| is the total| does it come to)? (?:with|including|after) (?:the )?(?:vat|tax)\W*$", re.IGNORECASE)
 
 

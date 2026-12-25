@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import arith, i18n, lists, log
+from .patterns import lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, IN_PROGRESS, Claim, State
 from .skills import Skill
 from .specskill import EXTRA, CalcError, Called, SpecError, SpecSkill, _num
@@ -40,18 +41,18 @@ def _computed(op: str) -> Any:
 
 
 EXTRA.update({op: _computed(op) for op in ("power", "sqrt", "abs", "floor", "gt", "lt", "ne")})
-_ID = re.compile(r"own\.[fipr]\d+_\d+$")
-_CUT = re.compile(r",(?!\d{3}(?!\d))|[;\n]+|\.(?=\s|$)|(?<=\s)(?:그리고|and)(?=\s)", re.IGNORECASE)
-_LEAD = re.compile(r"^(?:(?:내|새|이|my|a|new|the)\s+)?(?:계산식|공식|수식|formula|계산)\s*(?:은|는|:)\s*|^(?:그리고|and|let|define|정의)\s*:?\s+", re.IGNORECASE)
-_TRAIL = re.compile(r"\s*(?:(?:으로|로)?\s*(?:계산|정의|저장|추가|설정)\s?(?:해|할게|하자)?\s*(?:줘|주세요|둬|놔)?|(?:이야|야|이에요|예요|입니다|이다)|(?:으로|로)\s*(?:해|하자)\s*(?:줘)?)\s*$")
-_SAID = re.compile(rf"^(?P<name>.*?[^\s:=])\s*(?::|=|\bis\b|\bare\b)?\s*(?P<sign>[-−])?[₩$]?(?P<num>{arith.AMOUNT})(?P<pct>\s?(?:%|퍼센트|percent\b))?"
+_ID = lazy(r"own\.[fipr]\d+_\d+$")
+_CUT = lazy(r",(?!\d{3}(?!\d))|[;\n]+|\.(?=\s|$)|(?<=\s)(?:그리고|and)(?=\s)", re.IGNORECASE)
+_LEAD = lazy(r"^(?:(?:내|새|이|my|a|new|the)\s+)?(?:계산식|공식|수식|formula|계산)\s*(?:은|는|:)\s*|^(?:그리고|and|let|define|정의)\s*:?\s+", re.IGNORECASE)
+_TRAIL = lazy(r"\s*(?:(?:으로|로)?\s*(?:계산|정의|저장|추가|설정)\s?(?:해|할게|하자)?\s*(?:줘|주세요|둬|놔)?|(?:이야|야|이에요|예요|입니다|이다)|(?:으로|로)\s*(?:해|하자)\s*(?:줘)?)\s*$")
+_SAID = lazy(rf"^(?P<name>.*?[^\s:=])\s*(?::|=|\bis\b|\bare\b)?\s*(?P<sign>[-−])?[₩$]?(?P<num>{arith.AMOUNT})(?P<pct>\s?(?:%|퍼센트|percent\b))?"
                    r"\s?(?:[가-힣]{1,3}|[a-z]{1,8})?$", re.IGNORECASE)
-_JOSA = re.compile(r"(?:은|는|이|가|을|를|의)$")
-_WORDED = re.compile(r"^(?P<name>[^=]{1,40}?)(?:은|는|\s+is|\s+equals)\s+(?P<body>.+)$", re.IGNORECASE)
-_WORD_OP = re.compile(r"곱하기|더하기|빼기|나누기|\b(?:times|plus|minus|divided by|multiplied by)\b|[+*/×÷]|\s[-−]\s", re.IGNORECASE)
+_JOSA = lazy(r"(?:은|는|이|가|을|를|의)$")
+_WORDED = lazy(r"^(?P<name>[^=]{1,40}?)(?:은|는|\s+is|\s+equals)\s+(?P<body>.+)$", re.IGNORECASE)
+_WORD_OP = lazy(r"곱하기|더하기|빼기|나누기|\b(?:times|plus|minus|divided by|multiplied by)\b|[+*/×÷]|\s[-−]\s", re.IGNORECASE)
 # "매출에서 원가를 뺀 값"
-_KO_FORMS = ((re.compile(r"^(.+?)에서 (.+?)(?:을|를) (?:뺀|빼는|제한)(?: ?(?:값|것|금액|거))?$"), "-"), (re.compile(r"^(.+?)(?:와|과|에|이랑|랑) (.+?)(?:을|를) (?:더한|합한|합친)(?: ?(?:값|것|금액|거))?$"), "+"),
-             (re.compile(r"^(.+?)(?:와|과|에) (.+?)(?:을|를) 곱한(?: ?(?:값|것|금액|거))?$"), "*"), (re.compile(r"^(.+?)(?:을|를) (.+?)(?:으로|로) 나눈(?: ?(?:값|것|금액|거))?$"), "/"))
+_KO_FORMS = ((lazy(r"^(.+?)에서 (.+?)(?:을|를) (?:뺀|빼는|제한)(?: ?(?:값|것|금액|거))?$"), "-"), (lazy(r"^(.+?)(?:와|과|에|이랑|랑) (.+?)(?:을|를) (?:더한|합한|합친)(?: ?(?:값|것|금액|거))?$"), "+"),
+             (lazy(r"^(.+?)(?:와|과|에) (.+?)(?:을|를) 곱한(?: ?(?:값|것|금액|거))?$"), "*"), (lazy(r"^(.+?)(?:을|를) (.+?)(?:으로|로) 나눈(?: ?(?:값|것|금액|거))?$"), "/"))
 
 
 class Formula(NamedTuple):
@@ -84,7 +85,7 @@ def _names_of(body: str) -> List[str]:
 
 
 # "세금 계산식을 소득 * 5%로 바꿔줘": the formula of a name there is, written again
-_REWRITTEN = re.compile(r"^\s*([^\W\d][^=,]*?)(?:의)?\s*(?:계산 ?식|공식|수식|식)(?:을|를|은|는)?\s+(.*[-+*/×÷^(].*?)(?:으로|로)\s*(?:바꿔|바꾸|변경|고쳐|수정|정정)[가-힣 ]*[.!]?\s*$"
+_REWRITTEN = lazy(r"^\s*([^\W\d][^=,]*?)(?:의)?\s*(?:계산 ?식|공식|수식|식)(?:을|를|은|는)?\s+(.*[-+*/×÷^(].*?)(?:으로|로)\s*(?:바꿔|바꾸|변경|고쳐|수정|정정)[가-힣 ]*[.!]?\s*$"
                         r"|^\s*(?:please )?(?:change|set|update) (?:the )?(?:formula (?:for|of) )(?:the )?([a-z][\w ]*?) to (.*[-+*/×÷^(].*?)[.!]?\s*$", re.IGNORECASE)
 
 
@@ -108,14 +109,14 @@ def _cut(text: str) -> List[str]:
 
 
 _WHEN = {"넘으면": ">", "넘을": ">", "초과": ">", "크면": ">", "많으면": ">", "높으면": ">", "이상": ">=", "이하": "<=", "미만": "<", "작으면": "<", "적으면": "<", "낮으면": "<", "같으면": "=", "이면": "="}
-_IF_KO = re.compile(rf"=\s*(?:만약\s*)?(?P<a>[^\W\d][^=,.]*?)(?:이|가|은|는)\s*(?P<n>{arith.AMOUNT}\s?%?)\s?(?:원|개|명|점|건)?(?:을|를|보다|과|와)?\s*(?P<how>{'|'.join(_WHEN)})(?:이면|이라면|하면|면| 때| ?경우)?(?:는|에는)?[\s,]+"
+_IF_KO = lazy(rf"=\s*(?:만약\s*)?(?P<a>[^\W\d][^=,.]*?)(?:이|가|은|는)\s*(?P<n>{arith.AMOUNT}\s?%?)\s?(?:원|개|명|점|건)?(?:을|를|보다|과|와)?\s*(?P<how>{'|'.join(_WHEN)})(?:이면|이라면|하면|면| 때| ?경우)?(?:는|에는)?[\s,]+"
                     r"(?P<then>.+?)(?:이고|,|고)?\s+(?:아니면|아니라면|그렇지 ?않으면|그 ?외(?:에는|엔|는)?|나머지는)\s*(?P<other>[^,\n]+?)(?=\.(?:\s|$)|,|\n|$)", re.IGNORECASE)
-_IF_EN = (re.compile(r"=\s*if\s+(?P<test>[^,()]+?)\s*(?:,|then)\s*(?P<then>[^,]+?)\s*,?\s*(?:else|otherwise)\s+(?P<other>[^,\n]+?)(?=\.(?:\s|$)|,|\n|$)", re.IGNORECASE),
-          re.compile(r"=\s*(?P<then>[^,=;]+?)\s+(?:if|when)\s+(?P<test>[^,()]+?)\s*,?\s*(?:else|otherwise)\s+(?P<other>[^,;\n]+?)(?=\.(?:\s|$)|[,;]|\n|$)", re.IGNORECASE))
-_TEST_EN = ((re.compile(r"\s+(?:is )?(?:at least|no less than)\s+", re.I), " >= "), (re.compile(r"\s+(?:is )?(?:at most|no more than)\s+", re.I), " <= "),
-            (re.compile(r"\s+(?:is )?(?:over|above|more than|greater than|exceeds)\s+", re.I), " > "), (re.compile(r"\s+(?:is )?(?:under|below|less than)\s+", re.I), " < "))
-_PART_OF = re.compile(rf"([^\W\d][\w ]*?)의\s*({arith.AMOUNT}\s?(?:%|퍼센트))")
-_PART_OF_EN = re.compile(rf"({arith.AMOUNT}\s?(?:%|percent)) of (?:the )?", re.IGNORECASE)
+_IF_EN = (lazy(r"=\s*if\s+(?P<test>[^,()]+?)\s*(?:,|then)\s*(?P<then>[^,]+?)\s*,?\s*(?:else|otherwise)\s+(?P<other>[^,\n]+?)(?=\.(?:\s|$)|,|\n|$)", re.IGNORECASE),
+          lazy(r"=\s*(?P<then>[^,=;]+?)\s+(?:if|when)\s+(?P<test>[^,()]+?)\s*,?\s*(?:else|otherwise)\s+(?P<other>[^,;\n]+?)(?=\.(?:\s|$)|[,;]|\n|$)", re.IGNORECASE))
+_TEST_EN = ((lazy(r"\s+(?:is )?(?:at least|no less than)\s+", re.I), " >= "), (lazy(r"\s+(?:is )?(?:at most|no more than)\s+", re.I), " <= "),
+            (lazy(r"\s+(?:is )?(?:over|above|more than|greater than|exceeds)\s+", re.I), " > "), (lazy(r"\s+(?:is )?(?:under|below|less than)\s+", re.I), " < "))
+_PART_OF = lazy(rf"([^\W\d][\w ]*?)의\s*({arith.AMOUNT}\s?(?:%|퍼센트))")
+_PART_OF_EN = lazy(rf"({arith.AMOUNT}\s?(?:%|percent)) of (?:the )?", re.IGNORECASE)
 
 
 def _conditions(text: str) -> str:

@@ -12,6 +12,7 @@ import re
 from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import i18n, inquiry, log, notes, seek, settled
+from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONFIRMED, CONSTRAINT, DECISION, FINDING, Claim, State
 from .specskill import SpecSkill, _tokens
@@ -24,24 +25,24 @@ _log = log.get("limits")
 PREFIX = "limit."
 OPS = {"<=": ("이하", "at most"), "<": ("미만", "less than"), ">=": ("이상", "at least"), ">": ("초과", "more than")}
 _NO = r"(?:으면|면|어서는|서는|어선|선|게 ?하면|지)?\s*(?:절대\s*)?(?:안 ?(?:돼|되|된|됩)|않(?:게|도록|아야)|마(?![가-힣])|말|못|곤란)"
-_KO = (("<=", re.compile(rf"(?:을|를|은|는|이|가)?\s*(?:넘|초과하|넘기|넘어가|넘어서){_NO}|이상(?:으로)?\s*(?:올라가|늘어나|커지){_NO}")),
-       (">=", re.compile(rf"(?:보다|밑으로|아래로|미만으로|이하로)?\s*(?:내려가|떨어지|적으|작으|낮으|줄어들|밑돌|모자라){_NO}|미만이{_NO}")),
-       ("<=", re.compile(r"이하(?:여야|이어야|로(?:만)?\s*(?:유지|지켜|맞춰|제한|묶|해야|하자)|만 ?(?:돼|가능))|(?:까지만|이내여야|이내로 ?(?:유지|지켜|해야)|(?:을|를)? ?(?:한도|상한)(?:로|으로))")),
-       ("<", re.compile(r"미만(?:이어야|으로(?:만)?\s*(?:유지|지켜|맞춰|제한|해야))")),
-       (">=", re.compile(r"이상(?:이어야|은 ?(?:돼야|되어야|나와야|있어야)|으로(?:만)?\s*(?:유지|지켜|맞춰|해야)|(?:을|를)? ?(?:지켜|유지))|(?:은|는) ?(?:돼야|되어야|나와야|남아야)|(?:을|를)? ?하한(?:으로)")),
-       (">", re.compile(r"초과(?:여야|해야)|보다 ?(?:커야|많아야|높아야)")))
+_KO = (("<=", lazy(rf"(?:을|를|은|는|이|가)?\s*(?:넘|초과하|넘기|넘어가|넘어서){_NO}|이상(?:으로)?\s*(?:올라가|늘어나|커지){_NO}")),
+       (">=", lazy(rf"(?:보다|밑으로|아래로|미만으로|이하로)?\s*(?:내려가|떨어지|적으|작으|낮으|줄어들|밑돌|모자라){_NO}|미만이{_NO}")),
+       ("<=", lazy(r"이하(?:여야|이어야|로(?:만)?\s*(?:유지|지켜|맞춰|제한|묶|해야|하자)|만 ?(?:돼|가능))|(?:까지만|이내여야|이내로 ?(?:유지|지켜|해야)|(?:을|를)? ?(?:한도|상한)(?:로|으로))")),
+       ("<", lazy(r"미만(?:이어야|으로(?:만)?\s*(?:유지|지켜|맞춰|제한|해야))")),
+       (">=", lazy(r"이상(?:이어야|은 ?(?:돼야|되어야|나와야|있어야)|으로(?:만)?\s*(?:유지|지켜|맞춰|해야)|(?:을|를)? ?(?:지켜|유지))|(?:은|는) ?(?:돼야|되어야|나와야|남아야)|(?:을|를)? ?하한(?:으로)")),
+       (">", lazy(r"초과(?:여야|해야)|보다 ?(?:커야|많아야|높아야)")))
 _EN_LEAD = r"\b(?:keep|must|should|shall|has to|have to|needs? to|can(?:no|')?t|cannot|never|limit|cap|don['’]?t let|do not let|make sure|hold|ensure)\b"
-_EN = (("<=", re.compile(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t|don['’]?t let\b.*|do not let\b.*) (?:to )?(?:exceed|go (?:over|above|beyond|past)|be (?:over|above|more than|higher than|greater than)|get (?:over|above)|pass)\b")),
-       (">=", re.compile(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t|don['’]?t let\b.*|do not let\b.*) (?:to )?(?:(?:go|fall|drop|get|be) (?:under|below|less than|lower than))\b")),
-       ("<=", re.compile(r"\b(?:at most|no more than|up to|within|under|below|or less|or under)\b|^\W*(?:please |i want to |let['’]s )*(?:limit|cap)\b.*\b(?:to|at)\b")),
-       ("<", re.compile(r"\b(?:less than|lower than|strictly (?:under|below))\b")),
-       (">=", re.compile(r"\b(?:at least|no less than|or more|above|over)\b")), (">", re.compile(r"\b(?:more than|greater than|higher than)\b")))
-_NAMED = re.compile(r"^\W*(?P<name>.{1,40}?)(?:의)?\s*(?P<side>한도|상한선?|하한선?|최대치|최소치)(?:은|는|을|를)?\s*(?=[\d₩])|^\W*(?:set )?(?:a |the )?(?P<en>upper|lower|maximum|max|minimum|min)?\s?limit (?:of|on|for) (?:the )?(?P<of>[a-z ]{1,40}?) (?:is|to|at|of) ")
-_LIST = re.compile(r"(?:지켜야|지킬|정해 ?둔|걸어 ?둔|정한|설정한|걸린|지금|현재|무슨|어떤)\s*[가-힣 ]{0,8}(?:조건|한도|제한|상한|하한)[가-힣 ]*(?:뭐|무엇|있|알려|보여|목록|정리|어떻게)|^\W*(?:조건|한도|제한)(?: ?목록)?(?:은|는|이|가|을|를)?\s*(?:뭐|무엇|있|알려|보여|다 ?보여)[가-힣 ]*\W*$"
+_EN = (("<=", lazy(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t|don['’]?t let\b.*|do not let\b.*) (?:to )?(?:exceed|go (?:over|above|beyond|past)|be (?:over|above|more than|higher than|greater than)|get (?:over|above)|pass)\b")),
+       (">=", lazy(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t|don['’]?t let\b.*|do not let\b.*) (?:to )?(?:(?:go|fall|drop|get|be) (?:under|below|less than|lower than))\b")),
+       ("<=", lazy(r"\b(?:at most|no more than|up to|within|under|below|or less|or under)\b|^\W*(?:please |i want to |let['’]s )*(?:limit|cap)\b.*\b(?:to|at)\b")),
+       ("<", lazy(r"\b(?:less than|lower than|strictly (?:under|below))\b")),
+       (">=", lazy(r"\b(?:at least|no less than|or more|above|over)\b")), (">", lazy(r"\b(?:more than|greater than|higher than)\b")))
+_NAMED = lazy(r"^\W*(?P<name>.{1,40}?)(?:의)?\s*(?P<side>한도|상한선?|하한선?|최대치|최소치)(?:은|는|을|를)?\s*(?=[\d₩])|^\W*(?:set )?(?:a |the )?(?P<en>upper|lower|maximum|max|minimum|min)?\s?limit (?:of|on|for) (?:the )?(?P<of>[a-z ]{1,40}?) (?:is|to|at|of) ")
+_LIST = lazy(r"(?:지켜야|지킬|정해 ?둔|걸어 ?둔|정한|설정한|걸린|지금|현재|무슨|어떤)\s*[가-힣 ]{0,8}(?:조건|한도|제한|상한|하한)[가-힣 ]*(?:뭐|무엇|있|알려|보여|목록|정리|어떻게)|^\W*(?:조건|한도|제한)(?: ?목록)?(?:은|는|이|가|을|를)?\s*(?:뭐|무엇|있|알려|보여|다 ?보여)[가-힣 ]*\W*$"
                    r"|\b(?:what|which|list|show)\b.*\b(?:limits?|constraints?|conditions)\b(?!.*\d)")
-_LIFT = re.compile(r"(?:한도|제한|상한|하한|조건)(?:선)?(?:은|는|을|를|도|만)?\s*(?:이제\s*|모두\s*|전부\s*|다\s*)*(?:없애|풀어|해제|지워|삭제|취소|빼|철회|제거|필요 ?없)|(?:넘어도|넘겨도|초과해도|내려가도) ?(?:돼|되|괜찮)"
+_LIFT = lazy(r"(?:한도|제한|상한|하한|조건)(?:선)?(?:은|는|을|를|도|만)?\s*(?:이제\s*|모두\s*|전부\s*|다\s*)*(?:없애|풀어|해제|지워|삭제|취소|빼|철회|제거|필요 ?없)|(?:넘어도|넘겨도|초과해도|내려가도) ?(?:돼|되|괜찮)"
                    r"|\b(?:remove|lift|drop|delete|clear|cancel|forget)\b.*\b(?:limits?|cap|constraints?)\b|\bno (?:more )?limit\b")
-_ANYWAY = re.compile(r"^\W*(?:네|응|아니|괜찮아|상관 ?없어|알아|ok|okay|yes|no)?[\s,]*(?:그래도|그냥|무시하고|어쨌든|상관 ?없이|한도(?:를)? ?(?:넘어도|무시하고)(?: ?(?:돼|되니까|괜찮으니))?)[\s,]*(?:그냥 )?(?:바꿔|변경해|수정해|적용해|진행해|해|되돌려|돌아가|저장해)\s?(?:줘|주세요|라|요|버려)?\W*$"
+_ANYWAY = lazy(r"^\W*(?:네|응|아니|괜찮아|상관 ?없어|알아|ok|okay|yes|no)?[\s,]*(?:그래도|그냥|무시하고|어쨌든|상관 ?없이|한도(?:를)? ?(?:넘어도|무시하고)(?: ?(?:돼|되니까|괜찮으니))?)[\s,]*(?:그냥 )?(?:바꿔|변경해|수정해|적용해|진행해|해|되돌려|돌아가|저장해)\s?(?:줘|주세요|라|요|버려)?\W*$"
                      r"|^\W*(?:yes|ok|okay|no)?[\s,]*(?:please )?(?:change|do|apply|make|go ahead)(?: (?:it|that|the change|ahead|so))*\s*(?:anyway|regardless|nevertheless|still)?\W*$")
 
 

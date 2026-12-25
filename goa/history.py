@@ -8,6 +8,7 @@ import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import inquiry, log, settled
+from .patterns import lazy
 from .inquiry import MAX_COMMITS, Correction, trailers
 from .intake import reading
 from .ontology import ASSUMPTION, CONSTRAINT, Claim, State, same_value
@@ -15,18 +16,18 @@ from .skills import Skill
 
 _log = log.get("history")
 
-_REDO = re.compile(r"(?:다시|도로|재)\s?(?:적용|실행|반영)(?:해|하자|할게|시켜)|(?:되돌린|취소한|물린) ?(?:거|것|걸)(?:를|을)?\s*(?:다시|취소|도로|되돌려)|되돌리기 ?(?:를 )?취소|다시 ?(?:원래|바꾼 ?값)[가-힣]*로 ?(?:해|돌려)"
+_REDO = lazy(r"(?:다시|도로|재)\s?(?:적용|실행|반영)(?:해|하자|할게|시켜)|(?:되돌린|취소한|물린) ?(?:거|것|걸)(?:를|을)?\s*(?:다시|취소|도로|되돌려)|되돌리기 ?(?:를 )?취소|다시 ?(?:원래|바꾼 ?값)[가-힣]*로 ?(?:해|돌려)"
                    r"|^\W*(?:please )?(?:redo|re-?apply|apply (?:it|that|them) again|do (?:it|that) again|put (?:it|that) back again|undo (?:the|that|your) undo)\b")
-_FIRST = re.compile(r"(?:맨 ?)?(?:처음|최초|첫|초기) ?(?:상태|값|거|것|걸|조건|버전)?(?:들)?(?:으로|로|대로)\s*(?:다시 )?(?:되돌려|되돌리자|돌려|돌아가|복구|초기화|해 ?줘|바꿔|가자)"
+_FIRST = lazy(r"(?:맨 ?)?(?:처음|최초|첫|초기) ?(?:상태|값|거|것|걸|조건|버전)?(?:들)?(?:으로|로|대로)\s*(?:다시 )?(?:되돌려|되돌리자|돌려|돌아가|복구|초기화|해 ?줘|바꿔|가자)"
                     r"|(?:모두|전부|다|싹) ?(?:되돌려|원래대로|초기화)|초기화 ?(?:해|하자)|\b(?:back|return|revert|reset|restore)\b.*\b(?:first|original|initial|start|beginning)\b|\breset (?:it|everything|all)\b|\bundo (?:everything|all)\b")
-_NOT = re.compile(r"지 ?마|면|\bdon['’]?t\b|\bdo not\b|\bif\b|[?？]\s*$|할 ?수|\bhow\b")
+_NOT = lazy(r"지 ?마|면|\bdon['’]?t\b|\bdo not\b|\bif\b|[?？]\s*$|할 ?수|\bhow\b")
 
 
 _COUNT_KO = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
 _COUNT_EN = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "once": 1, "twice": 2}
 _N_KO, _N_EN = rf"(?:{'|'.join(_COUNT_KO)}|\d{{1,4}})", rf"(?:{'|'.join(_COUNT_EN)}|\d{{1,4}})"
 _BACK = r"(?:되돌|돌아가|돌려|복구|취소|물러|물려|없던|원래대로)"
-_TIMES = re.compile(rf"(?<![가-힣\d])(?P<a>{_N_KO})\s?(?:번|단계|회)\s?(?:전|이전|앞)(?![가-힣]*\s*(?:값|에는?)\b).*{_BACK}|(?:마지막|최근|직전|방금|지난)(?:에|으로)?\s?(?:바꾼|고친|변경한|수정한)?\s?(?:거|것)?\s?(?P<b>{_N_KO})\s?(?:번|개|건|회|가지|단계)(?!째).*{_BACK}"
+_TIMES = lazy(rf"(?<![가-힣\d])(?P<a>{_N_KO})\s?(?:번|단계|회)\s?(?:전|이전|앞)(?![가-힣]*\s*(?:값|에는?)\b).*{_BACK}|(?:마지막|최근|직전|방금|지난)(?:에|으로)?\s?(?:바꾼|고친|변경한|수정한)?\s?(?:거|것)?\s?(?P<b>{_N_KO})\s?(?:번|개|건|회|가지|단계)(?!째).*{_BACK}"
                     rf"|(?<![가-힣\d])(?P<c>{_N_KO})\s?(?:번|단계)(?!째)\s?(?:만큼\s?)?(?:더\s?)?(?:되돌|취소|물러)"
                     rf"|\b(?:undo|revert|take back|cancel|roll back)\b.*\b(?P<d>{_N_EN})\b(?: \w+)? ?(?:changes?|corrections?|edits?|steps?|times|things?)\b|\b(?:undo|go back|step back|roll back|revert)(?: it| that| by)? (?P<e>twice|{_N_EN})(?: (?:steps?|changes?|times|corrections?|edits?))?\W*$")
 

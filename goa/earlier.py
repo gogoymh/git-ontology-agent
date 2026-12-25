@@ -11,6 +11,7 @@ import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import i18n, inquiry, log, settled
+from .patterns import lazy
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State
 from .skills import Skill
 from .specskill import SpecSkill
@@ -112,7 +113,7 @@ class Piece(NamedTuple):
     skill: Skill            # the skill that reads them there
 
 
-_WHICH = re.compile(rf"(?P<ko>{'|'.join(inquiry._ORDINAL_KO)}) ?번째|(?<![\d.])(?P<n>\d{{1,3}}) ?(?:번째|번(?![가-힣])|st\b|nd\b|rd\b|th\b)|(?P<start>맨 ?처음)"
+_WHICH = lazy(rf"(?P<ko>{'|'.join(inquiry._ORDINAL_KO)}) ?번째|(?<![\d.])(?P<n>\d{{1,3}}) ?(?:번째|번(?![가-힣])|st\b|nd\b|rd\b|th\b)|(?P<start>맨 ?처음)"
                     rf"|\b(?:the )?(?P<en>{'|'.join(inquiry._ORDINAL_EN)})\b|(?P<before>이전|지난번?|저번|\b(?:the )?(?:previous|earlier)\b)"
                     r"|(?P<last>마지막|최근|\b(?:the )?(?:last|latest)\b)")
 
@@ -181,9 +182,9 @@ def _names_work(near: str, skill: Skill) -> bool:
 
 
 # --- sums over several pieces -----------------------------------------------------------------------------------------------
-_ADD = re.compile(r"더하|더해|합치|합쳐|합한|합산|총합|모두 ?합|다 ?합|합은|합이|\b(?:add(?:ed)?|sum|altogether|combined|together|in total)\b")
-_LESS = re.compile(r"차이|차액|얼마나 ?(?:더|덜)|\bdifference\b")
-_ALL = re.compile(r"(?:(?P<ko>두|세|네|다섯|여섯) ?(?:개|건|장|곳)?의?|(?P<en>two|three|four|five|six|both)|모든|전체|전부|모두|\ball\b)")
+_ADD = lazy(r"더하|더해|합치|합쳐|합한|합산|총합|모두 ?합|다 ?합|합은|합이|\b(?:add(?:ed)?|sum|altogether|combined|together|in total)\b")
+_LESS = lazy(r"차이|차액|얼마나 ?(?:더|덜)|\bdifference\b")
+_ALL = lazy(r"(?:(?P<ko>두|세|네|다섯|여섯) ?(?:개|건|장|곳)?의?|(?P<en>two|three|four|five|six|both)|모든|전체|전부|모두|\ball\b)")
 _COUNT = {"두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "both": 2, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
 

@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING, List, Optional
 
 from . import inquiry, lists, log, notes, settled
+from .patterns import lazy
 from .ontology import CONFIRMED, CONSTRAINT, INVALID, Claim, State
 
 if TYPE_CHECKING:
@@ -18,9 +19,9 @@ CLAIM = "pref.language"
 _NAMES = {"영어": "en", "영문": "en", "english": "en", "한국어": "ko", "한국말": "ko", "한글": "ko", "국문": "ko", "korean": "ko",
           "일본어": "ja", "japanese": "ja", "중국어": "zh", "chinese": "zh", "스페인어": "es", "spanish": "es", "프랑스어": "fr", "french": "fr", "독일어": "de", "german": "de"}
 _ANY = "|".join(_NAMES)
-_KO = re.compile(rf"^\W*(?:(?:앞으로|이제|이제부터|지금부터|다음부터|그럼|그냥)(?:는|은)?\s+)*(?:(?:모든\s+)?(?:답변|대답|답|설명|말)(?:은|을|도|는)?\s+)?(?:모두\s+|다\s+|계속\s+)?({_ANY})(?:로|으로)\s*(?:만\s*)?"
+_KO = lazy(rf"^\W*(?:(?:앞으로|이제|이제부터|지금부터|다음부터|그럼|그냥)(?:는|은)?\s+)*(?:(?:모든\s+)?(?:답변|대답|답|설명|말)(?:은|을|도|는)?\s+)?(?:모두\s+|다\s+|계속\s+)?({_ANY})(?:로|으로)\s*(?:만\s*)?"
                  r"(?:답변?|대답|말|얘기|이야기|설명|바꿔?|전환|부탁)?\s*(?:을|를)?\s*(?:해|바꿔|말해|답해|대답해|알려|써|얘기해|전환해|드려|드립니다)?\s*(?:줘요?|주세요|줄래요?|주시겠어요|주실래요|주라|봐|하자|할래|해|요|부탁해요?|부탁합니다|부탁드려요|부탁드립니다)?\W*$", re.IGNORECASE)
-_EN = re.compile(rf"^\W*(?:(?:from now on|please|ok|okay|now),?\s+)*(?:(?:can|could|would) you (?:please )?)?(?:(?:answer|reply|respond|speak|talk|write|say it|continue)(?: to me| back)?(?: only)? (?:in )?|switch (?:the language )?(?:back )?to |use |in )({_ANY})"
+_EN = lazy(rf"^\W*(?:(?:from now on|please|ok|okay|now),?\s+)*(?:(?:can|could|would) you (?:please )?)?(?:(?:answer|reply|respond|speak|talk|write|say it|continue)(?: to me| back)?(?: only)? (?:in )?|switch (?:the language )?(?:back )?to |use |in )({_ANY})"
                  r"(?: only)?(?:,? (?:from now on|please|instead|for me))*\W*$", re.IGNORECASE)
 
 

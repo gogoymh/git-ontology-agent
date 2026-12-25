@@ -10,14 +10,15 @@ import re
 from typing import Any, Callable, Iterable, List, NamedTuple, Sequence, Set, Tuple
 
 from . import i18n, log, numerals
+from .patterns import lazy
 
 _log = log.get("unplaced")
 
 MONTH_HOURS = 209     # paid hours of a month of 40-hour weeks, the weekly paid holiday included
 _NUM = r"\d[\d,]*(?:\.\d+)?"
-_WAGE = re.compile(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wage|pay|rate))(?P<josa>\s*(?:은|는|이|을|를|:|=|of|is|to|at)?\s*)₩?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?\s?(?P<won>원|won\b)?"
+_WAGE = lazy(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wage|pay|rate))(?P<josa>\s*(?:은|는|이|을|를|:|=|of|is|to|at)?\s*)₩?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?\s?(?P<won>원|won\b)?"
                    rf"|₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
-_WEEK = re.compile(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
+_WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
 
 
 class Prepared(NamedTuple):
@@ -63,12 +64,12 @@ def prepare(text: str, lang: str, pays: Callable[[str], bool]) -> Prepared:
     return Prepared(out, [note])
 
 
-_CUT = re.compile(r",(?!\d{3}(?!\d))|[;\n]|(?<=\s)(?:그리고|및|and|with|plus)(?=\s)|(?<=[가-힣])(?:하고|이고)(?=\s)|[:：]")
-_GIVES = re.compile(rf"^\s*(?P<name>[^\d,:;=?？]{{1,24}}?)\s*(?:은|는|이|가|을|를|:|=|\bis\b|\bof\b)?\s*[₩$]?(?P<num>{_NUM}\s?(?:천만|백만|십만|만|천|억|k\b|m\b)?)"
+_CUT = lazy(r",(?!\d{3}(?!\d))|[;\n]|(?<=\s)(?:그리고|및|and|with|plus)(?=\s)|(?<=[가-힣])(?:하고|이고)(?=\s)|[:：]")
+_GIVES = lazy(rf"^\s*(?P<name>[^\d,:;=?？]{{1,24}}?)\s*(?:은|는|이|가|을|를|:|=|\bis\b|\bof\b)?\s*[₩$]?(?P<num>{_NUM}\s?(?:천만|백만|십만|만|천|억|k\b|m\b)?)"
                     r"\s?(?P<unit>%p?|퍼센트|[가-힣]{1,2}|won\b|years?\b|months?\b|days?\b|hours?\b|percent\b)?\s*(?:으로|로|짜리|이고|입니다|이야|야|씩|추가|포함|별도|도)?\s*[.!。]?\s*$", re.IGNORECASE)
-_GIVES_EN = re.compile(rf"^\s*[₩$]?(?P<num>{_NUM}\s?(?:k\b|m\b)?)\s?(?P<unit>won\b|percent\b|%)?\s*(?:of |for )?(?P<name>[a-z][a-z ]{{2,24}}?)\s*[.!]?\s*$", re.IGNORECASE)
-_LEAD = re.compile(r"^(?:추가|별도|그리고|또|a|an|the|plus|and|with)\s+", re.IGNORECASE)
-_NO_NAME = re.compile(r"(?:아니|아냐|그럼|그러면|말고|대신|약|총|각|매|제|만약|혹시|약간|에서|까지|부터|보다|으로|으면|이면|no|not|about|around|only|just|to|at|by|for|from|maybe|make|change|it|instead)$", re.IGNORECASE)
+_GIVES_EN = lazy(rf"^\s*[₩$]?(?P<num>{_NUM}\s?(?:k\b|m\b)?)\s?(?P<unit>won\b|percent\b|%)?\s*(?:of |for )?(?P<name>[a-z][a-z ]{{2,24}}?)\s*[.!]?\s*$", re.IGNORECASE)
+_LEAD = lazy(r"^(?:추가|별도|그리고|또|a|an|the|plus|and|with)\s+", re.IGNORECASE)
+_NO_NAME = lazy(r"(?:아니|아냐|그럼|그러면|말고|대신|약|총|각|매|제|만약|혹시|약간|에서|까지|부터|보다|으로|으면|이면|no|not|about|around|only|just|to|at|by|for|from|maybe|make|change|it|instead)$", re.IGNORECASE)
 
 
 class Stranger(NamedTuple):

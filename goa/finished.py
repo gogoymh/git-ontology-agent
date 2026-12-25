@@ -10,6 +10,7 @@ import re
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from . import i18n, inquiry, log, notes, settled
+from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONFIRMED, INVALID
 from .specskill import SpecSkill
@@ -19,15 +20,15 @@ if TYPE_CHECKING:
 
 _log = log.get("finished")
 
-_STOP = re.compile(r"취소|그만|중단|멈춰|철회|없던 ?(?:걸|일|것)|\b(?:cancel|stop|abort|drop|forget|call off)\b")
-_STOP_NOT = re.compile(r"바꾼|바꿨|변경|수정|정정|방금|아까|직전|마지막|수수료|취소율|\b(?:change|correction|last|fee|undo)\b|\d")
-_CHECK = re.compile(r"(?:유효|맞는지|맞나|맞는 ?지|맞게|정확한지|제대로|틀린|이상 ?(?:없|한)|괜찮은지|문제 ?없|검산|검토|점검)[가-힣 ]*(?:확인|봐|알려|검토|점검|해|[?？])|(?:다시 )?(?:확인|검토|검산|점검)(?:해|만) ?(?:줘|주세요|봐|부탁)"
+_STOP = lazy(r"취소|그만|중단|멈춰|철회|없던 ?(?:걸|일|것)|\b(?:cancel|stop|abort|drop|forget|call off)\b")
+_STOP_NOT = lazy(r"바꾼|바꿨|변경|수정|정정|방금|아까|직전|마지막|수수료|취소율|\b(?:change|correction|last|fee|undo)\b|\d")
+_CHECK = lazy(r"(?:유효|맞는지|맞나|맞는 ?지|맞게|정확한지|제대로|틀린|이상 ?(?:없|한)|괜찮은지|문제 ?없|검산|검토|점검)[가-힣 ]*(?:확인|봐|알려|검토|점검|해|[?？])|(?:다시 )?(?:확인|검토|검산|점검)(?:해|만) ?(?:줘|주세요|봐|부탁)"
                     r"|\b(?:double[- ]?check|verify|check|review|confirm)\b|\bis (?:the|this|that|my) .*\b(?:valid|right|correct|ok|okay)\b")
-_WRITE = re.compile(r"(?:문구|이메일|메일|안내문|본문|메시지|문자|카톡|공지|소개글)(?:[을를로에의]|으로)?.*(?:써|쓰|작성|만들|적어|정리|뽑아|초안)[가-힣 ]*|(?:써|작성|만들).{0,8}(?:문구|이메일|메일|안내문|본문|메시지)"
+_WRITE = lazy(r"(?:문구|이메일|메일|안내문|본문|메시지|문자|카톡|공지|소개글)(?:[을를로에의]|으로)?.*(?:써|쓰|작성|만들|적어|정리|뽑아|초안)[가-힣 ]*|(?:써|작성|만들).{0,8}(?:문구|이메일|메일|안내문|본문|메시지)"
                     r"|\b(?:write|draft|compose|make|prepare|give me)\b.*\b(?:e-?mail|message|letter|text|wording|note|cover)\b")
-_CHANGE = re.compile(r"^\W*(?P<name>.{1,40}?)(?:은|는|을|를|도|만)?\s*(?:좀 |다시 |한번 )*(?:바꿔|바꾸고 ?싶|바꿀|변경|수정|고쳐|고치고 ?싶|조정|정정)[가-힣 ]*[.!~]*\s*$"
+_CHANGE = lazy(r"^\W*(?P<name>.{1,40}?)(?:은|는|을|를|도|만)?\s*(?:좀 |다시 |한번 )*(?:바꿔|바꾸고 ?싶|바꿀|변경|수정|고쳐|고치고 ?싶|조정|정정)[가-힣 ]*[.!~]*\s*$"
                      r"|^\W*(?:please |i want to |i['’]d like to |can you |let['’]?s )*(?:change|update|adjust|edit|modify|correct|fix) (?:the |my |our )?(?P<en>[a-z][a-z' -]{1,40}?)(?: please)?\W*$")
-_AMOUNT = re.compile(r"^\W*(?:(?:음|아|어|그럼|네|응|그냥|ok|okay|make it|to|it['’]s)[\s,]+)*(?P<v>[-−]?[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?(?:%p?|퍼센트|[가-힣]{0,3}?|[a-z]{0,10}))(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:해 ?(?:줘|주세요)|바꿔 ?(?:줘|주세요)|할게요?|부탁[가-힣]*|please))?\W*$")
+_AMOUNT = lazy(r"^\W*(?:(?:음|아|어|그럼|네|응|그냥|ok|okay|make it|to|it['’]s)[\s,]+)*(?P<v>[-−]?[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?(?:%p?|퍼센트|[가-힣]{0,3}?|[a-z]{0,10}))(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:해 ?(?:줘|주세요)|바꿔 ?(?:줘|주세요)|할게요?|부탁[가-힣]*|please))?\W*$")
 
 
 def _held(a: "Agent", text: str) -> List["inquiry.Job"]:
