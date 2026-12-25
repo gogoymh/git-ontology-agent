@@ -386,7 +386,7 @@ _ALL_OF = r"(?:총액?|합계|모두(?: ?합(?:쳐|해)서?)?|전부|합쳐서?|
 _LEAD_NAME = r"(?P<name>[^\d:：₩$]{1,40}?)"
 _KO_ITEM = re.compile(rf"^{_LEAD_NAME}\s*[:：]?\s*(?P<q>\d[\d,]*(?:\.\d+)?)\s?{_COUNT}\s*(?:에|를|을|x|X|×|\*|-)?\s*(?P<e1>{_EACH}|{_ALL_OF})?\s*(?:은|는|이|가|에)?\s*(?P<p>{_A})(?:짜리)?\s*(?P<e2>씩|{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _KO_PRICE_FIRST = re.compile(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
-_EN_ITEM = re.compile(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?P<e1>at|@|for|x|of)\s*(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
+_EN_ITEM = re.compile(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _AMOUNT = re.compile(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
 _STAGE = re.compile(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
 _START = re.compile(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")

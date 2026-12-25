@@ -66,7 +66,7 @@ _AT_MOST = re.compile(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지
 _AT_LEAST = re.compile(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
 _HOW_FAR = re.compile(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
                       r"|\b(?:max(?:imum)?|min(?:imum)?|most|least|largest|biggest|highest|lowest|smallest)\b|\bwhat\b")
-_GOAL = re.compile(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
+_GOAL = re.compile(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bbrings?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
 _WAS = re.compile(r"원래(?!대로)|처음|최초|당초|이전|(?<![가-힣])전(?:에|엔|에는)(?![가-힣])|(?:바꾸|바뀌|고치)기 ?전|직전"
                   r"|\boriginal(?:ly)?\b|\binitial(?:ly)?\b|\bbefore\b|\bprevious(?:ly)?\b|\bused to be\b|\bat first\b")
 _CHANGED = re.compile(r"(?:뭐|뭘|무엇|무슨|어떤|어디).{0,12}(?:바뀌|바꿨|바뀐|변경|달라|고쳤|고친)|(?:바뀐|바꾼|변경된?|고친) ?(?:거|것|게|내용|점|값|부분|항목|내역|사항)"
