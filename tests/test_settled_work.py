@@ -28,7 +28,7 @@ class Base(unittest.TestCase):
         return Agent(os.path.join(self.tmp, name), llm="offline", decision="local", lang=lang)
 
     def each(self, work, items):
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:  # four fight over the interpreter lock: twice the CPU, no sooner
             for item, problems in zip(items, pool.map(work, items)):
                 with self.subTest(item=str(item)):
                     self.assertEqual(problems, [])

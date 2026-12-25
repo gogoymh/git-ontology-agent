@@ -16,10 +16,10 @@ _log = log.get("unplaced")
 
 MAX_WON = 10 ** 15
 MONTH_HOURS = 209     # paid hours of a month of 40-hour weeks, the weekly paid holiday included
-_NUM = r"\d[\d,]*(?:\.\d+)?"
+_NUM = r"\d[\d,]{0,39}(?:\.\d{1,20})?"   # bounded, and begun only where a number begins: 20,000 digits took two seconds
 _WAGE = lazy(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wage|pay|rate))(?P<josa>\s*(?:은|는|이|을|를|:|=|of|is|to|at)?\s*)₩?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?\s?(?P<won>원|won\b)?"
-                   rf"|₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
-_WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
+                   rf"|(?<!\d)₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
+_WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?<!\d)(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?<!\d)(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
 
 
 class Prepared(NamedTuple):
@@ -40,7 +40,7 @@ MONEY = r"달러|불(?![가-힣]{2})|유로|엔(?![가-힣]{2})|위안|파운드
 _RATE = lazy(rf"(?:환율(?:은|이|을|를|:)?|\bexchange rate(?: is| of|:)?)\s*(?:1\s?(?:{MONEY})\s?(?:에|당|는|은|=|per|is)?\s*)?₩?(?P<n>{_NUM})\s?(?:원|won\b)?(?:이야|야|이고|인데|으로|로|이면|일 ?때|기준|에)?[\s,.]*"
              rf"|(?:1\s?(?:{MONEY})\s?(?:에|당|는|은|=)\s*)(?P<n2>{_NUM})\s?원(?:이야|이고|인데|으로|이면|일 ?때|기준)?[\s,.]*"
              rf"|\bat (?P<n3>{_NUM}) won (?:per|a|to the) (?:{MONEY})[\s,.]*", re.IGNORECASE)
-_ABROAD = lazy(rf"(?P<s>[$€£¥])\s?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?|(?P<n2>{_NUM})\s?(?P<k2>천|만|k\b)?\s?(?P<c>{MONEY})", re.IGNORECASE)
+_ABROAD = lazy(rf"(?P<s>[$€£¥])\s?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?|(?<!\d)(?P<n2>{_NUM})\s?(?P<k2>천|만|k\b)?\s?(?P<c>{MONEY})", re.IGNORECASE)
 
 
 def rate_in(text: str) -> Tuple[float, str]:

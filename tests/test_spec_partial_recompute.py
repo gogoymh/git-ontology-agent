@@ -121,7 +121,7 @@ class SpecPartialRecompute(unittest.TestCase):
         self.assertGreaterEqual(len(skills), 10)
         jobs = [(s, item, n) for s in skills for n, item in enumerate(s.inputs)]
         self.assertTrue(all(isinstance(s, SpecSkill) for s in skills))
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:  # four fight over the interpreter lock: twice the CPU, no sooner
             results = list(pool.map(lambda j: (j, self.grade(*j)), jobs))
         for (skill, item, _), problems in results:
             with self.subTest(spec=skill.name, input=item["id"]):
