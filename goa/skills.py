@@ -1476,3 +1476,10 @@ def default_skills(llm: LLM, lang: str, folder: str = "") -> List[Skill]:
         from .specskill import spec_skills  # declarative domains from goa/specs and GOA_SPECS
         return [TripSkill(lang), CalendarSkill(lang), *spec_skills(lang), UnownedSkill(lang)]
     return [LLMSkill(llm, lang, folder)]
+
+
+def goa_skills(lang: str) -> List[Skill]:
+    """What GOA computes itself beside a model: the specs, without the trip and the calendar, which are demo data."""
+    from .specskill import spec_skills
+
+    return [*spec_skills(lang), UnownedSkill(lang)]

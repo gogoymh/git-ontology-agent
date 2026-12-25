@@ -69,7 +69,7 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
         return text, None
     known = _known(a)
     names = set(known)
-    offline = a.llm.offline
+    offline = a.offline
     if offline:
         for s in settled.owners(a.skills, text):
             names.update(n.lower() for i in getattr(s, "inputs", ()) for n in s.names(i["id"]))
@@ -128,13 +128,13 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         got = read(a, text, n)
         if got is not None:
             return got
-    return None if a.llm.offline else facts.answer(a, text, n)
+    return None if a.offline else facts.answer(a, text, n)
 
 
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if len(text) > 2000:
         return None
-    talk = smalltalk.answer(text, a.skills, a._jobs, a.lang)
+    talk = smalltalk.answer(text, a.skills, a._jobs, a.lang) if a.llm.offline else None   # a model talks for itself
     if talk is not None:
         return _tell(a, text, n, *talk)
     got = todo.answer(a, text, n)
