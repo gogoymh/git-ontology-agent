@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, log, oauth, ownformula, recent, relative, settled, smalltalk, tuning, verify
+from . import dialog, i18n, inquiry, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -134,7 +134,7 @@ class Agent:
 
     def _open(self, repo: str, llm: Union[str, LLM], decision: Union[str, DecisionModel], lang: str,
               skills: Optional[List[Skill]], checker: Optional[verify.Checker]) -> None:
-        self.repo = Repo(repo)
+        self.repo = repair.on_open(repo)
         self._checker: verify.Checker = checker or verify.run_check
         self._check_cwd = workspace(repo) or os.path.abspath(repo)
         self.llm = make_llm(llm) if isinstance(llm, str) else llm
@@ -205,21 +205,32 @@ class Agent:
         # reopening reads refs, loose and packed objects in Python; a pack Python cannot read shares one git process
         self.pending = None
         with self.repo.reading():
-            self.repo.ensure_main(DEFAULT_POLICY)
-            self.policy = _policy(self._read_policy())
-            self._relink([self.repo.read_state(b) for b in self.repo.branches("req/")
-                          if self.llm.offline and self.repo.merge_base("main", b) != self.repo.rev(b)])
-            self._restore()
-            answered = self._answers_log()
-            main = self.repo.read_state("main")
-            states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
-            # answered numbers count too: a progress check with nothing open leaves no claim and no branch
-            self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] +
-                         [_max_req(answered)] +
-                         [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
-            self.clock = max((st.clock() for st in states), default=0)
-            self.pending = self._restore_pending(answered)
+            damage = repair.check(self.repo)
+            if not damage:
+                answered = self._load_state()
+        if damage:
+            repair.mend(self.repo, damage)
+            with self.repo.reading():
+                answered = self._load_state()
         self._close_unopened(answered)
+
+    def _load_state(self) -> List[Tuple[str, str]]:
+        """The open work, counters and pending question as git holds them; returns the answers log."""
+        self.repo.ensure_main(DEFAULT_POLICY)
+        self.policy = _policy(self._read_policy())
+        self._relink([self.repo.read_state(b) for b in self.repo.branches("req/")
+                      if self.llm.offline and self.repo.merge_base("main", b) != self.repo.rev(b)])
+        self._restore()
+        answered = self._answers_log()
+        main = self.repo.read_state("main")
+        states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
+        # answered numbers count too: a progress check with nothing open leaves no claim and no branch
+        self.n = max([_req_num(c.id) for st in states for c in st.of(REQUEST)] +
+                     [_max_req(answered)] +
+                     [int(b.split("/")[-1]) for b in self.repo.branches() if b.split("/")[-1].isdigit()] + [0])
+        self.clock = max((st.clock() for st in states), default=0)
+        self.pending = self._restore_pending(answered)
+        return answered
 
     # --- public -------------------------------------------------------------------
     def clear(self) -> str:
@@ -646,8 +657,22 @@ class Agent:
             return [raw]
         return [p.text for p in parts]
 
+    def _mended(self, work: Callable[[], List[Answer]]) -> List[Answer]:
+        """`work()`, once more after the conversation was put back when a file of its history turns out damaged."""
+        try:
+            return work()
+        except gitstore.Damaged as e:
+            with self.lock:
+                if not repair.mend(self.repo, str(e)):
+                    raise
+                self._reload()
+            return work()
+
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
+        return self._mended(lambda: self._submit(text))
+
+    def _submit(self, text: str) -> List[Answer]:
         with self.lock, self.repo.reading(), oauth.on_progress(lambda p: self._progress("", p)):
             taken = take(text)
             text = taken.text
@@ -679,6 +704,9 @@ class Agent:
     def _intake_notices(self, taken: Taken) -> List[str]:
         """What the user is told about how the message was taken: a key was masked, or only its first part is read."""
         ko, out = i18n.template_lang(self.lang) == "ko", []
+        healed = repair.notice(self.repo.path, self.lang)
+        if healed:
+            out.append(healed)
         if taken.redacted:
             _log.warning("a message held a key: it was masked before anything was stored")
             out.append("메시지에 든 비밀키나 개인정보는 가리고 저장하지 않았습니다." if ko
@@ -881,7 +909,7 @@ class Agent:
         Commits re-acquire `self.lock` and discard any result whose branch or conversation moved meanwhile.
         The conversation's file lock stays held for the whole tick, so no other process writes in between."""
         with self.lock.hold():
-            return self._tick(recheck)
+            return self._mended(lambda: self._tick(recheck))
 
     def _tick(self, recheck: bool) -> List[Answer]:
         with self.lock:
