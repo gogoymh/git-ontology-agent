@@ -221,12 +221,34 @@ def _moved(a: "Agent", t: str, say: Any) -> Any:
 _TAX = r"(?:부가세율?|부가 ?가치세|vat|세금|할인율?)"
 _WITHOUT = lazy(rf"^\W*(?P<name>{_TAX})(?:은|는|을|를)?\s*(?:없이|빼고|제외하고|제외한 ?(?:금액|값)?(?:으로|로)?|없는 ?걸로|별도로)\s*(?:다시\s*)?(?:계산)?\s*(?:해|하자|줘|부탁)[가-힣 ]*[.!]*$|^\W*(?P<name2>{_TAX})(?:은|는|을|를)?\s*(?:빼|제외해|없애|제거해)\s?(?:줘|주세요|자)\W*$"
                  r"|^\W*(?:please )?(?:remove|drop|leave out|take off|take out|exclude) (?:the )?(?P<en>vat|tax|discount)\W*$|^\W*(?:please )?(?:make it |do it |calculate (?:it )?)?without (?:the )?(?P<en2>vat|tax|discount)\W*$|^\W*no (?P<en3>vat|tax|discount)(?: please)?\W*$")
-_INCLUDED = lazy(r"(?:단가|가격|금액|개당 ?(?:가격|금액)?)(?:은|는|이|가|에)?\s*(?:이미\s*)?(?:부가세|부가 ?가치세|vat)(?:가|를|이)?\s*(?:이미\s*)?포함(?:된|한|이)?\s*(?:가격|금액|단가|값|것|거)?(?:이야|야|이에요|예요|입니다|됐어|되어 ?있어|돼 ?있어|이다|임)?[.!]*\s*$"
+_INCLUDED = lazy(r"^\W*(?:이건|이거|그거|그건|사실)?\s*(?:부가세|vat)(?:가|를|이)?\s*포함(?:된|한)?\s*(?:가격|금액|단가|값|거)(?:이야|야|이에요|예요|입니다|였어)?[.!]*\s*$|(?:단가|가격|금액|개당 ?(?:가격|금액)?)(?:은|는|이|가|에)?\s*(?:이미\s*)?(?:부가세|부가 ?가치세|vat)(?:가|를|이)?\s*(?:이미\s*)?포함(?:된|한|이)?\s*(?:가격|금액|단가|값|것|거)?(?:이야|야|이에요|예요|입니다|됐어|되어 ?있어|돼 ?있어|이다|임)?[.!]*\s*$"
                  r"|\b(?:unit )?prices? (?:already )?(?:includes?|is inclusive of|has|with) (?:the )?(?:vat|tax)\b|\bvat (?:is )?(?:already )?included in the (?:unit )?price\b")
+
+
+_OFF = lazy(r"^\W*(?P<name>.{2,20}?)(?:은|는|을|를|도)?\s*(?:빼|없애|제외해|지워|삭제해) ?(?:줘|주세요|자)?\W*$|^\W*(?:please )?(?:remove|drop|take off|leave out|no) (?:the )?(?P<en>[a-z ]{2,24}?)\W*$")
+
+
+def _optional(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """"배송비 빼줘": a value the work can do without is taken as 0."""
+    m = _OFF.match(text.lower().strip())
+    name = (m.group("name") or m.group("en")).strip() if m else ""
+    for job in a._jobs() if name else ():
+        for i in getattr(job.skill, "inputs", ()) if isinstance(job.skill, SpecSkill) and not hasattr(job.skill, "items") else ():
+            c = job.state.get(i["id"])
+            if "default" in i or i.get("min") != 0 or c is None or not c.value or name not in [x.lower() for x in job.skill.names(i["id"])]:
+                continue
+            claims = [Claim(i["id"], i["type"], 0, "probe", label=job.skill.label(i["id"]))]
+            task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
+            return a._correct_open(task, claims, text, n, {}) if task is not None else a._correct_main(settled.Reading(job.skill, claims, []), text, n, bool(a.open_tasks()))
+    return None
 
 
 def tax(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     t = text.lower().strip()
+    if len(t) <= 60 and not re.search(r"[?？]|\d", t):
+        got = _optional(a, text, n)
+        if got is not None:
+            return got
     if len(t) > 100 or re.search(r"[?？]|\d", t):
         return None
     without, inside = _WITHOUT.match(t), _INCLUDED.search(t)

@@ -20,12 +20,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
-from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
 from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
 from .intent import IntentSplitter, ScopeWidener
@@ -50,6 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
+codegraph, listfollow = later("codegraph"), later("listfollow")
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -164,6 +164,7 @@ class Agent:
         self._discard_pending: Dict[int, Worktree] = {}
         self.lang_given = bool(lang)    # asked for on opening: the one kept in the conversation does not replace it
         self._own_skills = skills
+        self._read_states: Dict[str, Tuple[str, State]] = {}   # what the last look at the work read (see _held)
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
         self.set_skills()
         self.tasks: List[Task] = []
@@ -312,9 +313,10 @@ class Agent:
         self.repo.ensure_main(DEFAULT_POLICY)
         self.policy = _policy(self._read_policy())
         language.restore(self)
-        self._relink([self.repo.read_state(b) for b in self.repo.branches("req/")
-                      if self.llm.offline and self.repo.merge_base("main", b) != self.repo.rev(b)])
-        self._restore()
+        branches = self.repo.branches("req/")
+        merged = self.repo.merged_into("main", branches)  # main's history is walked once
+        self._relink([self.repo.read_state(b) for b in branches if self.llm.offline and b not in merged])
+        self._restore(merged)
         answered = self._answers_log()
         main = self.repo.read_state("main")
         states = [main] + [self.repo.read_state(t.branch) for t in self.open_tasks()]
@@ -501,12 +503,12 @@ class Agent:
     def trace_graph(self, ref: str = "main") -> Dict[str, Any]:
         """Build the end-to-end Request -> Constraint/Assumption -> Decision -> Finding -> Verification graph."""
         with self.lock, self.repo.reading():
-            return TraceabilityGraph().build(self.repo.read_state(ref))
+            return codegraph.TraceabilityGraph().build(self.repo.read_state(ref))
 
     def analyze_project(self, root: str = "") -> Dict[str, Any]:
         """Analyze project environment, run/test commands, symbols, types, and call graph."""
         target = root or self.workspace_dir or self._check_cwd
-        analyzer = ProjectAnalyzer(target)
+        analyzer = codegraph.ProjectAnalyzer(target)
         profile = analyzer.detect_environment()
         stats = analyzer.index()
         return {"profile": profile, "stats": stats, "analyzer": analyzer}
@@ -744,7 +746,7 @@ class Agent:
             if self.pending:
                 return [raw]
             open_ = self.open_tasks()
-            if not open_ and self.repo.read_state("main").held():
+            if not open_ and self._held("main")[1].held():
                 return [raw]
         if self.offline and listing.begins(raw, self.skills):
             return [raw]
@@ -862,13 +864,24 @@ class Agent:
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
         pay = next((s for s in self.skills if s.name == "payroll"), None)
-        got = unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at))
+        got = unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
         put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
         self._notices += got.notices + typed
         if put == text:
             return text
         _log.info("read as: %s", put)
         return Message(put, whole(text), getattr(text, "redacted", False))
+
+    def _own_currency(self, text: str, won: bool) -> bool:
+        """Whether the work `text` begins or changes keeps the currency its amounts are in."""
+        kept = lambda s: any(i["id"].partition("@")[0].endswith(".currency") for i in getattr(s, "inputs", ()))  # noqa: E731
+        own = settled.owners(self.skills, text)
+        if own and not settled.CHANGE.search(text.lower()):
+            return not won and any(kept(s) for s in own)
+        if re.search(r"[?？]|얼마|몇", text):
+            return False
+        held = [c.value for j in self._jobs() if kept(j.skill) for c in j.state if c.id.partition("@")[0].endswith(".currency") and "#" not in c.id and c.value]
+        return bool(held) and (held[0] != "KRW" if won else True) and bool(settled.CHANGE.search(text.lower()))
 
     def _intake_notices(self, taken: Taken) -> List[str]:
         """What the user is told about how the message was taken: a key was masked, or only its first part is read."""
@@ -909,10 +922,23 @@ class Agent:
             if now is not None and isinstance(now, SpecSkill):
                 t.skill = now
 
+    def _held(self, ref: str) -> Tuple[str, State]:
+        """(commit, state) of `ref`, to read only. The commit is looked up each time, so what another process wrote is read;
+        while it is the same, the state read before serves, with what was computed from it."""
+        try:
+            sha = self.repo.rev(ref)
+        except RuntimeError:
+            return "", State()
+        was = self._read_states.get(ref)
+        return was if was is not None and sha and was[0] == sha else (sha or "", self.repo.read_state(ref))
+
     def _jobs(self) -> List["inquiry.Job"]:
         """The work a question or a relative change can be about: open work first, then what main holds."""
-        out = [inquiry.Job(t.skill, self.repo.read_state(t.branch), t.branch) for t in self.open_tasks() if t.skill.settled]
-        main, busy = self.repo.read_state("main"), {j.skill.name for j in out}
+        tasks = [t for t in self.open_tasks() if t.skill.settled]
+        held = {ref: self._held(ref) for ref in ["main", *(t.branch for t in tasks)]}
+        self._read_states = held   # the states of the refs asked about now, and no others
+        out = [inquiry.Job(t.skill, held[t.branch][1], t.branch) for t in tasks]
+        main, busy = held["main"][1], {j.skill.name for j in out}
         return out + [inquiry.Job(s, main, "main") for s in settled.jobs(self.skills, main) if s.name not in busy]
 
     def _inquire(self, text: str, n: int) -> Optional[List[Answer]]:
@@ -1030,6 +1056,14 @@ class Agent:
         text = (relative.as_points if points else relative.as_ratio)(p["text"], doubt[0])
         return self._submit_one(text, p["n"])
 
+    def _change_and_show(self, look: "orders.Shown", text: str, n: int) -> List[Answer]:
+        """"수량 30개로 바꿔주고 표로 보여줘": the change first, then what it leads to, worked out in memory from its branch."""
+        out = self._submit_one(Message(look.change, whole(text), getattr(text, "redacted", False)), n)
+        jobs = [inquiry.Job(j.skill, inquiry._finish(j.skill, j.state.copy()), j.ref) if j.ref != "main" and isinstance(j.skill, SpecSkill) else j for j in self._jobs()]
+        changed = [j for j in jobs if j.ref == f"req/{n}"] or jobs
+        shown = tables.answer(look.look, changed[:1], self.skills, self.lang) or listfollow.chart(look.look, changed[0], self.lang)
+        return out + (notes.tell(self, look.look, n, shown.kind, shown.text, shown.ref) if shown is not None else [])
+
     def _submit_one(self, text: str, n: int = 0) -> List[Answer]:
         """Handle one message as the request `n`, a new one by default."""
         if not n:
@@ -1052,6 +1086,9 @@ class Agent:
         told = dialog.kept(self, text, n)
         if told is not None:
             return told
+        look = orders.shown(text) if self.offline else orders.Shown("", "")
+        if look.look and self._jobs():
+            return self._change_and_show(look, text, n)
         if self.offline:
             told = dialog.answer(self, text, n)
             if told is not None:
@@ -1525,7 +1562,7 @@ class Agent:
     def _route(self, text: str, beside: Sequence[Task] = ()) -> Skill:
         """The skill that does `text`. Work of its own `beside` open requests goes to another skill when one owns it."""
         busy = {t.skill.name for t in beside}
-        owning = [s for s in self.skills if s.owns(text)]
+        owning = [*settled.owners(self.skills, text), *(s for s in self.skills if s.fallback and s.owns(text))]
         return next((s for s in owning if not s.fallback and s.name not in busy), owning[0] if owning else self.skills[-1])
 
     def _begin(self, text: str, n: int, independent: bool) -> List[Answer]:
@@ -1663,6 +1700,8 @@ class Agent:
             }
             if self._last_start_text:
                 facts["previous_interim"] = self._last_start_text
+            if isinstance(skill, SpecSkill) and not made:
+                self._notices += skill.conversions(text)
             ack = self._say("interim", facts, task, task.req, "k3" if independent else "", 1.0)
             self._last_start_text = ack.text
             state = self.repo.read_state(task.branch)
@@ -1731,7 +1770,7 @@ class Agent:
         Each conflict asked about is a neutral choice: k1 picks neither value, k2 the earlier, k3 the later.
         A pick at the relation threshold or above settles it on a new req/<n> branch; a pick below it asks
         again and changes nothing. None when the message picks nothing: it is a request of its own."""
-        held = self.repo.read_state("main").held()
+        held = self._held("main")[1].held()
         if not held:
             return None
         questions: Dict[str, Any] = {}
@@ -2873,7 +2912,7 @@ class Agent:
         except RuntimeError:
             return DEFAULT_POLICY
 
-    def _restore(self) -> None:
+    def _restore(self, merged: Set[str]) -> None:
         """Rebuild in-progress tasks from unmerged `req/*` branches so work resumes after restart."""
         req_branches: List[Tuple[int, str]] = []
         for b in self.repo.branches("req/"):
@@ -2883,7 +2922,6 @@ class Agent:
         req_branches.sort()
         open_branches: List[Tuple[int, str]] = []
         merged_branches: List[Tuple[int, str]] = []
-        merged = self.repo.merged_into("main", [b for _, b in req_branches])  # main's history is walked once
         for n, branch in req_branches:
             if branch in merged:
                 merged_branches.append((n, branch))
@@ -3093,9 +3131,9 @@ class Agent:
         later answer went to the same request or a newer one (the reply was handled)."""
         later = 0
         # requests taken beside a waiting question are no reply to it
-        asides = {tr["Request"] for tr in (_trailers(body) for _, body in answered) if tr.get("Aside")}
-        for sha, body in answered:
-            tr = _trailers(body)
+        said = [(sha, _trailers(body)) for sha, body in answered]
+        asides = {tr["Request"] for _, tr in said if tr.get("Aside")}
+        for sha, tr in said:
             nums = [_req_num(r.strip()) for r in tr.get("Request", "").split(",") if r.strip() not in asides]
             n = max(nums, default=0)
             if tr.get("Clarify") and n:
@@ -3622,7 +3660,7 @@ def trace_lineage(
         state = repo.read_state(sha)
         short = repo.short(sha)
         if not cid:
-            graph = TraceabilityGraph().build(state)
+            graph = codegraph.TraceabilityGraph().build(state)
             edges = [list(edge) for edge in graph["edges"]]
             verified_cnt = sum(1 for node in graph["nodes"].values() if node["verified_at"])
             unverified = state.unresolved_issues()["unverified"]

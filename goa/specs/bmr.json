@@ -3,8 +3,8 @@
   "title": {"en": "Basal metabolic rate", "ko": "기초대사량"},
   "triggers": ["basal metabolic rate", "bmr", "daily calories", "기초대사량", "기초 대사량"],
   "inputs": [
-    {"id": "bmr.weight", "type": "Constraint", "label": {"en": "weight (kg)", "ko": "몸무게(kg)"}, "default": 65, "parse": "number", "keywords": ["weight", "kg", "몸무게", "체중"], "min": 20, "max": 400},
-    {"id": "bmr.height", "type": "Constraint", "label": {"en": "height (cm)", "ko": "키(cm)"}, "default": 170, "parse": "number", "keywords": ["height", "cm", "키", "신장"], "min": 80, "max": 260},
+    {"id": "bmr.weight", "units": ["kg", "킬로", "키로", "킬로그램"], "type": "Constraint", "label": {"en": "weight (kg)", "ko": "몸무게(kg)"}, "default": 65, "parse": "number", "keywords": ["weight", "kg", "몸무게", "체중"], "min": 20, "max": 400},
+    {"id": "bmr.height", "units": ["cm", "센티", "센치", "센티미터"], "type": "Constraint", "label": {"en": "height (cm)", "ko": "키(cm)"}, "default": 170, "parse": "number", "keywords": ["height", "cm", "키", "신장"], "min": 80, "max": 260},
     {"id": "bmr.age", "type": "Constraint", "label": {"en": "age", "ko": "나이"}, "default": 30, "parse": "number", "keywords": ["age", "years old", "나이", "세", "살"], "min": 10, "max": 120},
     {"id": "bmr.sex", "type": "Constraint", "label": {"en": "sex", "ko": "성별"}, "default": "male", "parse": "choice", "options": ["female", "male"], "option_names": {"ko": {"male": "남성", "female": "여성"}}}
   ],

@@ -78,7 +78,7 @@ class WhyTest(unittest.TestCase):
             for cid, work in s.work.items():
                 with self.subTest(result=cid):
                     told = talk.say(f"{s.label(cid)} 값이 왜 이렇게 나왔어?")
-                    for dep in work.get("depends_on", []):
+                    for dep in filter(held.__contains__, work.get("depends_on", [])):   # one with no default and not said is no part of it
                         self.assertIn(s.label(dep), told)
                         if isinstance(held[dep], (int, float)):
                             self.assertTrue(says(held[dep], told), told)

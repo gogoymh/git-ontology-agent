@@ -8,16 +8,20 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, derive, earlier, everyday, facts, finished, heard, history, i18n, inquiry, instant, language, limits, links, listask, listing, loans, log, measure, negation, notes, ownformula, places, plans, removal, rounding, rules, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, derive, earlier, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, lists, log, measure, negation, notes, orders, ownformula, places, plans, removal, rounding, rules, settled, smalltalk, speech, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
+from .patterns import later
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("dialog")
+
+everyday, instant, loans, onward, plainsums, several, stats = map(later, (
+    "everyday", "instant", "loans", "onward", "plainsums", "several", "stats"))
 
 
 _tell = notes.tell
@@ -62,6 +66,19 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     if told:
         _log.info("read without %d sentences that only tell something heard", len(told))
         a._notices.append(inquiry._Words(a.lang)(f"‘{' '.join(told)[:80]}’ 부분은 정해진 값이 아니라서 쓰지 않았습니다.", f"I took “{' '.join(told)[:80]}” as no decided value and used nothing from it."))
+    left, back = orders.called_off(text)
+    if back:
+        say = inquiry._Words(a.lang)
+        if not left:
+            a.n += 1
+            _log.info("req.%d takes back its own order: nothing changed", a.n)
+            return text, _tell(a, text, a.n, "keep", say("말씀하신 변경은 거두신 것으로 보고 반영하지 않았습니다. 값은 그대로입니다.", "You took that back, so I changed nothing. Everything stays as it is."))
+        a._notices.append(say(f"거두신 말은 빼고 ‘{left[:60]}’만 반영했습니다.", f"I left out what you took back and did only “{left[:60]}”."))
+        text = Message(left, whole(text), getattr(text, "redacted", False))
+    if re.search(r"랑|과|와|하고|,|\band\b|&", text) and settled.CHANGE.search(text.lower()):
+        said = orders.spread(text, _known(a))
+        if said != text:
+            text = Message(said, whole(text), getattr(text, "redacted", False))
     first = negation.read(text)
     if limits.states(text):
         return text, None  # "합계는 40만원을 넘기지 마" sets a limit
@@ -143,10 +160,13 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = removal.answer(a, text, n) or removal.undo(a, text, n)
     if got is not None:
         return got
-    got = rounding.answer(a, text, n) or derive.tax(a, text, n) or loans.answer(a, text, n) or derive.answer(a, text, n)
+    got = onward.answer(a, text, n) if a._jobs() else None
     if got is not None:
         return got
-    got = links.answer(a, text, n) or plans.answer(a, text, n) or listing.answer(a, text, n)
+    got = rounding.answer(a, text, n) or derive.tax(a, text, n) or (loans.answer(a, text, n) if a._jobs() else None) or derive.answer(a, text, n)
+    if got is not None:
+        return got
+    got = links.answer(a, text, n) or (plans.answer(a, text, n) if lists.compared(text) is None else None) or listing.answer(a, text, n)
     if got is not None:
         return got
     said = listask.once(text, a.lang)
@@ -184,7 +204,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     found = tables.answer(text, jobs, a.skills, a.lang) or several.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang)
+    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang) or (
+        None if ":" in text and settled.owners(a.skills, text) else plainsums.answer(text, a.lang))   # "견적서: ..." begins work
     if said is not None:
         return _tell(a, text, n, "sum", said)
     found = tables.derived(text, jobs, a.lang)

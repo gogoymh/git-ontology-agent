@@ -23,3 +23,4 @@
 23. 화면에 무엇을 보일지는 `goa/screen.py`에서만 정한다. 단계별 커밋과 `goa log`는 줄이지 않는다.
 24. 시작 메모리와 시간을 늘리지 않는다. 네트워크나 시간대 모듈처럼 가끔 쓰는 것은 함수 안에서 import한다.
 25. 모델이 쓴 claim은 `goa/admit.py`의 `read`와 `work`를 거쳐서만 저장하고, 숫자 결과는 `formula`로 받아 `goa/worked.py`가 계산한다. 모델이 연결됐을 때 GOA가 맡을 메시지는 `goa/taking.py`에서만 정한다.
+26. 사용자가 말한 숫자를 읽지 못했으면 기본값으로 결과를 확정하지 않고 되묻는다. 단위나 어순으로 읽는 법은 스펙의 `units`, `phrases`, `ways`에 적고 `goa/converted.py`가 읽는다. 끝난 작업에서 이어지는 질문은 `goa/onward.py`에 둔다.

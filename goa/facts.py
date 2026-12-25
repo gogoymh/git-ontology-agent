@@ -9,18 +9,25 @@ import re
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from . import days, i18n, inquiry, lists, log, notes, settled
-from .patterns import lazy
+from .patterns import later, lazy
+from .intake import MASK
 from .ontology import ASSUMPTION, Claim, State
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("facts")
+changed = later("changed")
 
 PREFIX = "fact."
-_TOLD = lazy(r"^\s*(?:참고로|그리고|아|음|저기)?[\s,]*(?P<name>[^\d,.?!=:]{2,30}?)(?:은|는|이|가)\s+(?P<value>[^?？\n]{1,80}?)\s*(?:이야|야|입니다|이에요|예요|이다|이고|임|(?<=까지)|(?<=부터))(?:\s*기억해 ?(?:줘|둬|주세요))?\s*[.!]*\s*$")
-_TOLD_EN = lazy(r"^\s*(?:by the way|note that|fyi|remember(?: that)?|and|so)?[\s,]*(?!(?:how|what|when|where|which|who|whose|why|is|are|can|does|do|if|whether)\b)(?:the |our |my )?(?P<name>[a-z][a-z' -]{2,30}?) (?:is|are|will be) (?P<value>[^?\n]{1,80}?)\s*[.!]*\s*$", re.IGNORECASE)
+_TOLD = lazy(r"^\s*(?:참고로|그리고|아|음|저기)?[\s,]*(?P<name>(?:\d{1,4}\s?(?:번째|번|호점|호기|호|층|동|반|팀|분기)\s?)?[^\d,.?!=:]{2,30}?)(?:은|는|이|가)\s+(?P<value>[^?？\n]{1,80}?)\s*(?:(?:으로|로)\s*(?:정했|잡았|확정했|확정됐|결정했|결정됐|정해졌|정해짐|확정)(?:어요?|다|습니다|음)?|이야|야|입니다|이에요|예요|이다|이고|임|(?<=까지)|(?<=부터))(?:\s*기억해 ?(?:줘|둬|주세요))?\s*[.!]*\s*$")
+_TOLD_EN = lazy(r"^\s*(?:by the way|note that|fyi|remember(?: that)?|and|so)?[\s,]*(?!(?:how|what|when|where|which|who|whose|why|is|are|can|does|do|if|whether)\b)(?:the |our |my )?(?P<name>[a-z][a-z' -]{2,30}?) (?:is|are|will be|has(?= \d)|have(?= \d)) (?P<value>[^?\n]{1,80}?)\s*[.!]*\s*$", re.IGNORECASE)
 _NO_NAME = lazy(r"^(?:나|저|너|우리|이건?|그건?|저건?|이거|그거|저거|이것|그것|여기|거기|오늘|내일|어제|지금|문제|답|정답|결과|이번|다음|그게|이게|그럼|그런데|사실|아마|혹시|그 ?값|it|this|that|there|he|she|they|we|you|i|what|who|here|today|tomorrow|everything|nothing|which|how|why|when|where)$")
+# "무슨 색이야?", "how many people are on our team?": asked by a side of it
+_SIDE = lazy(r"^\W*(?P<name>.{2,30}?)(?:은|는|이|가)?\s*(?:무슨|어떤|어느)\s*[가-힣]{1,6}?(?:이야|야|이지|지|예요|이에요|인가요|이었지|였지|이었어|였어)\s*[?？]*\s*$|^\W*how many \w+ (?:are|do we have|is|were)(?: there)? (?:on|in|at) (?:the |our |my )?(?P<en>[a-z][a-z' -]{1,40}?)\s*[?.!]*\s*$|^\W*how many \w+ (?:does|do) (?:the |our |my )?(?P<en2>[a-z][a-z' -]{1,40}?) have\s*[?.!]*\s*$")
+# "회의 결정사항: 출시일은 5월 2일, 담당자는 민수"
+_NOTED = lazy(r"^\W*(?P<head>[^:：\n\d]{0,20}(?:결정|정해진|정리|메모|공지|참고|정보|사항|합의)[^:：\n\d]{0,6}|(?:[a-z ]{0,20})(?:decisions?|decided|notes?|facts?|info|details))\s*[:：]\s*(?P<body>.{4,600})$", re.DOTALL | re.IGNORECASE)
+_PAIR = lazy(r"^\s*(?:[-*•]\s*)?(?P<name>(?:\d{1,4}\s?(?:번|호|층|차|팀)\s?)?[^\d,.?!=:]{2,30}?)(?:은|는|이|가|\s*[:=])\s+(?P<value>[^?？\n]{1,80}?)(?:이야|야|입니다|이에요|예요|이고|고)?[\s.!]*$|^\s*(?:the |our )?(?P<en>[a-z][a-z' -]{2,30}?) (?:is|are|:) (?P<value_en>[^?\n]{1,80}?)[\s.!]*$", re.IGNORECASE)
 _NO_VALUE = lazy(r"^(?:별로|그대로|좋|괜찮|안 ?돼|없|있|아니|맞|틀|뭐|어디|언제|누구|얼마|몇|not |fine|good|great|ok\b|okay|wrong|right|correct|what|too |very |so )")
 _ASKS_KO = lazy(r"^\W*(?P<name>.{2,40}?)(?:은|는|이|가|을|를)?\s*(?:뭐(?:야|였지|였어|지|예요|에요|라고 했지)?|무엇(?:이야|인가요|입니까)?|누구(?:야|지|였지|예요|인가요)?|어디(?:야|지|였지|예요|인가요)?|언제(?:야|지|였지|까지야|까지지|예요|인가요|까지인가요)?|얼마(?:야|였지|지)?|알려 ?(?:줘|주세요)|몇 ?[가-힣]{1,3}?(?:야|이야|이지|지|예요|인가요)?|기억(?:나|해|하지)|말해 ?줘)\s*[?？.!]*\s*$")
 _ASKS_EN = lazy(r"^\W*(?:(?:what|who|when|where)(?:['’]?s| is| was| are)|tell me|do you remember) (?:the |our |my )?(?P<name>[a-z][a-z' -]{1,40}?)(?: again)?\s*[?.!]*\s*$")
@@ -34,11 +41,6 @@ _SHIFT = lazy(r"^\W*(?P<name>.{2,30}?)(?:을|를|은|는|이|가)?\s*(?P<n>\d{1,
 _SPANS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "일주일": 7, "이주일": 14, "보름": 15}
 _ONE = {"한": 1, "두": 2, "세": 3, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3}
 _LEFT = lazy(r"^\W*(?P<name>.{2,30}?)(?:까지|은|는|이|가)\s*(?:앞으로\s*|이제\s*)?(?:며칠|몇 ?일|얼마나?)\s*(?:이나\s*)?(?:남|있)[가-힣 ]*\W*$|^\W*how (?:many days|long) (?:is it |are left |left )?(?:until|till|to|before) (?:the |our |my )?(?P<en>[a-z][a-z' -]{1,40}?)\W*$")
-
-
-def _day_in(value: str) -> Optional[datetime.date]:
-    m = lists._ISO.search(lists.dates(value))
-    return datetime.date.fromisoformat(m.group()) if m else None
 
 
 def _shifted(day: datetime.date, m: "re.Match[str]") -> Optional[datetime.date]:
@@ -61,10 +63,13 @@ def _shifted(day: datetime.date, m: "re.Match[str]") -> Optional[datetime.date]:
 
 def _changes(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words") -> Optional[List["Answer"]]:
     """A fact that became another one, a day that moved, and how long it is until one."""
+    got = changed.answer(a, text, n, state, _find, say, PREFIX) if notes.kept(state, PREFIX) and not a.open_tasks() else None
+    if got is not None:
+        return got
     t = text.lower()
     m = _LEFT.match(t)
     c = _find(state, m.group("name") or m.group("en")) if m else None
-    day = _day_in(str(c.value)) if c is not None else None
+    day = changed.day_in(str(c.value)) if c is not None else None
     if c is not None and day is not None:
         left = (day - datetime.date.today()).days
         said = (say(f"{c.label}까지 {left}일 남았습니다({day}).", f"{left} days until the {c.label} ({day}).") if left > 0 else
@@ -73,7 +78,7 @@ def _changes(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words")
         return notes.tell(a, text, n, "fact", said)
     m = _SHIFT.match(t)
     c = _find(state, m.group("name") or m.group("name_en")) if m else None
-    day = _day_in(str(c.value)) if c is not None else None
+    day = changed.day_in(str(c.value)) if c is not None else None
     if c is not None and m is not None and day is not None:
         try:
             now = _shifted(day, m)
@@ -117,9 +122,43 @@ def told(text: str) -> Tuple[str, str]:
     if not m:
         return "", ""
     name, value = m.group("name").strip(), m.group("value").strip()
+    more = re.match(r"(?P<rest>[^\s\d,.]{1,12}(?: [^\s\d,.]{1,12})?)(?:은|는)\s+(?P<value>\S.*)$", value) if text[m.end("name"):m.end("name") + 1] in "이가" else None
+    if more:   # "와이파이 비밀번호는 ...": the 이 is the end of a word
+        name, value = f"{name}{text[m.end('name')]} {more.group('rest')}", more.group("value").strip()
     if _NO_NAME.match(name.lower()) or _NO_VALUE.match(value.lower()) or len(name.split()) > 4:
         return "", ""
     return name, value
+
+
+_TRIP = lazy(r"출장|여행|일정|숙소|호텔|기차|ktx|비행기|예산|\b(?:trip|travel|hotel|train|flight|itinerary)\b")   # what makes a city a trip
+
+
+def _masked(name: str, say: "inquiry._Words") -> str:
+    return say(f"{i18n.josa(name, '은/는')} 비밀번호나 비밀키라서 값을 저장하지 않았습니다. 대화 기록이 Git에 남기 때문입니다. 필요하면 비밀번호 관리 앱에 보관해 주세요.",
+               f"I did not store the {name}: it is a password or a key, and this conversation is kept in Git. A password manager is the place for it.")
+
+
+def _several(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """The facts under a heading: "회의 결정사항: 출시일은 5월 2일, 담당자는 민수"."""
+    m = _NOTED.match(text)
+    if not m or a.open_tasks() or re.search(r"[?？]", text):
+        return None
+    pairs = []
+    for part in re.split(r",(?!\d)|[;\n]+", m.group("body")):
+        x = _PAIR.match(part)
+        name, value = ((x.group("name") or x.group("en")).strip(), (x.group("value") or x.group("value_en")).strip()) if x else ("", "")
+        if x and not _NO_NAME.match(name.lower()) and len(name.split()) <= 4:
+            pairs.append((name, value))
+        elif part.strip():
+            return None
+    if len(pairs) < 2:
+        return None
+    claims = []
+    for i, (name, value) in enumerate(pairs, 1):
+        old = next((c for c in notes.kept(state, PREFIX) if _key(c.label) == _key(name)), None)
+        claims.append(Claim(old.id if old else f"{PREFIX}{n}x{i}", ASSUMPTION, value, label=old.label if old else name))
+    rows = ", ".join(f"{c.label} {c.value}" for c in claims)
+    return notes.keep(a, text, n, "facts", say(f"기억해 두겠습니다: {rows}.", f"I'll remember: {rows}."), claims)
 
 
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
@@ -133,20 +172,36 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         c = _find(state, re.sub(r"\s*(?:정보|내용|기록|값)(?:은|는|을|를)?$", "", m.group("name") or m.group("en")))
         if c is not None:
             return notes.keep(a, text, n, "facts", say(f"{i18n.josa(c.label, '을/를')} 지웠습니다.", f"I no longer keep the {c.label}."), drop=[c.id], snap=True)
+    q = changed.asked(text) if notes.kept(state, PREFIX) else None
+    if q is not None and (q.first or q.when):
+        name = next((g for g in (m.group("name") for m in [_ASKS_KO.match(q.text) or _ASKS_EN.match(q.text)] if m) if g), q.text)
+        c = _find(state, re.sub(r"(?:은|는|이|가)?\W*$", "", name) if not name.isascii() else re.sub(r"^(?:the|our|my) |\W*$", "", name))
+        if c is not None:
+            return notes.tell(a, text, n, "fact", changed.story(state, c, q, say))
+    side = _SIDE.match(t)
+    if side:
+        c = _find(state, side.group("name") or side.group("en") or side.group("en2"))
+        if c is not None:
+            return notes.tell(a, text, n, "fact", say(f"{i18n.josa(c.label, '은/는')} {c.value}입니다({say.nth(c.from_)}).", f"The {c.label}: {c.value} (from {say.nth(c.from_)})."))
     m = _ASKS_KO.match(t) or _ASKS_EN.match(t)
     if m:
         c = _find(state, m.group("name"))
         if c is not None:
+            if MASK in str(c.value):
+                return notes.tell(a, text, n, "fact", _masked(c.label, say))
             nth = say.nth(c.from_)
             return notes.tell(a, text, n, "fact", say(f"{i18n.josa(c.label, '은/는')} {c.value}입니다({nth}).", f"The {c.label} is {c.value} (from {nth})."))
         gone = next((c for c in state if c.id.startswith(PREFIX) and "#" in c.id and _key(c.label) == _key(m.group("name")) and state.get(c.id.partition("#")[0]) is None), None)
         if gone is not None:
             return notes.tell(a, text, n, "fact", say(f"{i18n.josa(gone.label, '은/는')} 지워 달라고 하셔서 기억하고 있지 않습니다.", f"You asked me to forget the {gone.label}, so I don't have it."))
         return None
+    got = _several(a, text, n, state, say)
+    if got is not None:
+        return got
     name, value = told(text)
     if not name:
         return None
-    if a.open_tasks() or any(s.name != "calendar" for s in settled.owners(a.skills, text)) or settled.corrections(text, a.skills, state):
+    if a.open_tasks() or any(s.name != "calendar" and not (s.name == "trip" and not _TRIP.search(t)) for s in settled.owners(a.skills, text)) or settled.corrections(text, a.skills, state):
         return None
     if any(s.settled and s.interpret(text, "probe", state, 0) and any(settled._at(w.lower(), t) for i in getattr(s, "inputs", ()) for w in s.names(i["id"]))
            for s in settled.jobs(a.skills, state)):
@@ -156,6 +211,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     claim = Claim(old.id if old else f"{PREFIX}{n}", ASSUMPTION, value, label=old.label if old else name)
     unused = bool(re.search(r"\d", value) and settled.jobs(a.skills, state) and not re.search(r"월|일|시|am|pm|20\d\d", value))
     note = say(" 계산에는 넣지 않았습니다.", " It is not part of any calculation.") if unused else ""
+    if MASK in value:
+        return notes.keep(a, text, n, "facts", _masked(name, say), [claim])
     if old is not None:
         return notes.keep(a, text, n, "facts", say(f"{i18n.josa(old.label, '을/를')} {old.value}에서 {i18n.josa(value, '으로/로')} 고쳐 기억하겠습니다.", f"Noted: the {old.label} is {value} now, not {old.value}.") + note, [claim])
     return notes.keep(a, text, n, "facts", say(f"기억해 두겠습니다. {i18n.josa(name, '은/는')} {value}입니다.", f"I'll remember that the {name} is {value}.") + note, [claim])

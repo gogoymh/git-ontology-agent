@@ -14,7 +14,7 @@
  ],
  "inputs": [
   {
-   "id": "office.staff",
+   "id": "office.staff", "units": ["명", "people"], "ways": ["heads"],
    "type": "Constraint",
    "label": {
     "en": "staff",

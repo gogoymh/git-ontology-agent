@@ -4,7 +4,7 @@
   "triggers": ["overtime pay", "연장근로수당", "연장 근로 수당", "연장수당", "연장 수당", "야근 수당", "야근수당"],
   "inputs": [
     {"id": "overtime.wage", "currency": "KRW", "type": "Constraint", "label": {"en": "hourly wage", "ko": "시급"}, "default": 10000, "parse": "number", "keywords": ["hourly wage", "hourly pay", "wage", "시급", "통상시급"], "min": 0, "max": 10000000000000},
-    {"id": "overtime.hours", "type": "Constraint", "label": {"en": "overtime hours", "ko": "연장 시간"}, "default": 10, "parse": "number", "keywords": ["overtime hours", "hours", "연장 시간", "연장 근로 시간", "연장", "시간"], "min": 0, "max": 1000},
+    {"id": "overtime.hours", "ways": ["by_day"], "type": "Constraint", "label": {"en": "overtime hours", "ko": "연장 시간"}, "default": 10, "parse": "number", "keywords": ["overtime hours", "hours", "연장 시간", "연장 근로 시간", "연장", "시간"], "min": 0, "max": 1000},
     {"id": "overtime.extra", "unit": "%", "type": "Constraint", "label": {"en": "extra (%)", "ko": "가산율(%)"}, "default": 50, "parse": "number", "keywords": ["extra", "premium", "가산율", "가산"], "min": 0, "max": 300}
   ],
   "claims": [

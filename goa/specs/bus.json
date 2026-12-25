@@ -3,7 +3,7 @@
   "title": {"en": "Bus charter", "ko": "버스 배차"},
   "triggers": ["bus charter", "charter bus", "shuttle bus", "버스 배차", "버스 대절", "전세버스", "셔틀버스"],
   "inputs": [
-    {"id": "bus.riders", "type": "Constraint", "label": {"en": "riders", "ko": "탑승 인원"}, "default": 61, "parse": "number", "keywords": ["riders", "passengers", "people", "명"], "min": 1, "max": 100000},
+    {"id": "bus.riders", "units": ["명", "people"], "ways": ["heads"], "type": "Constraint", "label": {"en": "riders", "ko": "탑승 인원"}, "default": 61, "parse": "number", "keywords": ["riders", "passengers", "people", "명"], "min": 1, "max": 100000},
     {"id": "bus.seats", "type": "Constraint", "label": {"en": "seats per bus", "ko": "버스 좌석"}, "default": 45, "parse": "number", "keywords": ["seats", "seater", "인승"], "min": 1, "max": 100},
     {"id": "bus.fare", "type": "Constraint", "label": {"en": "fare per bus", "ko": "대당 요금"}, "default": 600000, "parse": "number", "keywords": ["fare", "won", "요금", "원"], "min": 0, "max": 1000000000}
   ],

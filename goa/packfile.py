@@ -20,7 +20,7 @@ import struct
 import tempfile
 import time
 import zlib
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from . import log
 
@@ -47,7 +47,8 @@ class _Pack:
         if self.idx[:4] != _IDX_MAGIC or struct.unpack(">I", self.idx[4:8])[0] != 2:
             self.close()
             raise PackError(f"{self.name}: not an index version 2")
-        self.count = struct.unpack(">I", self.idx[8 + 255 * 4:8 + 256 * 4])[0]
+        self._fan = (0, *struct.unpack(">256I", self.idx[8:8 + 256 * 4]))   # how many shas start below each byte
+        self.count = self._fan[256]
         self.pack = self._map(idx_path[:-4] + ".pack")
         if self.pack[:4] != b"PACK" or struct.unpack(">I", self.pack[4:8])[0] not in (2, 3):
             self.close()
@@ -56,8 +57,10 @@ class _Pack:
         self._offsets = self._shas + self.count * 24  # after the shas and their CRC32s
         self._large = self._offsets + self.count * 4
 
-    def _map(self, path: str) -> mmap.mmap:
+    def _map(self, path: str) -> Union[bytes, mmap.mmap]:
         with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size <= 1 << 16:   # a small index: mapping it costs more than reading it
+                return f.read()
             m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         self._files.append(m)
         return m
@@ -69,9 +72,7 @@ class _Pack:
 
     def find(self, sha: bytes) -> Optional[int]:
         """The offset of `sha` (20 raw bytes) in the pack, by the index's fan-out table and a binary search."""
-        b = sha[0]
-        lo = struct.unpack(">I", self.idx[4 + b * 4:8 + b * 4])[0] if b else 0
-        hi = struct.unpack(">I", self.idx[8 + b * 4:12 + b * 4])[0]
+        lo, hi = self._fan[sha[0]], self._fan[sha[0] + 1]
         idx, base = self.idx, self._shas
         while lo < hi:
             mid = (lo + hi) // 2
@@ -118,6 +119,10 @@ class _Pack:
         return kind, size, base, pos
 
     def inflate(self, pos: int, size: int) -> bytes:
+        d = zlib.decompressobj()
+        data = d.decompress(self.pack[pos:pos + size + 64])   # what nearly every object takes
+        if d.eof and len(data) == size:
+            return data
         d = zlib.decompressobj()
         out, step = [], max(size + 64, 4096)
         got = 0
@@ -233,6 +238,25 @@ class Packs:
                     return kind, data
         return None
 
+    def commit(self, raw: bytes) -> Optional[bytes]:
+        """The content of a commit GOA packed: whole and small, as opening a long conversation reads hundreds of them.
+        None for anything else, which `read` answers."""
+        for pack in self._packs or ():
+            off = pack.find(raw)
+            if off is None:
+                continue
+            a, b = pack.pack[off:off + 2] if off + 2 <= len(pack.pack) else (0, 0)
+            if a & 0xF0 != 0x90 or b & 0x80:   # a commit whose size takes two bytes
+                return None
+            size, d = a & 15 | b << 4, zlib.decompressobj()
+            try:
+                data = d.decompress(pack.pack[off + 2:off + 66 + size])
+            except zlib.error:   # damaged: `read` says so
+                return None
+            whole = d.eof and len(data) == size and hashlib.sha1(b"commit %d\0" % size + data).digest() == raw
+            return data if whole else None
+        return None
+
     def _at(self, pack: _Pack, off: int) -> Tuple[str, bytes]:
         """The object at `off`: walk the delta chain down to a whole object, then apply the deltas upward."""
         chain: List[bytes] = []
@@ -284,15 +308,26 @@ def loose_over(objects: str, limit: int) -> List[str]:
     """The shas of the loose objects under `objects` when more than `limit` have piled up, else [].
     Shas spread evenly over the 256 fan-out folders, so far fewer folders than `limit` objects would fill
     means there are fewer objects: then no folder is listed, and opening a short conversation costs one
-    listdir instead of one per folder."""
+    listdir instead of one per folder.
+
+    macOS counts a folder's entries in its link count: where the first folders show that, a stat of each, a tenth
+    of a listing, tells there are too few."""
     try:
         dirs = [d for d in os.listdir(objects) if len(d) == 2]
     except OSError:
         return []
     if len(dirs) < 0.9 * 256 * (1 - (255 / 256) ** limit):  # the folders `limit` objects fill, less a margin
         return []
+    try:
+        paths = [os.path.join(objects, d) for d in dirs]
+        links = [os.stat(p).st_nlink - 2 for p in paths[:4]]
+        if min(links, default=0) > 0 and links == [len(os.listdir(p)) for p in paths[:4]] and \
+                sum(links) + sum(os.stat(p).st_nlink - 2 for p in paths[4:]) <= limit:
+            return []
+    except OSError:
+        pass
     shas: List[str] = []
-    for d in dirs:
+    for d in sorted(dirs):
         try:
             shas += [d + f for f in os.listdir(os.path.join(objects, d)) if len(f) == 38]
         except OSError:

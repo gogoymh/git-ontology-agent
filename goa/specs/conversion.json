@@ -3,8 +3,8 @@
   "title": {"en": "Conversion rate", "ko": "구매 전환율"},
   "triggers": ["conversion rate", "conversion funnel", "전환율 계산", "구매 전환", "방문 전환"],
   "inputs": [
-    {"id": "conversion.visitors", "type": "Constraint", "label": {"en": "visitors", "ko": "방문자"}, "default": 1000, "parse": "number", "keywords": ["visitors", "visits", "방문자", "방문", "방문자 수"], "min": 1, "max": 1000000000000},
-    {"id": "conversion.buyers", "type": "Constraint", "label": {"en": "buyers", "ko": "구매자"}, "default": 50, "parse": "number", "keywords": ["buyers", "purchases", "orders", "구매", "구매자", "주문"], "min": 0, "max": 1000000000000}
+    {"id": "conversion.visitors", "phrases": ["#명 (방문|왔|중|이 방문)"], "type": "Constraint", "label": {"en": "visitors", "ko": "방문자"}, "default": 1000, "parse": "number", "keywords": ["visitors", "visits", "방문자", "방문", "방문자 수"], "min": 1, "max": 1000000000000},
+    {"id": "conversion.buyers", "phrases": ["#명 (구매|샀|결제|주문)"], "type": "Constraint", "label": {"en": "buyers", "ko": "구매자"}, "default": 50, "parse": "number", "keywords": ["buyers", "purchases", "orders", "구매", "구매자", "주문"], "min": 0, "max": 1000000000000}
   ],
   "claims": [
     {"id": "conversion.rate", "type": "Decision", "label": {"en": "rate (%)", "ko": "구매율(%)"}, "depends_on": ["conversion.buyers", "conversion.visitors"], "value": {"round": [{"div": [{"mul": [{"ref": "conversion.buyers"}, 100]}, {"ref": "conversion.visitors"}]}, 2]}},

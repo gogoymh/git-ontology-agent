@@ -3,8 +3,8 @@
   "title": {"en": "Tiles", "ko": "타일"},
   "triggers": ["tile job", "tiles needed", "tiling", "타일 계산", "타일 수량", "타일 시공"],
   "inputs": [
-    {"id": "tiles.area", "type": "Constraint", "label": {"en": "floor area (m²)", "ko": "바닥 넓이(㎡)"}, "default": 10, "parse": "number", "keywords": ["floor area", "area", "바닥 넓이", "바닥 면적", "시공 면적"], "min": 0, "max": 10000000},
-    {"id": "tiles.tile", "type": "Constraint", "label": {"en": "area of one tile (m²)", "ko": "타일 한 장 넓이(㎡)"}, "default": 0.09, "parse": "number", "keywords": ["one tile", "tile size", "each tile", "타일 한 장", "한 장", "장당"], "min": 0.0001, "max": 100},
+    {"id": "tiles.area", "ways": ["area"], "type": "Constraint", "label": {"en": "floor area (m²)", "ko": "바닥 넓이(㎡)"}, "default": 10, "parse": "number", "keywords": ["floor area", "area", "바닥 넓이", "바닥 면적", "시공 면적"], "min": 0, "max": 10000000},
+    {"id": "tiles.tile", "ways": ["square"], "type": "Constraint", "label": {"en": "area of one tile (m²)", "ko": "타일 한 장 넓이(㎡)"}, "default": 0.09, "parse": "number", "keywords": ["one tile", "tile size", "each tile", "타일 한 장", "한 장", "장당"], "min": 0.0001, "max": 100},
     {"id": "tiles.spare", "unit": "%", "type": "Constraint", "label": {"en": "spare (%)", "ko": "여유분(%)"}, "default": 10, "parse": "number", "keywords": ["spare", "waste", "extra", "여유분", "여유", "로스"], "min": 0, "max": 100}
   ],
   "claims": [

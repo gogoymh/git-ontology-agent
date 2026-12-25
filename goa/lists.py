@@ -20,11 +20,12 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import arith, days, i18n, links, listkinds, log, stages
 from .listkinds import KINDS
-from .patterns import lazy
+from .patterns import later, lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, SUPERSEDED, Claim, State, same_value
 from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
+compare = later("compare")
 
 QUOTE, SPENT, SPLIT, PLAN, TABLE = "quote", "spent", "split", "plan", "table"
 MAX_ITEMS = 40
@@ -168,8 +169,10 @@ class ListSkill(SpecSkill):
         return {i: str(c.value) for i, c in got.items() if c is not None and c.value}
 
     def _shape(self, state: State) -> List[str]:
-        return [f for i, _ in self.items for f in "quadgwpoy" if state.get(f"{self._prefix}{f}{i}") is not None] + [
-            f"{c.id}={c.value}" for c in state if c.id.startswith(self._prefix + "c") and "#" not in c.id or c.id == self._prefix + "budget" and c.status != SUPERSEDED] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
+        p, held = self._prefix, state.claims
+        return [f for i, _ in self.items for f in "quadgwpoy" if f"{p}{f}{i}" in held] + [
+            f"{c.id}={c.value}" for cid, c in held.items() if cid.startswith(p) and (
+                cid.startswith(p + "c") and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         p, kind = self._prefix, self.kind
@@ -260,9 +263,11 @@ class ListSkill(SpecSkill):
             for i, name in self.items:
                 for j, of in self.criteria:
                     label = f"{name} {of}"
+                    if self.kind == listkinds.COMPARE and state.get(f"{p}v{i}x{j}") is None:
+                        continue
                     inputs.append({"id": f"{p}v{i}x{j}", "type": ASSUMPTION, "label": _t(label, label), "parse": "number", "keywords": [label.lower().translate(_NOT_DIGITS)], "min": 0})
                     values["v"].append(f"{p}v{i}x{j}")
-            for j, of in self.criteria:
+            for j, of in self.criteria if self.kind != listkinds.COMPARE else ():
                 inputs.append({"id": f"{p}w{j}", "type": ASSUMPTION, "label": {k: f"{of} {w}" for k, w in kind.words["w"].items()}, "parse": "number", "unit": "%",
                                "keywords": [f"{of} {w}".lower() for w in kind.words["w"].values()] + [of.lower()], "min": 0, "max": 1000})
                 values["w"].append(f"{p}w{j}")
@@ -280,10 +285,14 @@ class ListSkill(SpecSkill):
                     if f == "w" and self.kind in (listkinds.WEIGHTED, listkinds.RISK):
                         more["unit"] = "%"
                     values[f].append(ask(f, i, name, **more))
+        got = {i: f"{p}got{i}" for i, _ in self.items if state.get(f"{p}got{i}") is not None and state.get(f"{p}got{i}").status == CONFIRMED}
+        for i, name in self.items:
+            if i in got:
+                inputs.append({"id": got[i], "type": ASSUMPTION, "label": _t(f"{name} bought", f"{name} 구입"), "parse": "choice", "options": [str(state.get(got[i]).value)]})
         if self.kind == listkinds.SUBS:
             self._of_budget(state, inputs, make)
         kind.build(listkinds.Build(self.items, values, lambda cid, label, deps, value, type_=FINDING: make(cid, label, deps, value, type_), self.criteria,
-                                   [str(c.value) if c is not None else "" for i, _ in self.items for c in [state.get(f"{p}y{i}")]], base.value if base is not None else 1))
+                                   str(state.get(p + "units").value).split(", ") if self.kind == listkinds.COMPARE and state.get(p + "units") is not None else [str(c.value) if c is not None else "" for i, _ in self.items for c in [state.get(f"{p}y{i}")]], base.value if base is not None else 1, got))
 
     def _sums(self, state: State, make: Any) -> None:
         """One claim for each category: the sum of its items, built on them and on what puts them there."""
@@ -375,6 +384,8 @@ class ListSkill(SpecSkill):
                 continue
             out.append(f"{name} {listkinds.KINDS[self.kind].words['w']['ko']}" if weights or not vendor else f"{vendor} {name}")
         rest = "".join(out) + text[last:]
+        if self.kind == listkinds.COMPARE:
+            return rest
         return re.sub(r"^\W*(?:가중치|비중|weights?)(?:을|를|은|는)?\s*", "", rest) if weights else rest
 
     @property
@@ -414,6 +425,8 @@ class ListSkill(SpecSkill):
     def names(self, cid: str) -> List[str]:
         if cid == self._prefix + "items":
             return ["항목", "items"]
+        if not cid.startswith(self._prefix) and cid not in self.work and cid not in self._items:
+            return []   # a claim of other work: a long conversation has many
         out = super().names(cid)
         if cid == self._prefix + "total" and self.kind in KINDS:
             out = [*out, *(w for w in ("합계", "총액", "총합", "total") if w not in out)]
@@ -666,6 +679,14 @@ def _body(text: str) -> Tuple[str, str]:
     return ("split" if re.search(r"냈|썼|\bpaid\b", t) and re.search(r"나눠|나누|정산|더치|\bsplit\b|\bsettle\b|\bevenly\b", t) else ""), text
 
 
+_MAY_COMPARE = lazy(r"비교|compar|\bvs\b|better|should i|나아|낫|좋|괜찮|추천|골라|선택", re.IGNORECASE)
+
+
+def compared(text: str) -> Any:
+    """The table of options a message begins (goa.compare), or None."""
+    return compare.read(text) if _MAY_COMPARE.search(text) else None
+
+
 def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]:
     """The list a message begins, or None when it begins none. `known` are the words a spec that owns the message has for
     its own inputs: "견적서: 수량 20개, 단가 15000원" is a quote of one item, which that spec makes."""
@@ -677,6 +698,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     got = _read_kind(head, body, known)
     if got is not None:
         return got
+    table = compared(text)
+    if table is not None:
+        return Read(listkinds.COMPARE, [Item(x) for x in table.options], {}, [], listkinds.Card(table.options, table.criteria, table.values, table.units))
     kind = next((k for k, pat in _KINDS if pat.search(head)), "")
     if not kind or _OTHER_WORK.search(head):
         return None
@@ -744,9 +768,13 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
 
 def _read_kind(head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     """A list of one of the kinds of `listkinds`, or None."""
-    kind = next((k for k, v in KINDS.items() if head and v.head.search(head)), "")
-    if not kind or re.search(r"[?？]|얼마|몇 ", body):
+    kinds = [k for k, v in KINDS.items() if head and v.head.search(head)]
+    if not kinds or re.search(r"[?？]|얼마|몇 ", body):
         return None
+    return next((r for r in (_of_kind_read(k, head, body, known) for k in kinds[:3]) if r is not None), None)
+
+
+def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     parts = [p.strip() for p in _PART.split(body) if p and p.strip()]
     if kind == listkinds.CARD:
         card = listkinds.card(parts)
@@ -765,6 +793,8 @@ def _read_kind(head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     if kind == listkinds.SIZES and items:  # grams cannot be compared with pieces
         unread += [x.name for x in items if x.y != items[0].y]
         items = [x for x in items if x.y == items[0].y]
+    if kind in (listkinds.MEALS, listkinds.WORKOUT) and any(x.y != items[0].y for x in items) or kind == listkinds.SHOPPING and unread:
+        return None  # minutes and kilometres make no sum; a list with prices is one of what was spent
     if len(items) < KINDS[kind].least or len(unread) >= len(items) or any(x.name.lower() == k.lower() for x in items for k in known):
         return None
     if kind == listkinds.LEDGER and not any(listkinds.income(x.name) for x in items):
@@ -783,6 +813,10 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
         out.append(Claim(name + ".crit", CONSTRAINT, ", ".join(r.card.criteria), req, label="평가 기준" if ko else "criteria"))
         for i, vendor in enumerate(r.card.vendors, 1):
             out += [Claim(f"{name}.v{i}x{j}", ASSUMPTION, v, req, label=f"{vendor} {of}") for j, (of, v) in enumerate(zip(r.card.criteria, r.card.values[i - 1]), 1)]
+        if r.kind == listkinds.COMPARE:
+            out = [c for c in out if c.value is not None]
+            out.append(Claim(name + ".units", CONSTRAINT, ", ".join(r.card.weights), req, label="단위" if ko else "units"))
+            return out
         word = KINDS[r.kind].words["w"]["ko" if ko else "en"]
         out += [Claim(f"{name}.w{j}", ASSUMPTION, w, req, label=f"{of} {word}") for j, (of, w) in enumerate(zip(r.card.criteria, r.card.weights), 1)]
     if r.kind == listkinds.RECIPE:

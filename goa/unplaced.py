@@ -21,6 +21,9 @@ _WAGE = lazy(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wag
                    rf"|(?<!\d)₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
 _WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?<!\d)(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?<!\d)(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
 
+# "하루 8시간, 22일": the hours of a month, said by the day
+_DAYS = lazy(rf"(?:하루(?:에)?|일일|매일)\s?(?P<h>{_NUM})\s?시간(?:씩|\s?근무)?[\s,]{{1,4}}(?:한 ?달에?\s?|월\s?)?(?P<d>{_NUM})\s?일(?:\s?(?:근무|일함|일하고|일하면))?|(?<!\d)(?P<h2>{_NUM})\s?hours? (?:a|per) day,?\s(?:for )?(?P<d2>{_NUM})\s?days?(?: a month)?", re.IGNORECASE)
+
 
 class Prepared(NamedTuple):
     text: str
@@ -81,7 +84,34 @@ def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
     return " ".join(_ABROAD.sub(won, left).split()), notes
 
 
-def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
+# "수량을 8에서 12로 바꿔줘", "change the quantity from 8 to 12": what it was is no value to read
+_FROM_KO = lazy(r"(?<![\d.,월~-])\d[\d,.]{0,15}\s?(?:천만|백만|십만|만|천|억)?\s?(?:개월|시간|원|개|명|장|대|권|%|년|일)?에서\s{1,3}(?=\d[^\n?？]{0,16}?(?:으로|로)\s{0,3}(?:바꿔|바꾸|변경|수정|고쳐|정정))")
+_FROM_EN = lazy(r"(?P<head>\b(?:change|update|set|move|raise|lower|increase|reduce) (?:the |my )?[a-z][a-z ]{1,30}?) from [₩$€]?\d[\d,.]{0,15}%?(?: (?!to\b)[a-z]{1,8})? to\b", re.IGNORECASE)
+CODES = {"달러": "USD", "유로": "EUR", "엔": "JPY", "위안": "CNY", "파운드": "GBP"}
+
+
+def _abroad(text: str, keeps: Callable[[str, bool], bool]) -> str:
+    """"단가 15달러" of work that keeps a currency of its own: the amounts as they are, and the currency beside them. With
+    amounts of two currencies, or a question, the text stays: nothing is changed into another currency without a rate."""
+    found = list(_ABROAD.finditer(text))
+    won = bool(re.search(r"\d\s?(?:천|만|억)?\s?(?:원|won\b|krw\b)|₩", text, re.IGNORECASE))
+    names = {currency(m.group("s") or m.group("c")) for m in found}
+    if len(names) > 1 or bool(names) == won or rate_in(text)[0] or not keeps(text, won):
+        return text
+    if won:
+        return text + " (통화 KRW)"
+    ko = re.search(r"[가-힣]", text)
+
+    def plain(m: "re.Match[str]") -> str:
+        n = m.group("n") or m.group("n2")
+        k = m.group("k") or m.group("k2") or ""
+        if k.lower() == "k":
+            n, k = i18n.number(float(n.replace(",", "")) * 1000), ""
+        return n + k + ("원" if ko else " won")
+    return _ABROAD.sub(plain, text) + f" (통화 {CODES[names.pop()]})"
+
+
+def prepare(text: str, lang: str, pays: Callable[[str, int], bool], keeps: Callable[[str, bool], bool] = lambda t, won: False) -> Prepared:
     """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether
     the wage at a place of the message is of a payslip."""
     ko = i18n.template_lang(lang) == "ko"
@@ -91,13 +121,22 @@ def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
         notes.append(f"‘{said}’은 {meant}원으로 읽었습니다." if ko else f"I read “{said}” as {meant} won.")
     out, more = _in_won(out, ko)
     notes += more
+    out = _FROM_KO.sub("", _FROM_EN.sub(r"\g<head> to", out))
+    out = _abroad(out, keeps)
     wage = _WAGE.search(out)
-    if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out, wage.start()):
+    if not wage or not pays(out, wage.start()):
+        return Prepared(out, notes)
+    week, by_day = _WEEK.search(out), _DAYS.search(out)
+    if not week and not by_day and re.search(r"얼마|몇|how much|what", out, re.IGNORECASE):
         return Prepared(out, notes)
     n = float((wage.group("n") or wage.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((wage.group("k") or "").lower(), 1)
     if not n <= MAX_WON:
         return Prepared(out, notes)
-    week = _WEEK.search(out)
+    if by_day:
+        h, d = (float(x.replace(",", "")) for x in (by_day.group("h") or by_day.group("h2"), by_day.group("d") or by_day.group("d2")))
+        if not (0 < h <= 24 and 0 < d <= 31):
+            return Prepared(out, notes)
+        return _by_day(out, wage, by_day, n, h, d, notes, ko)
     hours = float(next(g for g in week.groups() if g).replace(",", "")) if week else 40.0
     month = _month_hours(hours)
     base = round(n * month)
@@ -116,6 +155,20 @@ def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
         note = f"I took {said} won an hour over {month} paid hours a month ({at} hours a week) as a base pay of {pay} won."
         if hours > 40:
             note += " Hours over 40 a week are not in it: tell me the overtime hours."
+    return Prepared(out, [*notes, note])
+
+
+def _by_day(out: str, wage: "re.Match[str]", days: "re.Match[str]", n: float, h: float, d: float, notes: List[str], ko: bool) -> Prepared:
+    """The base pay of so many hours a day for so many days of a month, without the paid holiday of a week."""
+    base, hours = round(n * h * d), i18n.number(round(h * d, 2))
+    out = out[:days.start()] + " " * (days.end() - days.start()) + out[days.end():]
+    korean = re.search(r"[가-힣]", out)
+    out = out[:wage.start()] + (f"기본급{wage.group('josa') or ' '}{base}원" if korean else f"base pay{wage.group('josa') or ' '}{base} won") + out[wage.end():]
+    out = re.sub(r"(?:\s*,)+(\s*,|\s*$)", r"\1", out)
+    said, pay = i18n.number(round(n, 2)), i18n.number(base)
+    _log.info("an hourly wage of %s is read as a base pay of %s over %s hours", said, pay, hours)
+    note = (f"시급 {said}원에 하루 {h:g}시간씩 {d:g}일, 모두 {hours}시간을 곱해 기본급 {pay}원으로 계산했습니다. 주휴수당은 넣지 않았습니다." if ko else
+            f"I took {said} won an hour for {h:g} hours a day over {d:g} days, {hours} hours in all, as a base pay of {pay} won, with no paid weekly holiday in it.")
     return Prepared(out, [*notes, note])
 
 
@@ -144,6 +197,7 @@ def strangers(t: str, known: Iterable[str], read: Callable[[str], Set[str]]) -> 
     all_ = None
     for a, b in zip(spots, spots[1:]):
         part = re.sub(_CUT.pattern + "$", "", t[a:b])
+        part = re.sub(r"\s+", " ", part)
         m = _GIVES.match(part) or _GIVES_EN.match(part)
         if not m:
             continue

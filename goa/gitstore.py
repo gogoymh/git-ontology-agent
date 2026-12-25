@@ -958,8 +958,18 @@ class Repo:
 
     def _loose(self, sha: str) -> Optional[Tuple[str, bytes]]:
         try:
-            with open(os.path.join(self._gitdir, "objects", sha[:2], sha[2:]), "rb") as f:
-                raw = zlib.decompress(f.read())
+            fd = os.open(f"{self._gitdir}/objects/{sha[:2]}/{sha[2:]}", os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            try:   # read from the descriptor: opening a long conversation reads many, each a few hundred bytes
+                size = os.fstat(fd).st_size
+                packed = os.read(fd, size)
+                while len(packed) < size:
+                    more = os.read(fd, size - len(packed))
+                    if not more:
+                        break
+                    packed += more
+            finally:
+                os.close(fd)
+            raw = zlib.decompress(packed)
             head, _, data = raw.partition(b"\0")
             kind, _, size = head.partition(b" ")
             if size.isdigit() and int(size) == len(data):
@@ -967,6 +977,10 @@ class Repo:
         except (OSError, zlib.error, UnicodeDecodeError):
             pass
         return None
+
+    def _has_packed(self, raw: bytes) -> bool:
+        """Whether a pack mapped now holds the object `raw`."""
+        return self._packs is not None and self._packs._find(raw) is not None
 
     def _from_pack(self, sha: str, rescan: bool = True) -> Optional[Tuple[str, bytes]]:
         """A packed object read by Python; None hands it on (not packed here, or a pack we do not read).
@@ -1006,20 +1020,20 @@ class Repo:
         """(tree, parents, committer time, message) of a commit; commits never change, so kept by sha."""
         info = self._commits.get(sha)
         if info is None:
-            kind, data = self._object(sha)
-            if kind != "commit":
-                raise RuntimeError(f"{sha} is a {kind}, not a commit")
+            data = self._packs.commit(bytes.fromhex(sha)) if self._depth and self._packs is not None else None
+            if data is None:
+                kind, data = self._object(sha)
+                if kind != "commit":
+                    raise RuntimeError(f"{sha} is a {kind}, not a commit")
             head, _, msg = data.partition(b"\n\n")
-            tree, parents, when = "", [], 0
-            for line in head.split(b"\n"):
-                key, _, val = line.partition(b" ")
-                if key == b"tree":
-                    tree = val.decode("ascii")
-                elif key == b"parent":
-                    parents.append(val.decode("ascii"))
-                elif key == b"committer":
-                    stamp = val.rsplit(b" ", 2)
-                    when = int(stamp[1]) if len(stamp) == 3 and stamp[1].isdigit() else 0
+            # git writes the tree first, then each parent, then the author and the committer
+            tree, parents, when, at = head[5:45].decode("ascii") if head.startswith(b"tree ") else "", [], 0, 46
+            while head.startswith(b"parent ", at):
+                parents.append(head[at + 7:at + 47].decode("ascii"))
+                at += 48
+            stamp = head[head.find(b"\ncommitter ", at - 1) + 1:].partition(b"\n")[0].rsplit(b" ", 2)
+            if len(stamp) == 3 and stamp[0].startswith(b"committer ") and stamp[1].isdigit():
+                when = int(stamp[1])
             if sha in self._grafts:
                 parents = self._grafts[sha]
             info = (tree, tuple(parents), when, msg.decode("utf-8", "replace"))

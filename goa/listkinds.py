@@ -6,6 +6,8 @@ prices by size.
     가계부: 수입 300만원, 월세 50만원               학점 계산: 국어 3학점 4.5, 수학 3학점 4.0
     현금흐름: 1월 +100, 2월 -50                     평가표: A업체 가격 7점 품질 9점, 가중치 가격 60% 품질 40%
     레시피 4인분: 밀가루 200g, 계란 2개            위험 목록: 일정 지연 확률 30% 피해 1000만원, ...
+    장보기 목록: 우유 2개, 계란 30개               월 매출: 1월 100만원, 2월 120만원
+    식단: 아침 400kcal, 점심 700kcal               운동 기록: 월 5km, 수 7km
     목표: 매출 목표 10억 현재 6억                    단위 가격 비교: A 500g 6000원, B 800g 8800원
 
 A kind is one row of `KINDS`: how its head is called, which values an item has, and the claims computed from them. Reading,
@@ -17,10 +19,12 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import arith, i18n
 from .ontology import DECISION, FINDING
-from .patterns import lazy
+from .patterns import later, lazy
 from .specskill import EXTRA
 
+compare = later("compare")
 SCORE, STOCK, VOTE, LEDGER, GPA, WEIGHTED, FLOW, CARD = "score", "stock", "vote", "ledger", "gpa", "weighted", "flow", "card"
+SHOPPING, SERIES, MEALS, WORKOUT, COMPARE = "shopping", "series", "meals", "workout", "compare"
 RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES = "recipe", "portfolio", "subscriptions", "risk", "agenda", "roster", "goal", "cost", "sizes"
 _INCOME = lazy(r"수입|월급|급여|봉급|보너스|상여|용돈|이자 ?소득|매출|환급|연금|\b(?:income|salary|wages?|pay|paycheck|bonus|revenue|pension|refund)\b", re.IGNORECASE)
 
@@ -72,6 +76,7 @@ class Build(NamedTuple):
     criteria: List[Tuple[int, str]]  # of a scorecard
     units: List[str]                 # what each item is counted in: "g", "개"
     base: Any = 1                    # how many servings the amounts of a recipe are for
+    got: Any = {}                    # item number -> the claim that says it was bought
 
 
 def _ref(cid: str) -> Dict[str, str]:
@@ -214,6 +219,25 @@ def _sizes(b: Build) -> None:
         "best": {"cheapest": _pairs(b, done)}, "rows": _rows(b, done)}}, DECISION)
 
 
+def _shopping(b: Build) -> None:
+    left = [(name, x, u) for (i, name), x, u in zip(b.items, b.values["a"], b.units) if i not in b.got]
+    text = _t("left to buy: {rows}", "살 것 {rows}") if left else _t("everything is bought", "모두 샀음")
+    b.make("summary", _t("left to buy", "남은 것"), [*b.values["a"], *b.got.values()], {"format": text, "args": {"rows": {"listed": [[name, _ref(x), u] for name, x, u in left]}} if left else {}}, DECISION)
+
+
+def _series(b: Build) -> None:
+    a = b.values["a"]
+    total = b.make("total", _t("total", "합계"), a, _sum(a))
+    mean = b.make("mean", _t("average", "평균"), [total], {"round": [{"div": [_ref(total), len(a)]}, 2]})
+    b.make("summary", _t("summary", "요약"), [total, mean], {"format": _t("{total} in all, {mean} on average", "합계 {total}, 평균 {mean}"), "args": {"total": _ref(total), "mean": _ref(mean)}}, DECISION)
+
+
+def _measured(b: Build) -> None:
+    a = b.values["a"]
+    total = b.make("total", _t("total", "합계"), a, _sum(a))
+    b.make("summary", _t("summary", "요약"), [total, *a], {"format": _t("{total}" + b.units[0] + " in all: {rows}", "모두 {total}" + b.units[0] + ": {rows}"), "args": {"total": _ref(total), "rows": _rows(b, a, b.units)}}, DECISION)
+
+
 def _plain(name: str) -> str:
     return name.replace("{", "").replace("}", "")
 
@@ -255,6 +279,11 @@ KINDS: Dict[str, Kind] = {
     GOAL: Kind(_t("goals", "목표"), ["목표 목록", "달성률", "goals"], lazy(r"^\W*(?:[가-힣]+ )?목표(?: ?(?:목록|현황|관리))?\s*$|\b(?:goals|targets|okrs?)\s*$"), "ga", {"g": _t("target", "목표"), "a": _t("now", "현재")}, _t("%", "%"), 0, _goals, ranked=True, each=True, least=1),
     COST: Kind(_t("cost sheet", "원가표"), ["원가표", "원가", "cost sheet"], lazy(r"원가 ?(?:표|목록|구성|내역)|\bcost (?:sheet|breakdown)\b"), "a", {"a": _t("cost", "비용")}, _NONE, 0, _costs),
     SIZES: Kind(_t("unit prices", "단위 가격 비교"), ["단위 가격", "unit prices"], lazy(r"(?:단위|용량|그램|무게)(?:당|별)? ?(?:가격|단가)|\bunit prices?\b|\bprice per (?:gram|unit|size)\b"), "gw", {"g": _t("price", "가격"), "w": _t("size", "용량"), "y": _t("unit", "단위")}, _NONE, 0, _sizes, each=True),
+    SHOPPING: Kind(_t("shopping list", "장보기 목록"), ["장보기", "쇼핑", "shopping"], lazy(r"장 ?보기|장 ?볼|쇼핑 ?(?:목록|리스트)|살 ?(?:것|거)|\b(?:shopping|grocery|groceries)\b"), "a", {"a": _t("quantity", "수량"), "y": _t("unit", "단위")}, _NONE, 0, _shopping, moves=True),
+    SERIES: Kind(_t("figures by period", "기간별 기록"), ["매출", "월별", "추세", "sales", "revenue"], lazy(r"매출|판매|방문자|가입자|이용자|주문|실적|월별|분기별|연도별|주별|일별|\b(?:sales|revenue|visitors|signups|users|orders|by (?:month|quarter|year|week|day))\b"), "a", {"a": _t("amount", "금액")}, _NONE, 0, _series),
+    MEALS: Kind(_t("meals", "식단"), ["식단", "칼로리", "열량", "calories", "meals"], lazy(r"식단|칼로리|열량|먹은 ?(?:것|거)|\b(?:meals?|calories|food log|diet)\b"), "a", {"a": _t("calories", "열량"), "y": _t("unit", "단위")}, _t(" kcal", "kcal"), 0, _measured),
+    WORKOUT: Kind(_t("workout log", "운동 기록"), ["운동", "러닝", "달리기", "workout", "running"], lazy(r"운동|러닝|달리기|걷기|수영|자전거|\b(?:workouts?|runs?|running|exercise|walks?|walking|swimming|cycling)\b"), "a", {"a": _t("amount", "운동량"), "y": _t("unit", "단위")}, _NONE, 0, _measured),
+    COMPARE: Kind(_t("comparison", "비교표"), ["비교", "비교표", "comparison"], lazy(r"(?!)"), "v", {"v": _t("value", "값")}, _NONE, None, lambda *args: compare.build(*args)),
 }
 
 # --- reading an item --------------------------------------------------------------------------------------------------------------
@@ -284,6 +313,9 @@ _LONG = lazy(r"^(?P<name>[^\d:：]{1,30}?)\s*[:：]?\s*(?:(?P<h>\d{1,2}(?:\.\d)?
 _WHO = lazy(r"^(?P<name>(?:[월화수목금토일](?:요일)?|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|오전|오후|저녁|야간|주간|새벽|아침|점심|낮|밤|morning|afternoon|evening|night|\d{1,2}/\d{1,2}|\d{1,2}월 ?\d{1,2}일)(?:\s(?:오전|오후|저녁|야간|주간|새벽|아침|점심|낮|밤|morning|afternoon|evening|night))?)\s*[:：=]?\s+(?P<p>[^\d,:：]{1,40})$", re.IGNORECASE)
 _YEARLY = lazy(r"\s*\(?(?:연간?|매년|1년에?|yearly|annual(?:ly)?|per year|a year)\)?\s*$", re.IGNORECASE)
 _SERVES = lazy(r"(?P<n>\d{1,4})\s?(?:인분|명분|명|사람|servings?|people|persons?)|\b(?:for|serves)\s(?P<en>\d{1,4})\b", re.IGNORECASE)
+_PERIOD = lazy(r"^(?:\d{1,2}월|\d분기|\d{2,4}년?|\d{1,2}주차?|\d{1,2}일|[월화수목금토일](?:요일)?|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*|q[1-4]|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|week \d+)$", re.IGNORECASE)
+_UNIT_OF = {MEALS: lazy(r"^(?:k?cal|kcal|칼로리|킬로칼로리|calories)$"), WORKOUT: lazy(r"^(?:km|m|k|분|시간|회|세트|보|걸음|바퀴|킬로|킬로미터|miles?|mi|min|mins|minutes|hours?|h|reps?|sets?|steps?|laps?)$")}
+_PLAIN_ITEM = lazy(r"^[^\d:：₩$?？]{1,30}$")
 NEW = (RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES)
 
 
@@ -303,8 +335,10 @@ def _count(text: str) -> Any:
 
 def _entry_of(part: str, kind: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     """One item of a kind whose items say more than a name and a number."""
-    pat = {RISK: _CHANCE, GOAL: _AIM, AGENDA: _LONG, ROSTER: _WHO, SIZES: _SIZE, RECIPE: _MEASURE}[kind]
-    m = pat.match(part) or (_MEASURE_FIRST.match(part) if kind == RECIPE else None)
+    pat = {RISK: _CHANCE, GOAL: _AIM, AGENDA: _LONG, ROSTER: _WHO, SIZES: _SIZE}.get(kind, _MEASURE)
+    m = pat.match(part) or (_MEASURE_FIRST.match(part) if kind in (RECIPE, SHOPPING) else None)
+    if not m and kind == SHOPPING and _PLAIN_ITEM.match(part):   # "우유, 계란": one of each
+        return " ".join(part.split()), {"a": 1, "y": ""}
     if not m or kind != ROSTER and not re.search(r"[^\W\d_]", m.group("name")):
         return None
     name = " ".join(m.group("name").split())
@@ -320,6 +354,11 @@ def _entry_of(part: str, kind: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     unit = (m.group("unit") or "").lower()
     if kind == RECIPE:
         return name, {"a": _count(m.group("n")), "y": unit}
+    if kind == SHOPPING:
+        return None if re.fullmatch(r"[천만억]?원.*|won|krw|dollars?|usd", unit) else (name, {"a": _count(m.group("n")), "y": unit})
+    if kind in _UNIT_OF:
+        name = name[:1] if re.fullmatch(r"[월화수목금토일]요일", name) else name
+        return (name, {"a": _count(m.group("n")), "y": {"칼로리": "kcal", "cal": "kcal", "calories": "kcal"}.get(unit, unit)}) if _UNIT_OF[kind].match(unit) else None
     unit, times = _SCALE.get(unit, (unit, 1))
     size = number(m.group("w")) * times
     return (name, {"g": number(m.group("g")), "w": int(size) if float(size).is_integer() else size, "y": unit}) if size else None
@@ -328,7 +367,7 @@ def _entry_of(part: str, kind: str) -> Optional[Tuple[str, Dict[str, Any]]]:
 def entry(part: str, kind: str, count: int) -> Optional[Tuple[str, Dict[str, Any]]]:
     """(name, field -> value) of one item; `count` is how many come before it, for one without a name."""
     part = part.strip(" \t.。!~•·").strip()
-    if kind in (RISK, GOAL, AGENDA, ROSTER, SIZES, RECIPE):
+    if kind in (RISK, GOAL, AGENDA, ROSTER, SIZES, RECIPE, SHOPPING, MEALS, WORKOUT):
         return _entry_of(part, kind)
     if kind == GPA:
         m = _CREDIT.match(part) or _CREDIT_AFTER.match(part)
@@ -346,6 +385,8 @@ def entry(part: str, kind: str, count: int) -> Optional[Tuple[str, Dict[str, Any
     if not m or not re.search(r"[^\W\d_]", m.group("name")):
         return None
     if m.group("sign") in ("-", "−") and KINDS[kind].low is not None:
+        return None
+    if kind == SERIES and not _PERIOD.match(" ".join(m.group("name").split())):
         return None
     x = number(m.group("n"))
     if kind == SUBS and _YEARLY.search(m.group("name")):  # paid once a year: what a month of it costs

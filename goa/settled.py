@@ -17,8 +17,8 @@ from .skills import _QUESTION, _TELL, Skill
 _log = log.get("settled")
 
 # The message says it changes a value, so an unnamed or owned one is a correction and not a request of its own.
-CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가"
-                    r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bcut\b|\badd\b"
+CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가|\d\s?[가-힣]{0,3} ?더 ?필요(?:해|하다|합니다)"
+                    r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bbump\b|\bcut\b|\badd\b"
                     r"|\b(?:take|knock)\b[^.,;]{0,24}\boff\b|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
                     r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
 # "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
@@ -71,7 +71,21 @@ def another(text: str, skill: Skill) -> bool:
 
 
 def owners(skills: Iterable[Skill], text: str) -> List[Skill]:
-    return [s for s in skills if not s.fallback and s.owns(text)]
+    own = [s for s in skills if not s.fallback and s.owns(text)]
+    if len(own) < 2 or not re.search(r"\d", text) or not _HEAD.match(text):
+        return own
+    # "구독 손익분기: ..., 서버비 월 500만원": the word for other work is the name of a value of the work the message is headed by
+    t, head = text.lower(), _HEAD.match(text).group(1)  # type: ignore[union-attr]
+    first = [s for s in own if s.owns(head) and hasattr(s, "read_within")]
+    if len(first) != 1:
+        return own
+    spans = first[0].read_within(text)  # type: ignore[attr-defined]
+    inside = lambda m: any(a <= m.start() and m.end() <= b for a, b in spans)  # noqa: E731
+    return [s for s in own if s is first[0] or not hasattr(s, "triggers") or not all(
+        inside(m) for w in s.triggers for m in re.finditer(re.escape(w), t))]  # type: ignore[attr-defined]
+
+
+_HEAD = lazy(r"^\W*([^:：\n]{1,40})[:：]")
 
 
 def _live(state: State) -> List[Claim]:
@@ -198,7 +212,9 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
         if refused and not claims and blamed and not own:
             out.append(Reading(s, claims, refused))  # "할인을 0.15로 해줘": said of an input main has, to be asked about
             continue
-        if not change and (_MAKES.search(t) or not said & there) and not (there and _ONLY_AMOUNT.match(t)):
+        # "배송비 5000원 추가해줘": an input the work can do without, given at last
+        late = {c.id for c in claims if c.id in said and "default" not in getattr(s, "_items", {}).get(c.id, {"default": 0}) and state.get(c.id) is None}
+        if not change and not late and (_MAKES.search(t) or not said & there) and not (there and _ONLY_AMOUNT.match(t)):
             continue
         if claims and not (said or there or _CHANGES_IT.search(t)):
             continue
@@ -209,6 +225,9 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
                                      for n in r.skill.names(i["id"]))] or out
         said = {s.name for s in named(text, [r.skill for r in out], state)}
         out = [r for r in out if r.skill.name in said] or out
+    if len(out) == 1 and out[0].claims:   # what the message says besides, and no input took, is said to be left out
+        r = out[0]
+        out = [r._replace(refused=[*r.refused, *getattr(r.skill, "left_out", lambda *_: [])(text, r.claims)])]
     if not out and _BARE_CHANGE.match(t):
         out = [Reading(s, [], asked) for s in held for asked in [getattr(s, "unplaced", lambda *_: [])(text, state)] if asked][-1:]
     return out

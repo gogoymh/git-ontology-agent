@@ -3,7 +3,7 @@
   "title": {"en": "Event preparation", "ko": "행사 준비"},
   "triggers": ["event", "workshop", "offsite", "행사", "워크숍"],
   "inputs": [
-    {"id": "event.guests", "type": "Constraint", "label": {"en": "guests", "ko": "참석 인원"}, "default": 40,
+    {"id": "event.guests", "units": ["명", "people"], "ways": ["heads"], "type": "Constraint", "label": {"en": "guests", "ko": "참석 인원"}, "default": 40,
      "parse": "number", "keywords": ["guests", "guest", "people", "attendees", "명", "인원"], "min": 1, "max": 100000},
     {"id": "event.venue", "type": "Assumption", "label": {"en": "venue", "ko": "장소"}, "default": "Hall A",
      "parse": "choice", "options": ["Hall A", "Rooftop", "Online"], "option_names": {"ko": {"Hall A": "A홀", "Rooftop": "루프톱", "Online": "온라인"}}},

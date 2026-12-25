@@ -331,6 +331,12 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Quote for Acme: 10 units at 10,000 won each", then "What is the total of the Acme quote?" | a piece of work is called by the name you gave it |
 | A pasted mail: "> Change the quantity to 50" | pasted text is no order: it says what the mail asks for and waits for "Apply it" |
 | "We might change the quantity to 30 later", "My payroll was late this month" | no value is stored and no work is made up for something only mentioned |
+| "BMI 92 kg 188 cm", "Travel time: 150 miles at 60 mph" | values are read by their unit; a number no input clearly takes is asked about, and nothing is confirmed on a default in its place |
+| "Change the quantity to 12, the price to 20,000, and tell me the total" | both changes in one correction commit, then the total |
+| "Split it between 5 people", "What if I pay it over 4 months?", "How much more is it if I order 12?" | worked out from the stored total; nothing is stored |
+| "Double check that" | everything is worked out again from its inputs, with each formula |
+| "Quote: 20 units at $15 each" | stays in dollars, $330 with VAT; currencies are mixed only at a rate you give |
+| "Which is cheaper, 3 kg for 12000 or 5 kg for 18000?" | the price per unit of each, answered on the spot |
 | "What is the margin if I buy at 3000 and sell at 10000?", "Solve 2x + 5 = 17", "What time is it in London when it is 9 am in Seoul on 2026-07-01?" | 70%; x = 6; 1:00 AM, summer time included |
 
 **Lists of named items** · each item has claims of its own, so changing one recomputes that item and the totals only
@@ -350,6 +356,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Recipe for 4: flour 200 g, sugar 100 g, eggs 2", then "Make it for 6" | 300 g, 150 g and 3 eggs |
 | "Expenses: lunch 12000, taxi 8500", then "The budget is 30000" | 9,500 left, worked out again with every change |
 | "Agenda: budget 20 minutes, hiring 30 minutes", "Subscriptions: Netflix 17000, YouTube 14900", "Portfolio: stocks 6000000, bonds 3000000, cash 1000000" | "If we start at 10 am, when does it end?" answers 10:50; ₩382,800 a year; 60%, 30% and 10%. Risks, rosters, goals, cost sheets, unit prices and checklists work the same way |
+| "Laptop comparison: Alto price 1500000 weight 1.4 kg, Brio price 1200000 weight 1.9 kg" | a table with one claim per cell; "Which one is the lightest?" answers Alto |
+| "Show it as a bar chart" | a text chart at most 60 columns wide |
 | "To-do: write the report, send the mail", then "Write the report is done" | a to-do list for this conversation; done is a commit |
 
 A conversation whose Git files got damaged opens at its newest readable state, puts the damaged files aside and tells you which requests were lost.
@@ -378,7 +386,7 @@ Two `goa ask` runs, or `goa serve` and `goa ask`, can share one conversation: ev
 
 ### Declarative skills
 
-A new offline domain is one JSON file: the claims, what each `depends_on`, and how its value is computed from a small fixed set of operations (`ref`, `sum`, `mul`, `sub`, `div`, `pow`, `ceil`, `round`, `min`, `max`, `count`, `filter`, `join`, `lookup`, `lte`, `gte`, `eq`, `if`, `format`). No `eval`, no Python. Routing, corrections, partial recomputation and the 3-way merge work as for the built-in skills.
+A new offline domain is one JSON file: the claims, what each `depends_on`, and how its value is computed from a small fixed set of operations (`ref`, `sum`, `mul`, `sub`, `div`, `pow`, `ceil`, `round`, `money`, `min`, `max`, `count`, `filter`, `join`, `lookup`, `lte`, `gte`, `eq`, `if`, `format`). No `eval`, no Python. Routing, corrections, partial recomputation and the 3-way merge work as for the built-in skills.
 
 ```json
 {

@@ -74,7 +74,7 @@ class Ranges(unittest.TestCase):
 
     def test_values_out_of_range_are_said_and_never_used(self):
         for text in ("견적서: 수량 -5개, 단가 15000원", "견적서: 수량 3개, 단가 15000원, 할인 150%",
-                     "견적서: 수량 " + "9" * 400 + "개, 단가 15000원", "견적서: 수량 3개, 단가 $250"):
+                     "견적서: 수량 " + "9" * 400 + "개, 단가 15000원", "견적서: 수량 3개, 단가 $250, 배송비 3000원"):
             with self.subTest(text=text[:40]):
                 total, said = self.ask(text)
                 self.assertTrue(total is None or total.status != CONFIRMED, total)

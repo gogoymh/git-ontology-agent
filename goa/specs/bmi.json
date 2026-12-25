@@ -3,8 +3,8 @@
   "title": {"en": "BMI", "ko": "체질량지수"},
   "triggers": ["bmi", "body mass index", "체질량지수", "체질량"],
   "inputs": [
-    {"id": "bmi.height", "type": "Constraint", "label": {"en": "height (cm)", "ko": "키(cm)"}, "default": 170, "parse": "number", "keywords": ["height", "cm", "키", "신장"], "min": 50, "max": 350},
-    {"id": "bmi.weight", "type": "Constraint", "label": {"en": "weight (kg)", "ko": "몸무게(kg)"}, "default": 65, "parse": "number", "keywords": ["weight", "kg", "몸무게", "체중"], "min": 2, "max": 650}
+    {"id": "bmi.height", "units": ["cm", "센티", "센치", "센티미터"], "type": "Constraint", "label": {"en": "height (cm)", "ko": "키(cm)"}, "default": 170, "parse": "number", "keywords": ["height", "cm", "키", "신장"], "min": 50, "max": 350},
+    {"id": "bmi.weight", "units": ["kg", "킬로", "키로", "킬로그램"], "type": "Constraint", "label": {"en": "weight (kg)", "ko": "몸무게(kg)"}, "default": 65, "parse": "number", "keywords": ["weight", "kg", "몸무게", "체중"], "min": 2, "max": 650}
   ],
   "claims": [
     {"id": "bmi.square", "type": "Finding", "label": {"en": "height squared (m²)", "ko": "키의 제곱(m²)"}, "depends_on": ["bmi.height"], "value": {"round": [{"pow": [{"div": [{"ref": "bmi.height"}, 100]}, 2]}, 4]}},

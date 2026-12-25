@@ -3,8 +3,8 @@
   "title": {"en": "Fuel economy", "ko": "연비"},
   "triggers": ["fuel economy", "gas mileage", "fuel efficiency", "연비"],
   "inputs": [
-    {"id": "fuel.distance", "type": "Constraint", "label": {"en": "distance (km)", "ko": "주행 거리(km)"}, "default": 500, "parse": "number", "keywords": ["distance", "km", "주행 거리", "주행거리", "거리"], "min": 0, "max": 10000000},
-    {"id": "fuel.liters", "type": "Constraint", "label": {"en": "fuel used (L)", "ko": "주유량(L)"}, "default": 40, "parse": "number", "keywords": ["fuel used", "fuel", "liters", "litres", "주유량", "리터", "연료량"], "min": 0.1, "max": 1000000},
+    {"id": "fuel.distance", "units": ["km", "킬로미터", "킬로"], "type": "Constraint", "label": {"en": "distance (km)", "ko": "주행 거리(km)"}, "default": 500, "parse": "number", "keywords": ["distance", "km", "주행 거리", "주행거리", "거리"], "min": 0, "max": 10000000},
+    {"id": "fuel.liters", "ways": ["economy"], "type": "Constraint", "label": {"en": "fuel used (L)", "ko": "주유량(L)"}, "default": 40, "parse": "number", "keywords": ["fuel used", "fuel", "liters", "litres", "주유량", "리터", "연료량"], "min": 0.1, "max": 1000000},
     {"id": "fuel.price", "currency": "KRW", "type": "Constraint", "label": {"en": "price per liter", "ko": "리터당 가격"}, "default": 1700, "parse": "number", "keywords": ["price per liter", "per liter", "per litre", "리터당 가격", "리터당", "기름값", "유가"], "min": 0, "max": 1000000}
   ],
   "claims": [

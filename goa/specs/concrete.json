@@ -3,9 +3,9 @@
   "title": {"en": "Concrete", "ko": "콘크리트"},
   "triggers": ["concrete volume", "concrete needed", "concrete:", "콘크리트", "레미콘"],
   "inputs": [
-    {"id": "concrete.width", "type": "Constraint", "label": {"en": "width (m)", "ko": "가로(m)"}, "default": 3, "parse": "number", "keywords": ["width", "가로"], "min": 0, "max": 100000, "counts": ["m", "미터"]},
-    {"id": "concrete.length", "type": "Constraint", "label": {"en": "length (m)", "ko": "세로(m)"}, "default": 3, "parse": "number", "keywords": ["length", "세로"], "min": 0, "max": 100000, "counts": ["m", "미터"]},
-    {"id": "concrete.depth", "type": "Constraint", "label": {"en": "thickness (m)", "ko": "두께(m)"}, "default": 0.1, "parse": "number", "keywords": ["thickness", "depth", "두께"], "min": 0, "max": 1000, "convert": {"cm": [1, 100]}, "counts": ["m", "미터"]}
+    {"id": "concrete.width", "phrases": ["#m (x|×|by) _m (x|×|by) _(cm|m)"], "type": "Constraint", "label": {"en": "width (m)", "ko": "가로(m)"}, "default": 3, "parse": "number", "keywords": ["width", "가로"], "min": 0, "max": 100000, "counts": ["m", "미터"]},
+    {"id": "concrete.length", "phrases": ["_m (x|×|by) #m (x|×|by) _(cm|m)"], "type": "Constraint", "label": {"en": "length (m)", "ko": "세로(m)"}, "default": 3, "parse": "number", "keywords": ["length", "세로"], "min": 0, "max": 100000, "counts": ["m", "미터"]},
+    {"id": "concrete.depth", "phrases": ["_m (x|×|by) _m (x|×|by) #(cm|m)"], "type": "Constraint", "label": {"en": "thickness (m)", "ko": "두께(m)"}, "default": 0.1, "parse": "number", "keywords": ["thickness", "depth", "두께"], "min": 0, "max": 1000, "convert": {"cm": [1, 100]}, "counts": ["m", "미터"]}
   ],
   "claims": [
     {"id": "concrete.area", "type": "Finding", "label": {"en": "area (m²)", "ko": "넓이(㎡)"}, "depends_on": ["concrete.width", "concrete.length"], "value": {"round": [{"mul": [{"ref": "concrete.width"}, {"ref": "concrete.length"}]}, 3]}},

@@ -3,9 +3,9 @@
   "title": {"en": "Inventory reorder", "ko": "재고 보충"},
   "triggers": ["inventory", "reorder point", "reorder", "재고 보충", "재고 관리", "발주 계획"],
   "inputs": [
-    {"id": "inventory.demand", "type": "Constraint", "label": {"en": "daily demand", "ko": "하루 판매량"}, "default": 40, "parse": "number", "keywords": ["per day", "daily", "하루", "판매량"], "min": 0, "max": 10000000},
+    {"id": "inventory.demand", "phrases": ["하루 (평균)? #개", "매일 #개", "#개씩 (팔|나가)"], "type": "Constraint", "label": {"en": "daily demand", "ko": "하루 판매량"}, "default": 40, "parse": "number", "keywords": ["per day", "daily", "하루", "판매량"], "min": 0, "max": 10000000},
     {"id": "inventory.lead", "type": "Constraint", "label": {"en": "lead time", "ko": "납기"}, "default": 7, "parse": "number", "keywords": ["days", "day", "일", "납기"], "min": 1, "max": 365},
-    {"id": "inventory.stock", "type": "Constraint", "label": {"en": "stock on hand", "ko": "현재고"}, "default": 500, "parse": "number", "keywords": ["in stock", "on hand", "개", "현재고"], "min": 0, "max": 1000000000},
+    {"id": "inventory.stock", "phrases": ["#개 (남|있|보유)", "(재고|현재고) #개", "# (units)? (left|in stock)"], "type": "Constraint", "label": {"en": "stock on hand", "ko": "현재고"}, "default": 500, "parse": "number", "keywords": ["in stock", "on hand", "개", "현재고"], "min": 0, "max": 1000000000},
     {"id": "inventory.box", "type": "Constraint", "label": {"en": "units per box", "ko": "박스당 수량"}, "default": 24, "parse": "number", "keywords": ["per box", "박스당"], "min": 1, "max": 100000}
   ],
   "claims": [

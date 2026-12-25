@@ -777,9 +777,12 @@ class CalendarSkill(Skill):
     _OTHER = re.compile(r"회의(?:록|실|자료)|회의 ?비(?:용)?|회의 (?:총비용|요약)|\bmeeting costs?\b|\bcost of (?:a|the) meeting\b|회의 ?(?:내용|결과|참석자)|미팅 ?(?:노트|내용|결과)|(?:지난|저번|어제|그제|모레|다음 ?주|다음 ?달|이번 ?달)[^.?!]{0,12}(?:회의|미팅)"
                         r"|\bmeeting (?:room|notes?|minutes|summary)\b|\b(?:last|yesterday|next (?:week|month))\b[^.?!]{0,20}\bmeeting\b|\bmeeting\b[^.?!]{0,20}\b(?:yesterday|last week|next week)\b")
 
+    # how long it lasts or how many there are is a sum to work out, not something the calendar holds
+    _LASTS = re.compile(r"\d\s?(?:시간|분)(?![가-힣]{0,2}\s?(?:전|뒤|후))|(?:회의|미팅)\s?\d{1,3}\s?(?:개|건|번)|\d{1,3}\s?(?:개|건|번)의? ?(?:회의|미팅)|\b\d{1,3} (?:hours?|minutes?|mins?|meetings)\b")
+
     def owns(self, text):
         t = text.lower()
-        return bool(re.search(r"회의|미팅|meeting|calendar|캘린더", t)) and not self._OTHER.search(t)
+        return bool(re.search(r"회의|미팅|meeting|calendar|캘린더", t)) and not self._OTHER.search(t) and not self._LASTS.search(t)
 
     def mentions(self, text):
         return self.owns(text)

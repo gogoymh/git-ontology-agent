@@ -3,9 +3,9 @@
   "title": {"en": "Stock profit", "ko": "주식 수익"},
   "triggers": ["stock profit", "stock return", "profit on shares", "주식 수익", "주식 손익", "주식 차익", "주식 수익률"],
   "inputs": [
-    {"id": "stockprofit.buy", "currency": "KRW", "type": "Constraint", "label": {"en": "buy price", "ko": "매수가"}, "default": 50000, "parse": "number", "keywords": ["buy price", "bought at", "purchase price", "매수가", "매수 가격", "산 가격", "매입가"], "min": 0, "max": 10000000000000},
-    {"id": "stockprofit.sell", "currency": "KRW", "type": "Constraint", "label": {"en": "sell price", "ko": "매도가"}, "default": 60000, "parse": "number", "keywords": ["sell price", "sold at", "selling price", "매도가", "매도 가격", "판 가격"], "min": 0, "max": 10000000000000},
-    {"id": "stockprofit.shares", "type": "Constraint", "label": {"en": "shares", "ko": "수량"}, "default": 10, "parse": "number", "keywords": ["shares", "수량", "주"], "min": 0, "max": 1000000000000}
+    {"id": "stockprofit.buy", "phrases": ["#에 (사서|사고|샀|산|사면|매수)", "#에 _주 (사|샀|산|매수)", "# 주고 (사|샀|산)", "bought (them|it)? (at|for) #", "bought _ shares (at|for) #"], "currency": "KRW", "type": "Constraint", "label": {"en": "buy price", "ko": "매수가"}, "default": 50000, "parse": "number", "keywords": ["buy price", "bought at", "purchase price", "매수가", "매수 가격", "산 가격", "매입가"], "min": 0, "max": 10000000000000},
+    {"id": "stockprofit.sell", "phrases": ["#에 (다|모두|전부)? (팔|판|매도)", "#에 _주 (다|모두|전부)? (팔|판|매도)", "sold (them|it|them all)? (at|for) #", "sold _ shares (at|for) #"], "currency": "KRW", "type": "Constraint", "label": {"en": "sell price", "ko": "매도가"}, "default": 60000, "parse": "number", "keywords": ["sell price", "sold at", "selling price", "매도가", "매도 가격", "판 가격"], "min": 0, "max": 10000000000000},
+    {"id": "stockprofit.shares", "units": ["주", "shares"], "type": "Constraint", "label": {"en": "shares", "ko": "수량"}, "default": 10, "parse": "number", "keywords": ["shares", "수량", "주"], "min": 0, "max": 1000000000000}
   ],
   "claims": [
     {"id": "stockprofit.cost", "type": "Finding", "label": {"en": "money put in", "ko": "매수 금액"}, "depends_on": ["stockprofit.buy", "stockprofit.shares"], "value": {"round": {"mul": [{"ref": "stockprofit.buy"}, {"ref": "stockprofit.shares"}]}}},

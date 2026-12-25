@@ -117,8 +117,15 @@ _TOTAL_NAME = lazy(r"^합계|총액$|\btotal$")
 def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     """Where `t` (lowercased) names a value of `skill`, in the order said. A full name wins over a shorter one inside
     it; one word of a longer name ("합계" for "합계 금액") counts when no full name says it."""
-    ids = [c.id for c in state if c.type not in (REQUEST, PROGRESS) and "#" not in c.id and skill.names(c.id)]
-    rows = [(n.lower().strip(), cid) for cid in ids for n in skill.names(cid)]
+    known = getattr(state, "_names", None)   # of a state many readers of one message share (see `done`)
+    if known is None or known.get(skill.name, (None,))[0] is not skill:
+        ids = [c.id for c in state if c.type not in (REQUEST, PROGRESS) and "#" not in c.id and skill.names(c.id)]
+        rows = [(n.lower().strip(), cid) for cid in ids for n in skill.names(cid)]
+        parts_of = skill.part_names() if isinstance(skill, SpecSkill) else {}
+        if known is not None:
+            known[skill.name] = (skill, rows, ids, parts_of)
+    else:
+        rows, ids, parts_of = known[skill.name][1:]
     out: List[Said] = []
     left = t
 
@@ -138,7 +145,7 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     for name in sorted(by_name, key=lambda n: (-len(n), n)):
         take(name, by_name[name])
     if isinstance(skill, SpecSkill):
-        for word, cid in skill.part_names().items():
+        for word, cid in parts_of.items():
             if cid in ids:
                 take(word, [cid])
     # parts of names: results only (an input's short names are its keywords), a decision before a finding
@@ -201,6 +208,24 @@ def _finish(skill: Skill, state: State) -> State:
         for c in claims:
             state.put(c)
     return state
+
+
+def done(job: "Job") -> State:
+    """The state of `job` with its work done, to read only. Every piece of work on the same state shares one copy, so a
+    question that looks at each of them does not copy a long conversation over and over."""
+    held = getattr(job.state, "_done", None)
+    if held is None:
+        held = (job.state.copy(), {})
+        held[0]._names = {}  # type: ignore[attr-defined]
+        job.state._done = held  # type: ignore[attr-defined]
+    view, seen = held
+    if seen.get(job.skill.name) is not job.skill:
+        many = len(view.claims)
+        _finish(job.skill, view)
+        seen[job.skill.name] = job.skill
+        if len(view.claims) != many:
+            view._names.clear()  # type: ignore[attr-defined]
+    return view
 
 
 def _suppose(skill: Skill, base: State, claims: Iterable[Claim]) -> State:

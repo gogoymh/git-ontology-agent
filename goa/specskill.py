@@ -76,7 +76,7 @@ import os
 import re
 import sys
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 try:
     from re import _constants as _sre, _parser as _sre_parse  # Python 3.11+
@@ -84,7 +84,7 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_constants as _sre  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-from . import i18n, links, log, numerals, relative, rules, unplaced
+from . import converted, i18n, links, log, numerals, relative, rules, unplaced
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
@@ -107,11 +107,20 @@ OPS: Dict[str, Tuple[str, ...]] = {
     "const": (), "ref": (), "sum": (), "mul": (), "sub": (), "min": (), "max": (), "count": (),
     "filter": ("where", "pick"), "join": ("sep",), "lookup": ("table", "default"),
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
-    "div": (), "ceil": (), "round": (), "pow": (),
+    "div": (), "ceil": (), "round": (), "pow": (), "money": (),
 }
 # op -> how it is computed, from its evaluated argument and the language: what only the work a conversation makes itself
 # is computed with (goa.lists, goa.ownformula). A spec file cannot name them.
 EXTRA: Dict[str, Callable[[Any, str], Any]] = {}
+SIGNS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CNY": "CN¥"}
+
+
+def _money(val: Any, lang: str) -> str:
+    """[amount, currency code or None] -> "₩330,000", "$407", "$18.50"."""
+    x, code = val
+    sign = SIGNS.get(str(code), "₩")
+    return sign + (f"{x:,.2f}" if code in ("USD", "EUR", "GBP") and abs(x - round(x)) > 0.004 else i18n.number(x))
+
 _WHERE = ("field", "has", "lte", "gte", "eq")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -275,7 +284,7 @@ def _finite(v: Any) -> bool:
 def _check_bounds(item: Dict[str, Any], fail) -> None:
     """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
     cid = item["id"]
-    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts") if k in item]
+    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts", "units", "phrases", "ways") if k in item]
     if not named:
         return
     if item.get("parse") != "number":
@@ -289,6 +298,16 @@ def _check_bounds(item: Dict[str, Any], fail) -> None:
         fail(f"input {cid}: `unit` can only be \"%\"")
     if not isinstance(item.get("counts", []), list) or not all(isinstance(w, str) for w in item.get("counts", [])):
         fail(f"input {cid}: `counts` must be a list of units")
+    for k in ("units", "phrases", "ways"):
+        if not isinstance(item.get(k, []), list) or not all(isinstance(w, str) and w.strip() for w in item.get(k, [])):
+            fail(f"input {cid}: `{k}` must be a list of words")
+    for w in item.get("phrases", []):
+        why = converted.check_phrase(w)
+        if why:
+            fail(f"input {cid}: phrase {w!r}: {why}")
+    for w in item.get("ways", []):
+        if w not in converted.WAYS:
+            fail(f"input {cid}: unknown way {w!r}; expected one of {', '.join(converted.WAYS)}")
     convert = item.get("convert", {})
     if not isinstance(convert, dict) or not all(isinstance(w, str) and w.strip() and isinstance(r, list) and len(r) == 2 and all(
             _is_number(x) and x > 0 for x in r) for w, r in convert.items()):
@@ -390,7 +409,7 @@ def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
         return
     if op == "const":
         return
-    if op in ("sub", "lte", "gte", "eq", "div", "pow") and not (isinstance(arg, list) and len(arg) == 2):
+    if op in ("sub", "lte", "gte", "eq", "div", "pow", "money") and not (isinstance(arg, list) and len(arg) == 2):
         fail(f"{where}: `{op}` takes two values")
     if op == "round" and isinstance(arg, list) and not (
             len(arg) == 2 and type(arg[1]) is int and 0 <= arg[1] <= 10):
@@ -570,6 +589,8 @@ def evaluate(e: Any, env: Dict[str, Any], lang: str = "en") -> Any:
         return _tidy((min if op == "min" else max)(nums)) if nums else 0
     if op == "sub":
         return _tidy(_num(val[0]) - _num(val[1]))
+    if op == "money":
+        return _money(val, lang)
     if op in ("div", "pow"):
         return _calc(op, _num(val[0]), _num(val[1]))
     if op == "ceil":
@@ -882,6 +903,10 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tup
                 continue
             rank = 0 if unit else (1 if len(gap) <= 2 else 2)
             cands.append((rank, len(gap), ni, cid))
+        # "배송비 3만원": the name right before it says whose money it is, whatever input "원" alone would mean
+        mine = {c[3] for c in cands if c[2] == ni and c[0] == 1}
+        if len(mine) == 1 and re.match(r"\s?(?:원|won\b|krw\b)", t[e:e + 5]):
+            cands = [c for c in cands if c[2] != ni or c[0] != 0 or c[3] in mine]
     cands.sort()
     out: Dict[str, Tuple[_Num, str]] = {}
     used_n: Set[int] = set()
@@ -933,6 +958,8 @@ class _Scan(NamedTuple):
     changes: List[relative.Change]                # "10개 늘려줘": what they come to depends on the value there is
     loose: List[Tuple[str, _Num]] = []            # numbers no input took, with their words
     strange: List[str] = []                       # what is given to a name this work does not know ("배송비 3000원")
+    notes: List[Tuple[str, str]] = []             # what was converted, in Korean and in English (goa.converted)
+    spans: List[Tuple[int, int]] = []             # the words goa.converted read them from
 
 
 # --- the skill ------------------------------------------------------------------------
@@ -979,6 +1006,13 @@ class SpecSkill(Skill):
         return word in text  # Korean and other scripts: particles attach to the word
 
     def owns(self, text: str) -> bool:
+        """Whether a message asks for this work; the last one is remembered, as many readers ask about the same message."""
+        last = getattr(self, "_owned", None)
+        if last is None or last[0] != text:
+            last = self._owned = (text, self._owns(text))
+        return last[1]
+
+    def _owns(self, text: str) -> bool:
         t = text.lower()
         for phrase in self.unless:
             t = t.replace(phrase, " ")
@@ -1071,10 +1105,23 @@ class SpecSkill(Skill):
             read: Dict[str, Any] = {}
             refused: List[Tuple[str, str, str, Any]] = []
             left, beside = t, []  # type: str, List[str]
+            said = converted.Got({}, [], [], [])
+            if len(self._num_keywords) and self.owns(t):
+                plain = _without_dropped(t, [w for _, words in self._num_keywords for w in words])
+                said = converted.read(self, plain, _tokens(plain))
+                for a, b in said.spans:
+                    left = left[:a] + " " * (b - a) + left[b:]
             if len(self._num_keywords) and not self.name.startswith(("own", "list")):
-                for x in unplaced.strangers(t, [*(w for w in self._mention_words if w not in UNITS), *self.part_names()], lambda text: set(bind_numbers(text, self._num_keywords))):
+                for x in unplaced.strangers(left, [*(w for w in self._mention_words if w not in UNITS), *self.part_names()], lambda text: set(bind_numbers(text, self._num_keywords))):
                     left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
                     beside.append(x.said)
+            refused += said.refused
+            for cid, value in said.values.items():
+                why = self._outside(cid, value) if value is not None else ("asked", None)
+                if why:
+                    refused.append((cid, _show(value) if value is not None else "?", *why))
+                else:
+                    read[cid] = value
             changes = self._relative(left)
             for c in changes:  # not amounts: blanked, so everything else keeps its place
                 left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
@@ -1082,6 +1129,8 @@ class SpecSkill(Skill):
             refused += odd
             bound = bind_numbers(left, self._num_keywords)
             for cid, (num, words) in bound.items():
+                if cid in said.values:   # its value was said by a unit or a phrase already: this number is nobody's
+                    continue
                 home = self._home(cid)
                 result = self._said_of_result(left, num.start)
                 num, strange = self._in_unit(cid, num, left)
@@ -1101,7 +1150,9 @@ class SpecSkill(Skill):
                         read[cid] = num.value
             if refused:
                 _log.info("spec %s: refused %s", self.name, [(c, _clip(w), why) for c, w, why, _ in refused])
-            cache = self._num_cache = _Scan(t, read, refused, changes, self._loose(left, [n for n, _ in bound.values()]), beside)
+            loose = self._loose(left, [n for cid, (n, _) in bound.items() if cid not in said.values])
+            self._last_money(loose, read, {c for c, *_ in refused} | {c.cid for c in changes}, t)
+            cache = self._num_cache = _Scan(t, read, refused, changes, loose, beside, said.notes, said.spans)
         return cache
 
     def _odd(self, t: str) -> Tuple[str, List[Tuple[str, str, str, Any]]]:
@@ -1185,6 +1236,16 @@ class SpecSkill(Skill):
             out.append((t[n.start:n.end] + unit.rstrip(), n))
         return out
 
+    def _last_money(self, loose: List[Tuple[str, _Num]], read: Dict[str, Any], done: Set[str], t: str) -> None:
+        """"대출 2억 20년", "1년권 60만원": the one amount of money without a name is the one input of money nothing was said of."""
+        money = [x for x in loose if x[1].currency == "KRW" or not x[1].currency and re.search(r"(?:원|won|krw|[천만억])$", x[0])]
+        if len(money) != 1 or self.name.startswith(("own", "list")) or not self.owns(t):
+            return
+        homes = [cid for cid, _ in self._num_keywords if self._home(cid) == "KRW" and "default" in self._items[cid] and cid not in read and cid not in done]
+        if len(homes) == 1 and not self._outside(homes[0], money[0][1].value):
+            read[homes[0]] = money[0][1].value
+            loose.remove(money[0])
+
     def blamed(self, text: str) -> List[str]:
         """The inputs `text` gives by a word of theirs a value they cannot take ("할인 3만원")."""
         t, words = text.lower(), dict(self._num_keywords)
@@ -1217,16 +1278,37 @@ class SpecSkill(Skill):
                 if share:
                     said.append(self._why(share[0], words, "fraction", None))
                 continue
-            fits = [cid for cid in left if not self._outside(cid, n.value) and (
-                self._home(cid) == money if money else cid in self._percents if pct else plain)]
+            kind = "" if plain or money or pct else converted.kind_of(text.lower()[n.end:n.end + 12])
+            fits = [cid for cid in left if cid not in ids and "default" in self._items[cid] and not self._outside(cid, n.value) and (
+                self._home(cid) == money if money else cid in self._percents if pct else plain or bool(kind) and kind in converted.kinds_of(self._items[cid]))]
             if fits:
-                ids += [c for c in fits[:1] if c not in ids and state.get(c) is None]  # one waits, the question names them all
+                ids += [c for c in fits[:1] if state.get(c) is None]  # one waits, the question names them all
                 names = ", ".join(self.label(c) for c in fits[:4])
-                said.append(f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
-                            f"I can't tell what “{_clip(words)}” is for: {names}?")
+                if len(fits) == 1 and not bare and state.get(fits[0]) is None:
+                    said.append(self._is_it(fits[0], words))
+                else:
+                    said.append(f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
+                                f"I can't tell what “{_clip(words)}” is for: {names}?")
             elif not bare and not plain:
                 said.append(self._no_place(words))
         return ids, said
+
+    def _is_it(self, cid: str, words: str) -> str:
+        """The one question about a number that can only be the value of `cid`; "응" answers it (see goa.finished)."""
+        return (f"{i18n.josa(self.label(cid), '이/가')} {_clip(words)}인가요? 맞으면 ‘응’, 아니면 값을 알려 주세요." if self.lang == "ko" else
+                f"Is “{_clip(words)}” the {self.label(cid)}? Say yes, or tell me the value.")
+
+    def unread(self, text: str) -> bool:
+        """Whether a new request says a number that may belong to an input a default would stand in for."""
+        return bool(self._doubts(text, State())[0] or [r for r in self._numbers(text.lower()).refused if r[0] in self._items])
+
+    def conversions(self, text: str) -> List[str]:
+        """What of `text` was read by working something out, one sentence each."""
+        return [ko if self.lang == "ko" else en for ko, en in self._numbers(text.lower()).notes]
+
+    def read_within(self, text: str) -> List[Tuple[int, int]]:
+        """The words of `text` this work read as values by a phrase, a unit or a conversion."""
+        return self._numbers(text.lower()).spans
 
     def _no_place(self, words: str) -> str:
         return (f"‘{_clip(words)}’ 값은 이 작업에 쓰는 곳이 없어 계산에 넣지 않았습니다." if self.lang == "ko" else
@@ -1339,6 +1421,12 @@ class SpecSkill(Skill):
         """What to ask about a change that only says a number none of the inputs is counted in."""
         return self._doubts(text, state, bare=True)[1]
 
+    def left_out(self, text: str, claims: Sequence[Claim]) -> List[str]:
+        """One sentence for each value a change gives that no input of this work took ("수량은 12로, 마진은 30으로 바꿔줘")."""
+        scan, took = self._numbers(text.lower()), [c.value for c in claims] if self.name.startswith("list") else []   # a list reads its items itself
+        return [f"‘{_clip(x)}’ 부분은 어느 값인지 알 수 없어 바꾸지 않았습니다." if self.lang == "ko" else
+                f"I can't tell which value “{_clip(x)}” is, so I did not change it." for x in [*scan.strange, *(w for w, n in scan.loose if n.value not in took)][:3]]
+
     def _why(self, cid: str, words: str, why: str, limit: Any) -> str:
         label, said = self.label(cid) if cid else "", _clip(words, 48)
         shown = _show(limit) if isinstance(limit, (int, float)) else str(limit or "")
@@ -1348,7 +1436,8 @@ class SpecSkill(Skill):
                 "unit": f"{i18n.josa(label, '을/를')} ‘{said}’ 단위로는 계산할 수 없습니다. 몇 {self._unit_name(cid)}인지 알려 주세요.",
                 "money": f"{i18n.josa(label, '은/는')} %로 받습니다. ‘{said}’ 대신 몇 %인지 알려 주세요.",
                 "fraction": f"‘{said}’ 값이 비율인지 %인지 알 수 없습니다. {i18n.josa(label, '은/는')} ‘3.5%’처럼 %를 붙여 알려 주세요.",
-                "currency": f"{i18n.josa(label, '은/는')} {'원화' if shown == 'KRW' else shown}로만 계산하므로 ‘{said}’ 값을 쓰지 않았습니다.",
+                "currency": f"{i18n.josa(label, '은/는')} {'원화' if shown == 'KRW' else shown}로만 계산하므로 ‘{said}’ 값을 쓰지 않았습니다. ‘환율 1400원’처럼 환율을 함께 알려 주시면 바꿔 계산합니다.",
+                "asked": f"{i18n.josa(label, '을/를')} 말씀하신 값으로는 정하지 못했습니다.",
                 "below": f"{i18n.josa(label, '은/는')} {shown} 이상이어야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
                 "above": f"{i18n.josa(label, '은/는')} {shown} 이하여야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
                 "computed": f"{i18n.josa(label, '은/는')} 계산한 결과라 직접 바꿀 수 없습니다. 바꿀 조건을 알려 주세요.",
@@ -1361,7 +1450,8 @@ class SpecSkill(Skill):
             "unit": f"I can't count the {label} in “{said}”. How many{self._unit_name(cid)} is that?",
             "money": f"The {label} is a percentage, so I did not use “{said}”. What percent is it?",
             "fraction": f"I can't tell whether “{said}” is a fraction or a percentage. Write the {label} with %, like “3.5%”.",
-            "currency": f"The {label} is worked out in {shown} only, so I did not use “{said}”.",
+            "currency": f"The {label} is worked out in {shown} only, so I did not use “{said}”. Give the exchange rate with it, like “at 1400 won per dollar”, and I'll convert it.",
+            "asked": f"I could not work out the {label} from what you said.",
             "below": f"The {label} must be at least {shown}, so I did not use “{said}”.",
             "above": f"The {label} must be at most {shown}, so I did not use “{said}”.",
             "computed": f"The {label} is worked out from other values, so I can't set it. Tell me which value to change.",
@@ -1395,7 +1485,11 @@ class SpecSkill(Skill):
         changed, unmet = self._changed(text, state)
         refused = {cid: words for cid, words, _, _ in self._numbers(text.lower()).refused + unmet if cid} if fresh else {}
         if fresh:
-            refused.update({cid: "?" for cid in self._doubts(text, state)[0]})
+            doubts, asked = self._doubts(text, state)
+            loose = self._numbers(text.lower()).loose   # the one number asked about, kept as the words "응" stands for
+            sure = len(doubts) == 1 and len(loose) == 1 and asked == [self._is_it(doubts[0], loose[0][0])]
+            only = loose[0][0] if sure else "?"
+            refused.update({cid: only for cid in doubts})
         for item in self.inputs:
             if item["id"] in refused:  # said, but no value it can take: the default must not stand in for it
                 out.append(Claim(item["id"], item["type"], None, req, IN_PROGRESS, [], self.label(item["id"]), at,
@@ -1494,6 +1588,12 @@ def check_examples(spec: Dict[str, Any], name: str = "spec") -> Tuple[int, List[
     fails: List[str] = []
     ids = {i["id"] for i in spec.get("inputs", [])}
     skills: Dict[str, SpecSkill] = {}
+    for key in ("units", "phrases"):   # one points at one input only
+        rows = [(w.lower(), i["id"]) for i in spec.get("inputs", []) for w in i.get(key, ())]
+        for w, cid in rows:
+            others = [other for x, other in rows if x == w and other != cid] + ([i["id"] for i in spec["inputs"] if i["id"] != cid and w in [str(k).lower() for k in i.get("keywords", ())]] if key == "units" else [])
+            if others:
+                fails.append(f"spec {name}: {key[:-1]} {w!r} of {cid} is of {others[0]} too")
     for n, ex in enumerate(examples, 1):
         if not isinstance(ex, dict) or not isinstance(ex.get("text"), str) or not isinstance(ex.get("expect", {}), dict):
             fails.append(f"spec {name}: example {n} must be an object with `text` and an `expect` object")

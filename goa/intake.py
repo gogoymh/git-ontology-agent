@@ -9,33 +9,35 @@ import re
 import unicodedata
 from typing import NamedTuple, Optional, Tuple
 
+from .patterns import lazy
+
 READ_CHARS = 8000  # characters of a message that are interpreted
 MASK = "[REDACTED_SECRET]"
 
 # Letters of any script may stand right next to a key ("토큰은ghp_...를"), so the edges are ASCII ones, not \b.
 _L, _R = r"(?<![A-Za-z0-9_-])", r"(?![A-Za-z0-9])"
 SECRET_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
-    ("anthropic_key", re.compile(_L + r"sk-ant-[A-Za-z0-9_-]{20,}")),
+    ("anthropic_key", lazy(_L + r"sk-ant-[A-Za-z0-9_-]{20,}")),
     # a bare "sk-" may start a plain name ("sk-learn-pipeline-..."): a key has a digit and a long unbroken run
-    ("openai_key", re.compile(_L + r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"
+    ("openai_key", lazy(_L + r"sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"
                               r"|(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z0-9]{16})[A-Za-z0-9_-]{20,})")),
-    ("github_token", re.compile(_L + r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
-    ("aws_access_key", re.compile(_L + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + _R)),
-    ("google_api_key", re.compile(_L + r"AIza[0-9A-Za-z_-]{35}" + _R)),
-    ("slack_token", re.compile(_L + r"xox[abprs]-[A-Za-z0-9-]{20,}")),
-    ("private_key", re.compile(r"-----BEGIN (?:[A-Z]{2,10} )?PRIVATE KEY-----"
+    ("github_token", lazy(_L + r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
+    ("aws_access_key", lazy(_L + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + _R)),
+    ("google_api_key", lazy(_L + r"AIza[0-9A-Za-z_-]{35}" + _R)),
+    ("slack_token", lazy(_L + r"xox[abprs]-[A-Za-z0-9-]{20,}")),
+    ("private_key", lazy(r"-----BEGIN (?:[A-Z]{2,10} )?PRIVATE KEY-----"
                                r"(?:[\s\S]*?-----END (?:[A-Z]{2,10} )?PRIVATE KEY-----|[A-Za-z0-9+/=\s\\]*)")),
-    ("generic_secret_assign", re.compile(
+    ("generic_secret_assign", lazy(
         r"(?i)(?<![A-Za-z0-9_])(?:(?:[A-Z0-9]+_)*(?:API_KEY|SECRET_KEY|SECRET_ACCESS_KEY|ACCESS_TOKEN|PASSWORD))"
         r"\s*=\s*['\"]?([A-Za-z0-9_./+=-]{12,})['\"]?")),
-    ("jwt", re.compile(_L + r"eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,8000}(?:\.[A-Za-z0-9_-]{0,4000})?")),
-    ("stripe_key", re.compile(_L + r"(?:(?:sk|rk|pk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}")),
-    ("gitlab_token", re.compile(_L + r"gl(?:pat|dt|rt|ptt|cbt|ft|soat)-[A-Za-z0-9_-]{16,}")),
-    ("npm_token", re.compile(_L + r"npm_[A-Za-z0-9]{30,}")),
-    ("huggingface_token", re.compile(_L + r"hf_[A-Za-z0-9]{30,}")),
-    ("authorization", re.compile(r"(?i)(?<![A-Za-z0-9])(?:bearer|authorization\s{0,3}:\s{0,3}(?:basic|token))\s{1,3}"
+    ("jwt", lazy(_L + r"eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,8000}(?:\.[A-Za-z0-9_-]{0,4000})?")),
+    ("stripe_key", lazy(_L + r"(?:(?:sk|rk|pk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}")),
+    ("gitlab_token", lazy(_L + r"gl(?:pat|dt|rt|ptt|cbt|ft|soat)-[A-Za-z0-9_-]{16,}")),
+    ("npm_token", lazy(_L + r"npm_[A-Za-z0-9]{30,}")),
+    ("huggingface_token", lazy(_L + r"hf_[A-Za-z0-9]{30,}")),
+    ("authorization", lazy(r"(?i)(?<![A-Za-z0-9])(?:bearer|authorization\s{0,3}:\s{0,3}(?:basic|token))\s{1,3}"
                                  r"(?P<secret>(?=[A-Za-z_.~+/-]{0,200}\d)[A-Za-z0-9_.~+/-]{16,}={0,2})")),
-    ("url_password", re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,20}://[^\s:/@\"'\\]{0,64}:"
+    ("url_password", lazy(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,20}://[^\s:/@\"'\\]{0,64}:"
                                 r"(?!\[REDACTED)(?P<secret>[^\s/\"'\\]{1,200})@")),
 )
 _VALUE = (r"(?!\[REDACTED)(?P<secret>\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|"
@@ -43,17 +45,17 @@ _VALUE = (r"(?!\[REDACTED)(?P<secret>\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|"
 # These read words around them, so they are looked for in what a person wrote and in each value of a claim, never in
 # the JSON of state.yaml, where one could run past the end of a string or mask a plain number.
 TEXT_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
-    ("password", re.compile(r"(?i)(?:비밀번호|패스워드|(?<![가-힣])(?:비번|암호)|(?<![A-Za-z0-9])(?:[a-z0-9]{1,20}_){0,4}(?:password|passwd|pwd|passcode))"
+    ("password", lazy(r"(?i)(?:비밀번호|패스워드|(?<![가-힣])(?:비번|암호)|(?<![A-Za-z0-9])(?:[a-z0-9]{1,20}_){0,4}(?:password|passwd|pwd|passcode))"
                             r"\s{0,3}[:=：]\s{0,3}" + _VALUE)),
-    ("password_said", re.compile(r"(?i)(?:(?:비밀번호|패스워드|(?<![가-힣])비번)\s?(?:은|는|이|가)?|(?<![A-Za-z0-9])password(?:\s+is)?)\s{1,3}"
+    ("password_said", lazy(r"(?i)(?:(?:비밀번호|패스워드|(?<![가-힣])비번)\s?(?:은|는|이|가)?|(?<![A-Za-z0-9])password(?:\s+is)?)\s{1,3}"
                                  r"(?!\[REDACTED)(?P<secret>(?=[A-Za-z!-/:-@]{0,63}\d)(?=[^A-Za-z\s가-힣]{0,63}[A-Za-z])"
                                  r"[A-Za-z0-9!-+\--/:-@\[-`{-~]{6,64})")),
 )
-_RRN = re.compile(r"(?<![0-9A-Za-z_.,-])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(\s?[-–]\s?|)([1-8]\d{6})"
+_RRN = lazy(r"(?<![0-9A-Za-z_.,-])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(\s?[-–]\s?|)([1-8]\d{6})"
                   r"(?![0-9A-Za-z_-]|\s?(?:개|원|명|건|won\b|units?\b))")
-_CARD = re.compile(r"(?<![0-9A-Za-z_.,-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{4,5}|\d{14,16})"
+_CARD = lazy(r"(?<![0-9A-Za-z_.,-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{4,5}|\d{14,16})"
                    r"(?![0-9A-Za-z_-]|[.,]\d|\s?(?:개|원|명|건|won\b|units?\b))")
-_CARD_PREFIX = re.compile(r"4|5[0-8]|6(?:011|[2-9])|2(?:2[2-9]|[3-6]|7[0-2])|3[0-9]|9[0-9]{3}")
+_CARD_PREFIX = lazy(r"4|5[0-8]|6(?:011|[2-9])|2(?:2[2-9]|[3-6]|7[0-2])|3[0-9]|9[0-9]{3}")
 # One quick look before the patterns run: nearly every text holds none of these.
 _HINT = re.compile(r"sk-|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[abprs]-|PRIVATE KEY|(?i:_KEY|_TOKEN|PASSWORD)\s*="
                    r"|eyJ|[srp]k_(?:live|test)_|whsec_|gl[a-z]{2,4}-|npm_|hf_|(?i:bearer|authorization)|://[^\s/]{0,264}@")
