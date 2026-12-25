@@ -1,0 +1,329 @@
+"""What an offline message can ask besides new work and a correction of it, in the order it is looked for.
+
+`forbidden` runs before anything else reads a message, with or without a model: "바꾸지 마" changes nothing. `answer` tries
+the rest one after another: small talk, going back to the first values, a redo, a formula of the user's own, a sum over
+several pieces of work, an earlier piece, tables, and sums. Each returns answers, or None for the next one to look."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from . import calculator, earlier, history, i18n, inquiry, log, negation, ownformula, settled, smalltalk, tables
+from .intake import Message, whole
+from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
+from .specskill import SpecSkill
+
+if TYPE_CHECKING:
+    from .agent import Agent, Answer
+
+_log = log.get("dialog")
+
+
+def _tell(a: "Agent", text: str, n: int, kind: str, said: str, ref: str = "main") -> List["Answer"]:
+    """An answer that changes nothing: only `answers` gets a commit."""
+    a._incoming = None
+    _log.info("req.%d: %s answered, nothing stored", n, kind)
+    return [a._record_answer("interim", said, f"req.{n}", "", 1.0, ref, a.repo.rev(ref) or "", user_text=text, extra={"Inquiry": kind})]
+
+
+# --- what must not change ---------------------------------------------------------------------------------------------------
+def _known(a: "Agent") -> Dict[str, Tuple[str, Any]]:
+    """Name of a value -> (its label, its value) for the work there is, open work first."""
+    out: Dict[str, Tuple[str, Any]] = {}
+    states = [(t.skill, a.repo.read_state(t.branch)) for t in a.open_tasks()] + [(None, a.repo.read_state("main"))]
+    for own, state in states:
+        for c in state:
+            if c.type in (REQUEST, PROGRESS) or "#" in c.id or "@" in c.id or c.value is None:
+                continue
+            skills = [own] if own is not None else a.skills
+            names = {c.label, *(n for s in skills for n in s.names(c.id))}
+            shown = next((s.shown(c.id, c.value) for s in skills if isinstance(s, SpecSkill) and s.names(c.id)), c.value)
+            for name in names:
+                if name and len(name) > 1:
+                    out.setdefault(name.lower(), (c.label or c.id, shown))
+    return out
+
+
+def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
+    """(what is left to read, None), or the message with the answer to one that only forbids, or can mean both."""
+    if len(text) > 400:
+        return text, None
+    first = negation.read(text)
+    if not first.kind and not any(w in text.lower() for w in ("말고", "아니", "not ", "instead of", "rather than")):
+        return text, None
+    known = _known(a)
+    names = set(known)
+    offline = a.llm.offline
+    if offline:
+        for s in settled.owners(a.skills, text):
+            names.update(n.lower() for i in getattr(s, "inputs", ()) for n in s.names(i["id"]))
+    got = negation.read(text, names)
+    if got.kind == negation.EDIT:
+        said = " ".join(got.kept).lower()
+        if not offline or got.kept and not any(settled._at(n, said) for n in names) and not known:
+            return text, None  # a model reads the sentence itself
+        _log.info("read without what must stay: %r", got.text)
+        return Message(got.text, whole(text), getattr(text, "redacted", False)), None
+    if got.kind not in (negation.KEEP, negation.UNSURE):
+        return text, None
+    t = text.lower()
+    hit: Dict[str, Any] = {}
+    for name in sorted(known, key=len, reverse=True):
+        span = settled._at(name, t)
+        if span is not None:
+            hit.setdefault(known[name][0], known[name][1])
+            t = t[:span[0]] + " " * (span[1] - span[0]) + t[span[1]:]
+    if not hit and not (offline and known):
+        return text, None  # nothing there is that it could be about
+    a.n += 1
+    say = inquiry._Words(a.lang)
+    now_ko = ", ".join(f"{i18n.josa(k, '은/는')} {_shown(v)}" for k, v in list(hit.items())[:4])
+    now_en = i18n.join([f"{k} is {_shown(v)}" for k, v in list(hit.items())[:4]], "en")
+    if got.kind == negation.KEEP:
+        _log.info("req.%d forbids a change of %s", a.n, sorted(hit) or "anything")
+        return text, _tell(a, text, a.n, "keep", say(
+            f"바꾸지 않고 그대로 두었습니다. {now_ko}입니다." if hit else "아무것도 바꾸지 않았습니다. 지금 값 그대로입니다.",
+            f"I left it as it is: the {now_en}." if hit else "I changed nothing. Everything stays as it is."))
+    name = next(iter(hit), say("그 값", "that value"))
+    _log.info("req.%d can mean a change or none: asked back", a.n)
+    return text, _tell(a, text, a.n, "unsure", say(
+        f"바꾸라는 말씀인지 그대로 두라는 말씀인지 확실하지 않아 아직 바꾸지 않았습니다. {'지금 ' + now_ko + '입니다. ' if hit else ''}"
+        f"바꾸려면 ‘{i18n.josa(name, '을/를')} 30으로 바꿔줘’처럼, 그대로 두려면 ‘{i18n.josa(name, '은/는')} 그대로 둬’라고 보내 주세요.",
+        f"I can't tell whether you want a change or none, so I changed nothing yet. {'The ' + now_en + ' now. ' if hit else ''}"
+        f"To change it, say “change the {name} to 30”; to keep it, say “keep the {name} as it is”."))
+
+
+def _shown(v: Any) -> str:
+    return i18n.number(v) if inquiry._number(v) else ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+
+
+# --- the rest ---------------------------------------------------------------------------------------------------------------
+def _open_pieces(a: "Agent") -> List[Tuple[int, str, State, str]]:
+    return [(t.n, t.branch, a.repo.read_state(t.branch), t.skill.name) for t in a.open_tasks() if t.skill.settled and not t.corrects]
+
+
+def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    if len(text) > 2000:
+        return None
+    talk = smalltalk.answer(text, a.skills, a._jobs, a.lang)
+    if talk is not None:
+        return _tell(a, text, n, *talk)
+    if history.first_asked(text):
+        got = _back_to_first(a, text, n)
+        if got is not None:
+            return got
+    if history.redo_asked(text):
+        return _redo(a, text, n)
+    if inquiry.undo_asked(text):
+        return None
+    made = ownformula.read(text)
+    if made is not None:
+        got = _define(a, made, text, n)
+        if got is not None:
+            return got
+    main = a.repo.read_state("main")
+    total = earlier.total(text, a.skills, a.repo, main, _open_pieces(a), a.lang)
+    if total is not None:
+        return _tell(a, text, n, "sum", *total)
+    got = _earlier_piece(a, text, n, main)
+    if got is not None:
+        return got
+    jobs = a._jobs()
+    found = tables.answer(text, jobs, a.skills, a.lang)
+    if found is not None:
+        return _tell(a, text, n, found.kind, found.text, found.ref)
+    said = calculator.answer(text, a.lang)
+    if said is not None:
+        return _tell(a, text, n, "sum", said)
+    found = tables.derived(text, jobs, a.lang)
+    return _tell(a, text, n, found.kind, found.text, found.ref) if found is not None else None
+
+
+def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List["Answer"]]:
+    """A question about, or a correction of, one of several pieces of the same kind of work."""
+    p = earlier.pick(text, a.skills, a.repo, main, _open_pieces(a))
+    if p is None:
+        return None
+    t = p.text.lower()
+    say = inquiry._Words(a.lang)
+    title = p.job.skill.title_on("", main)
+    change = bool(settled.CHANGE.search(t)) and not inquiry.supposes(t)
+    if not p.job.ref:
+        if not change:
+            return None  # `inquiry` says how many there are
+        if not p.text:
+            return _tell(a, text, n, "which", say(f"{title}은 마지막 것만 고칠 수 있습니다. 바꾼 것은 없습니다. 순서를 빼고 말씀하시면 마지막 것을 바꿉니다.",
+                                                  f"Only the last {title} can be changed, so nothing was. Leave out which one to change that."))
+        return _tell(a, text, n, "which", say(f"{title} 작업은 {p.text}건이라 말씀하신 작업이 없습니다. 바꾼 것은 없습니다.",
+                                              f"There are {p.text} pieces of that work ({title}), so I can't find the one you mean. Nothing was changed."))
+    left = Message(p.text, whole(text), getattr(text, "redacted", False))
+    if not change:
+        if not (inquiry.supposes(t) or inquiry._WHY.search(t) or inquiry._COMPARE.search(t) or tables._TABLE.search(t) or tables._CSV.search(t) or tables._IMPACT.search(t)):
+            return None
+        job = inquiry.Job(p.job.skill, p.job.state, p.job.ref)
+        got = tables.answer(p.text, [job], [job.skill], a.lang) or inquiry.answer(p.text, [job], [job.skill], a.repo, a.lang)
+        nth = i18n.ordinal(p.order, "ko" if say.ko else "en")
+        lead = "" if "@" in job.skill.name else say(f"{nth} {title}: ", f"The {nth} {title}: ")
+        return _tell(a, text, n, got.kind, lead + got.text, got.ref) if got else None
+    task = next((x for x in a.open_tasks() if x.branch == p.job.ref), None)
+    if task is not None:
+        return a._apply("k2", 1.0, left, n, task)
+    skill = p.job.skill
+    claims, refused = skill.interpret(p.text, "probe", p.job.state, 0), skill.refused(p.text, p.job.state)
+    if not claims and not refused:
+        return None
+    return a._correct_main(settled.Reading(skill, claims, refused), text, n, bool(a.open_tasks()), state=p.job.state.copy())
+
+
+# --- going back and forth ----------------------------------------------------------------------------------------------------
+def _redo(a: "Agent", text: str, n: int) -> List["Answer"]:
+    open_ = a.open_tasks()
+    skills = a.skills
+    found = history.last_undone(a.repo, [(t.branch, t.base, t.skill) for t in open_], skills)
+    if found is None:  # a formula taken back is no skill of the conversation any more
+        found = history.last_undone(a.repo, [(t.branch, t.base, t.skill) for t in open_], [*skills, ownformula.ANY])
+    say = inquiry._Words(a.lang)
+    if found is None:
+        return _tell(a, text, n, "redo", say("다시 적용할 되돌리기가 없습니다. 값은 그대로입니다.", "There is nothing undone to put back, so nothing was changed."))
+    claims = [c.clone() for _, c in found.values if c is not None]
+    skill = found.skill
+    if skill is ownformula.ANY:
+        state = a.repo.read_state(found.branch)
+        for c in claims:
+            state.put(c)
+        a._relink([state])
+        skill = next(s for s in a.skills if s.name == ownformula.NAME)
+    _log.info("req.%d puts back what %s took back: %s", n, found.undo, [c.id for c in claims])
+    if found.branch == "main":
+        return a._correct_main(settled.Reading(skill, claims, []), text, n, bool(open_), redoes=found.undo)
+    task = next(t for t in open_ if t.branch == found.branch)
+    return a._correct_open(task, claims, text, n, {"Redoes": found.undo})
+
+
+def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """Every value back to what it was when the work was first done, with one new correction."""
+    say = inquiry._Words(a.lang)
+    own = {s.name for s in settled.owners(a.skills, text)}
+    found = []
+    for t in a.open_tasks():
+        if t.skill.settled and not t.corrects and (not own or t.skill.name in own):
+            commits = a.repo.log(f"{t.base}..refs/heads/{t.branch}", n=inquiry.MAX_COMMITS)
+            back = history.first_values(a.repo, t.skill, a.repo.read_state(t.branch), a.repo.read_state(commits[-1][0]), t.branch) if commits else None
+            if back:
+                found.append((back, t))
+    busy = {t.skill.name for t in a.open_tasks()}
+    main = a.repo.read_state("main")
+    held = [s for s in settled.jobs(a.skills, main) if s.name not in busy and (not own or s.name in own)]
+    for s in held:
+        first = _first_state(a, s)
+        back = history.first_values(a.repo, s, main, first, "main") if first is not None else None
+        if back:
+            found.append((back, None))
+    if not found:
+        if not held and not a.open_tasks():
+            return None
+        return _tell(a, text, n, "first", say("이미 처음 값 그대로입니다. 바꾼 것은 없습니다.", "Everything is as it was at first, so nothing was changed."))
+    if len(found) > 1:
+        titles = [b.skill.title_on("", main) for b, _ in found]
+        return _tell(a, text, n, "which", say(f"처음 값으로 되돌릴 작업이 여럿입니다: {', '.join(titles)}. ‘{titles[0]} 처음 상태로 되돌려줘’처럼 하나를 말씀해 주세요.",
+                                              f"Several pieces of work have changed: {i18n.join(titles, 'en')}. Name one, like “reset the {titles[0]} to the first values”."))
+    back, task = found[0]
+    claims = [c.clone() for _, c in back.before if c is not None and c.value is not None]
+    if task is None:
+        return a._correct_main(settled.Reading(back.skill, claims, []), text, n, bool(a.open_tasks()), back)
+    return a._correct_open(task, claims, text, n, {}, back)
+
+
+def _first_state(a: "Agent", skill: Any) -> Optional[State]:
+    """The state main had right after the current piece of `skill`'s work was first merged."""
+    commits = a.repo.first_parents("main", inquiry.MAX_COMMITS)
+    if skill.name == ownformula.NAME:  # each value as it first came to main
+        out = State()
+        for sha, _ in reversed(commits):
+            for c in a.repo.read_state(sha):
+                if c.id.startswith("own.") and "#" not in c.id and out.get(c.id) is None and c.value is not None:
+                    out.put(c)
+        return out
+    n = earlier.current(skill, a.repo.read_state("main"), a.repo)
+    for sha, parent in commits:
+        opened = inquiry._opening(a.repo, sha, parent)
+        if opened is not None and opened[1].get("Request") == f"req.{n}" and not opened[1].get("Corrects"):
+            return a.repo.read_state(sha)
+    return None
+
+
+# --- formulas of the user's own -----------------------------------------------------------------------------------------------
+_TROUBLE = {
+    "syntax": ("괄호나 기호의 짝이 맞지 않아 계산식을 읽지 못했습니다. ‘이익 = 매출 - 원가’처럼 + - * / 와 괄호, %만 써 주세요.",
+               "I can't read that formula: a bracket or a sign is missing. Use + - * /, brackets and %, like “profit = revenue - cost”."),
+    "long": ("계산식이 너무 깁니다. 둘로 나눠 이름을 붙여 주세요.", "That formula is too long. Split it in two and give each part a name."),
+    "deep": ("괄호가 너무 여러 겹입니다. 둘로 나눠 이름을 붙여 주세요.", "That formula has too many brackets inside each other. Split it in two."),
+    "big": ("숫자가 너무 커서 계산할 수 없습니다. 1,000조 이하로 알려 주세요.", "A number in it is too large. Keep it under 10^15."),
+    "twice": ("같은 이름의 계산식이 두 개입니다. 이름을 다르게 정해 주세요.", "Two formulas have the same name. Give them different names."),
+    "many": (f"계산식은 한 번에 {ownformula.MAX_FORMULAS}개까지 만들 수 있습니다.", f"I take at most {ownformula.MAX_FORMULAS} formulas at a time."),
+}
+
+
+def _define(a: "Agent", made: "ownformula.Definition", text: str, n: int) -> Optional[List["Answer"]]:
+    """Keep the formulas of a message as claims and compute them; ask when one goes in a circle or names nothing known."""
+    say = inquiry._Words(a.lang)
+    if made.trouble:
+        return _tell(a, text, n, "formula", say(*_TROUBLE[made.trouble]))
+    own = next((s for s in a.skills if s.name == ownformula.NAME), None)
+    ring = ownformula.circle(made, own)
+    if ring:
+        path = " → ".join(ring)
+        return _tell(a, text, n, "formula", say(f"{path} 순서로 서로를 계산에 써서 값을 정할 수 없습니다. ‘{ring[0]}’, ‘{ring[1]}’ 중 하나의 값을 숫자로 알려 주세요.",
+                                                f"These need each other to be worked out: {path}. Give me one of them as a number."))
+    taken: Dict[str, str] = {}
+    refs: Dict[str, str] = {}    # id -> the ref that holds it
+    if own is not None:
+        for cid in [*own._items, *own.work]:
+            taken[ownformula._key(own.label(cid))] = cid
+    jobs = [j for j in a._jobs() if j.skill.name != ownformula.NAME]
+    defined = {ownformula._key(f.name) for f in made.formulas}
+    for name in dict.fromkeys([x for f in made.formulas for x in (f.name, *f.names)]):
+        key = ownformula._key(name)
+        if key in taken:
+            continue
+        hits = [(j, cid) for j in jobs for cid in [_value_named(key, j)] if cid]
+        if not hits:
+            continue
+        if key in defined:
+            j, cid = hits[0]
+            return _tell(a, text, n, "formula", say(f"{i18n.josa(name, '은/는')} 이미 {j.skill.title_on('', j.state)}의 값 이름입니다. 다른 이름으로 정해 주세요.",
+                                                    f"“{name}” is already the name of a value of the {j.skill.title_on('', j.state)}. Please pick another name."))
+        if any(ownformula._key(v) == key for v in made.values):
+            continue
+        if len({cid for _, cid in hits}) > 1:
+            titles = [j.skill.title_on("", j.state) for j, _ in hits]
+            return _tell(a, text, n, "formula", say(f"{i18n.josa(name, '이/가')} 여러 작업에 있습니다: {', '.join(titles)}. ‘{titles[0].split()[0]} {name}’처럼 어느 쪽인지 함께 적어 주세요.",
+                                                    f"Several pieces of work have a “{name}”: {i18n.join(titles, 'en')}. Say which, like “{titles[0]} {name}”."))
+        taken[key], refs[hits[0][1]] = hits[0][1], hits[0][0].ref
+    claims = ownformula.claims_for(made, taken, n, f"req.{n}", 0, a.lang)
+    branches = {r for r in refs.values() if r != "main"}
+    task = next((t for t in a.open_tasks() if t.branch in branches), None)
+    state = a.repo.read_state(task.branch if task else "main")
+    for c in claims:
+        state.put(c.clone())
+    a._relink([state])
+    skill = next((s for s in a.skills if s.name == ownformula.NAME), None)
+    if skill is None:
+        return _tell(a, text, n, "formula", say(*_TROUBLE["syntax"]))
+    if task is not None:
+        return a._correct_open(task, claims, text, n, {}, relation="k1")
+    open_ = [t for t in a.open_tasks() if t.skill.name == ownformula.NAME]
+    if open_:  # a formula that still waits for a value: this belongs to the same work
+        return a._correct_open(open_[-1], claims, text, n, {}, relation="k1")
+    return a._correct_main(settled.Reading(skill, claims, []), text, n, bool(a.open_tasks()))
+
+
+def _value_named(key: str, job: "inquiry.Job") -> str:
+    """The number of `job` that `key` names in full, the name of the work before it allowed ("견적 합계"), or ""."""
+    state = inquiry._finish(job.skill, job.state.copy())
+    said = [s for s in inquiry._spoken(key, job.skill, state) if inquiry._number(state.get(s.cid).value) and state.get(s.cid).status == CONFIRMED]
+    if len({s.cid for s in said}) != 1:
+        return ""
+    left = (key[:said[0].start] + " " + key[said[0].end:]).split()
+    title = job.skill.title_on("", state).lower().split()
+    words = {w for t in getattr(job.skill, "triggers", ()) for w in t.split()} | set(title)
+    return said[0].cid if all(w in words or w.rstrip("의") in words for w in left) else ""

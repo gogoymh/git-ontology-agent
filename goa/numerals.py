@@ -90,3 +90,34 @@ def find(t: str) -> List[Word]:
         if not kept or w.start >= kept[-1].end:
             kept.append(w)
     return kept
+
+
+_EN = {w: i for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+                                  " seventeen eighteen nineteen".split(), 1)}
+_EN_TENS = {w: i * 10 for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_EN_BIG = {"hundred": 100, "thousand": 1000, "million": 10 ** 6}
+_EN_WORD = "|".join([*_EN, *_EN_TENS, *_EN_BIG])
+_EN_RUN = re.compile(rf"\b(?:{_EN_WORD})(?:(?:[\s-]+(?:and\s+)?)(?:{_EN_WORD})){{0,8}}\b")
+_EN_COUNTED = re.compile(r"[\s-](?:units?|pcs|pieces|items|people|guests|persons?|attendees|employees|staff|seats?|users|licenses|learners|students|hires"
+                         r"|engineers|developers|posts|articles|sessions|boxes|coats?|riders|passengers|percent|won|krw|dollars|years?|months?|weeks?|days?|hours?|k?m)\b")
+
+
+def find_en(t: str) -> List[Word]:
+    """English number words that count something ("thirty units", "two hundred and fifty won"), in order. "one" alone is
+    mostly no amount ("one more thing"), so it is left."""
+    out = []
+    for m in _EN_RUN.finditer(t):
+        words = [w for w in re.split(r"[\s-]+", m.group()) if w != "and"]
+        if words == ["one"] or words[0] in _EN_BIG or not (_EN_COUNTED.match(t, m.end()) or re.search(r"\b(?:to|make (?:it|that|them))\s$", t[:m.start()]) and re.match(
+                r"\s*(?:[.!,]|$|please)", t[m.end():])):
+            continue
+        total = part = 0
+        for w in words:
+            if w in _EN_BIG:
+                part = (part or 1) * _EN_BIG[w]
+                if w != "hundred":
+                    total, part = total + part, 0
+            else:
+                part += _EN.get(w) or _EN_TENS[w]
+        out.append(Word(m.start(), m.end(), total + part, ""))
+    return out

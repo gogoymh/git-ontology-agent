@@ -1,0 +1,106 @@
+"""What is said around the work: "뭘 할 수 있어?", "고마워", "안녕", "요약해줘". Each is answered without a commit of state.
+
+Help is made from the skills the conversation has, so a new spec shows up in it by itself."""
+from __future__ import annotations
+
+import re
+from typing import Any, List, Optional, Sequence, Tuple
+
+from . import i18n
+from .inquiry import Job, _finish, _number, _rows, _Words
+from .ontology import CONFIRMED
+from .skills import Skill
+from .specskill import SpecSkill
+
+HELP_CHARS = 850      # what an answer to "what can you do?" takes at most
+_FILL = r"(?:아|어|음|저기|혹시|근데|그럼|그런데|goa|hey|hi|ok|okay|so|well|please|좀|너|넌|네가|니가|여기서|이거|이 ?앱|you)"
+_HELP = re.compile(rf"^\W*(?:{_FILL}[\s,]+)*(?:(?:뭘|뭐|무엇을?|무슨 ?(?:일|걸?)을?|어떤 ?(?:일|걸|것)을?)\s*(?:할|도와|해 ?줄|처리할)\s*(?:수|줄)?\s*(?:있|주|알)?[가-힣 ]*"
+                   r"|(?:도움말|사용법|기능|할 ?수 ?있는 ?(?:일|것|거))(?:을|를|이|은)?\s*(?:좀 )?(?:뭐야|뭐가 ?있어|알려 ?줘|보여 ?줘|알려 ?주세요)?|어떻게 (?:써|쓰는|사용)[가-힣 ]*"
+                   r"|what (?:can|do|could) you (?:do|help(?: me)? with|handle|support)[a-z ]*|help(?: me)?|how do(?:es)? (?:i use you|you work|this work|it work)|what are you able to do|your features)\W*$")
+_THANKS = re.compile(rf"^\W*(?:{_FILL}[\s,]+)*(?:고마워|고맙|감사|땡큐|수고|잘했|훌륭|좋아(?!하| ?진행)|좋네|완벽|최고|thanks?|thank you|thx|great|nice|awesome|perfect|well done|good job|cool)[가-힣a-z ,!~ㅎㅋ^]{{0,24}}\W*$")
+_HELLO = re.compile(r"^\W*(?:안녕(?:하세요|하십니까)?|반가워(?:요)?|반갑습니다|하이|헬로|hello|hi|hey|good (?:morning|afternoon|evening))(?:\s*(?:goa|there|요))?\W*$")
+_BYE = re.compile(r"^\W*(?:잘 ?가|안녕히[가-힣 ]*|다음에 ?(?:봐|보자)|bye|goodbye|see you(?: later)?)\W*$")
+_SUMMARY = re.compile(r"^\W*(?:(?:지금까지|여태|전체|현재|지금|이제|좀|내용|결과|상황|대화|이거|일|한|작업|값)(?:의|을|를|은)?\s*)*(?:요약|정리)\s?(?:좀 ?)?(?:해|부탁|하면|보여)?\s*(?:줘|주세요|줄래|봐|해)?(?:요)?\W*$"
+                      r"|^\W*(?:please )?(?:summari[sz]e|sum up|recap|give me (?:a|the) (?:summary|recap)|summary)(?: (?:it|this|that|everything|the (?:work|results?|conversation)|so far|what (?:we|you) (?:have|did)[a-z ]*))?(?: please)?\W*$")
+
+
+def _titles(skills: Sequence[Skill]) -> List[str]:
+    return [s.title("") for s in skills if isinstance(s, SpecSkill) and s.name != "own" and "@" not in s.name]
+
+
+def _example(skill: SpecSkill) -> str:
+    return next((e["text"] for e in skill.spec.get("examples", []) if e.get("lang") == skill.lang and skill.owns(e["text"]) and len(e["text"]) < 60), "")
+
+
+def help_text(skills: Sequence[Skill], lang: str) -> str:
+    say = _Words(lang)
+    specs = [s for s in skills if isinstance(s, SpecSkill) and s.name != "own" and "@" not in s.name]
+    first = next((s for s in specs if s.name == "invoice"), specs[0] if specs else None)
+    example = _example(first) if first is not None else ""
+    ways = say("값을 바꾸거나 되돌리고, ‘만약 30개면?’처럼 가정해 보고, 표와 CSV로 뽑을 수 있습니다. ‘이익 = 매출 - 원가’처럼 계산식을 직접 정하거나 ‘240의 15%는?’처럼 바로 물어도 됩니다.",
+               "You can change or undo a value, try a what-if, and get a table or CSV. Define a formula like “profit = revenue - cost”, or just ask “What is 15% of 240?”.")
+    trips = say("출장 일정", "trip plans") if any(s.name == "trip" for s in skills) else ""
+    titles = [t for t in [trips, *_titles(skills)] if t]
+    start = say(f"예: ‘{example}’.", f"For example: “{example}”.") if example else ""
+    room = HELP_CHARS - len(ways) - len(start) - 80
+    shown: List[str] = []
+    for t in titles:
+        if len(", ".join([*shown, t])) > room:
+            break
+        shown.append(t)
+    rest = len(titles) - len(shown)
+    more = say(f" 외 {rest}가지", f" and {rest} more") if rest else ""
+    return "\n".join(filter(None, [say("이런 일을 할 수 있습니다.", "Here is what I can do."), ", ".join(shown) + more + ".", start, ways]))
+
+
+def hint(text: str, skills: Sequence[Skill], lang: str) -> str:
+    """What is possible instead of a request no skill does: the work nearest to its words, else the first few."""
+    say = _Words(lang)
+    specs = [s for s in skills if isinstance(s, SpecSkill) and s.name != "own"]
+    words = {w for w in re.findall(r"[^\W\d_]{2,}", text.lower())}
+    near = [s for s in specs if any(w[:2] in m or m in w for w in words if not w.isascii() for m in s._mention_words if len(m) > 1 and not m.isascii())
+            or words & {w for m in s._mention_words for w in m.split() if len(w) > 3}]
+    picked = [s.title("") for s in [*near, *specs] if s.title("")]
+    picked = list(dict.fromkeys(picked))[:4]
+    if not picked:
+        return ""
+    return say(f"제가 할 수 있는 일은 {', '.join(picked)} 등입니다. ‘뭘 할 수 있어?’라고 물으면 모두 보여 드립니다.",
+               f"What I can do: {', '.join(picked)} and more. Ask “What can you do?” for the full list.")
+
+
+def summary(jobs: Sequence[Job], lang: str) -> str:
+    say = _Words(lang)
+    lines = []
+    for job in jobs[:6]:
+        state = _finish(job.skill, job.state.copy())
+        ids = [cid for cid in job.skill.produces if state.get(cid) is not None and state.get(cid).status == CONFIRMED]
+        inputs = [c.id for c in state if c.id not in ids and "#" not in c.id and c.status == CONFIRMED and job.skill.names(c.id) and not c.id.startswith("own.f")]
+        said = [say.named(job.skill, state, i, state.get(i).value) for i in inputs[:6]]
+        done = [say.named(job.skill, state, i, state.get(i).value) for i in _rows(job.skill, ids, state)[-4:]
+                if _number(state.get(i).value) or len(str(state.get(i).value)) < 80]
+        title = job.skill.title_on("", job.state)
+        lines.append(f"- {title}: " + " / ".join(filter(None, [", ".join(said), ", ".join(done)])) + ("" if job.ref == "main" else say(" (진행 중)", " (in progress)")))
+    if not lines:
+        return say("아직 끝낸 작업이 없습니다. ‘견적서: 수량 20개, 단가 15000원’처럼 보내면 바로 시작합니다.",
+                   "There is no work yet. Send something like “Invoice: 20 units at 15000 won” and I'll start.")
+    return "\n".join([say("지금까지의 결과입니다.", "Here is where things stand."), *lines])
+
+
+def answer(text: str, skills: Sequence[Skill], jobs: Any, lang: str) -> Optional[Tuple[str, str]]:
+    """(kind, answer), or None when `text` is about work. `jobs` is called only for a summary."""
+    t = " ".join(text.lower().split())
+    if not t or len(t) > 80:
+        return None
+    say = _Words(lang)
+    if _HELP.match(t):
+        return "help", help_text(skills, lang)
+    if _SUMMARY.match(t):
+        return "summary", summary(jobs(), lang)
+    if _HELLO.match(t):
+        return "talk", say("안녕하세요. 견적, 급여, 대출 같은 계산을 맡겨 주세요. ‘뭘 할 수 있어?’라고 물으면 할 수 있는 일을 보여 드립니다.",
+                           "Hello! Hand me a quote, a payslip or a loan to work out. Ask “What can you do?” to see everything.")
+    if _BYE.match(t):
+        return "talk", say("네, 다음에 또 불러 주세요. 지금까지의 값은 그대로 보관합니다.", "See you! Every value stays as it is.")
+    if _THANKS.match(t) and not re.search(r"\d", t):
+        return "talk", say("도움이 되어 기쁩니다. 더 바꾸거나 계산할 것이 있으면 말씀해 주세요.", "Glad it helped. Tell me if there is more to change or work out.")
+    return None

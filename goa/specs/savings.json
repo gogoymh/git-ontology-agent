@@ -5,7 +5,7 @@
   "inputs": [
     {"id": "savings.deposit", "type": "Constraint", "label": {"en": "deposit", "ko": "예치금"}, "default": 10000000, "parse": "number", "keywords": ["deposit", "won", "예치금", "원"], "min": 0, "max": 1000000000000},
     {"id": "savings.rate", "unit": "%", "type": "Constraint", "label": {"en": "annual yield (%)", "ko": "연 수익률(%)"}, "default": 3, "parse": "number", "keywords": ["yield", "%", "percent", "수익률"], "min": 0, "max": 100},
-    {"id": "savings.years", "type": "Constraint", "label": {"en": "years held", "ko": "예치 기간"}, "default": 5, "parse": "number", "keywords": ["years", "year", "년"], "min": 1, "max": 60}
+    {"id": "savings.years", "convert": {"개월": [1, 12], "months": [1, 12], "month": [1, 12]}, "type": "Constraint", "label": {"en": "years held", "ko": "예치 기간"}, "default": 5, "parse": "number", "keywords": ["years", "year", "년"], "min": 1, "max": 60}
   ],
   "claims": [
     {"id": "savings.growth", "type": "Finding", "label": {"en": "growth factor", "ko": "증가 배수"}, "depends_on": ["savings.rate", "savings.years"], "value": {"round": [{"pow": [{"sum": [1, {"div": [{"ref": "savings.rate"}, 100]}]}, {"ref": "savings.years"}]}, 6]}},

@@ -187,7 +187,8 @@ class Responder:
         if not refused:
             return text
         # a value the work cannot take is always said, and asked for again where the work waits for it
-        ask = "" if f["kind"] not in ("start", "held", "progress") else \
+        left_out = all(r.endswith(("계산에 넣지 않았습니다.", "so I left it out.")) for r in refused)
+        ask = "" if left_out or f["kind"] not in ("start", "held", "progress") else \
             "값을 다시 알려 주시면 이어서 계산합니다." if ko else "Tell me the value and I'll carry on."
         return " ".join(p for p in (text, *refused, ask) if p)
 

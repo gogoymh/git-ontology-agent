@@ -36,6 +36,11 @@ A value outside them, or in another currency, is never stored and never replaced
 why and the work built on it waits for a new value. `"unit": "%"` marks an input that is itself a percentage, so
 "raise it 10%" is asked about: ten percent of it, or ten points.
 
+`"convert": {"개월": [1, 12]}` lets a number be said in another unit: 240개월 is 240 × 1 / 12 years. A word that stands
+before its number works too ("연봉 6000만원" for a monthly pay). A number in a unit an input neither has nor converts
+("3박스" of a quantity), money for a percentage ("할인 3만원"), a bare 0.035 for one, and two numbers for one input ("20개
+아니면 30개") are asked about.
+
 A change may be said against the value there is: "10개 늘려줘", "raise it by 10%", "두 배로", "절반으로" (see
 `relative_changes`). "10개로 늘려줘" names the new value. Korean number words ("스무 개", "만오천원") are read like digits.
 
@@ -247,7 +252,7 @@ def _finite(v: Any) -> bool:
 def _check_bounds(item: Dict[str, Any], fail) -> None:
     """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
     cid = item["id"]
-    named = [k for k in ("min", "max", "currency", "unit") if k in item]
+    named = [k for k in ("min", "max", "currency", "unit", "convert") if k in item]
     if not named:
         return
     if item.get("parse") != "number":
@@ -259,6 +264,10 @@ def _check_bounds(item: Dict[str, Any], fail) -> None:
         fail(f"input {cid}: `currency` must be a three-letter code, like KRW")
     if "unit" in item and item["unit"] != "%":
         fail(f"input {cid}: `unit` can only be \"%\"")
+    convert = item.get("convert", {})
+    if not isinstance(convert, dict) or not all(isinstance(w, str) and w.strip() and isinstance(r, list) and len(r) == 2 and all(
+            _is_number(x) and x > 0 for x in r) for w, r in convert.items()):
+        fail(f"input {cid}: `convert` must map a unit to [numerator, denominator], both above 0")
     low, high, default = item.get("min"), item.get("max"), item.get("default")
     if low is not None and high is not None and low > high:
         fail(f"input {cid}: `min` {low} is above `max` {high}")
@@ -596,8 +605,13 @@ _CURRENCIES = {"$": "USD", "us$": "USD", "usd": "USD", "달러": "USD", "불": "
 _MONEY_BEFORE = re.compile(r"(us\$|[$€£¥₩]|(?<![a-z])(?:usd|eur|gbp|jpy|cny|krw))\s?$")
 _MONEY_AFTER = re.compile(r"\s*(달러|유로|파운드|(?:불|엔|위안)(?![가-힣]{2})|(?:usd|dollars?|eur|euros?|gbp|pounds"
                           r"|jpy|yen|cny|yuan)(?![a-z]))")
+_MONEY_AFTER_WON = re.compile(r"\s?(?:원|won\b|krw\b)")
 _CHANGES = re.compile(r"\b(?:chang|rais|lower|increas|decreas|reduc|cut|bump|mov|switch|updat|adjust)\w*|\bgo(?:ing)?\b")
 _KO_JOSA = r"(?:은|는|이|가|을|를|도)?"
+
+
+class Called(str):
+    """A name of an input that is also a unit word ("hours", "시간") in a formula of the user's own: it is a name there."""
 
 
 class _Num(NamedTuple):
@@ -639,6 +653,9 @@ def _runs(t: str) -> List[Tuple[int, int, bool, Optional[numerals.Word]]]:
             if i == 0 and re.search(r"[a-z]$", before) and not _MONEY_BEFORE.search(before):
                 continue  # part of a name: "v2", "mp3"
             out.append((run.start() + ps, run.start() + pe, good, None))
+    english = numerals.find_en(t)
+    if english:
+        out = sorted([*out, *((w.start, w.end, True, w) for w in english)], key=lambda r: r[0])
     if re.search(r"[가-힣]", t):
         out += [(w.start, w.end, w.value is not None, w) for w in numerals.find(t)]
         out.sort(key=lambda r: r[0])
@@ -738,6 +755,11 @@ def _tokens(t: str) -> List[_Num]:
     return [n for n, _ in out]
 
 
+# "30개로, 아니 40개로" and "30개로 바꿨다가 다시 20개로": the first amount is taken back by the next one.
+_TOOK_BACK = (r"(?:(?:으로|로)?\s*(?:(?:바꿔|해|변경해|고쳐)\s?(?:줘|주세요)?)?\s*[,.…]*\s*(?:아니(?:다|야|지)?(?![가-힣])|아냐|아뇨|\bno\b|\bwait\b|\bactually\b"
+              r"|\bi mean\b|\bmake that\b|\bsorry\b)|(?:으로|로)?\s*(?:바꿨|했|고쳤|변경했|올렸|내렸|늘렸|줄였|하려)다가)")
+
+
 def _without_dropped(t: str, words: List[str]) -> str:
     """`t` with the amounts it turns down blanked out: "20개 말고 30개", "not 20 but 30", "30 instead of 20"."""
     unit = r"\s*(?:" + "|".join(sorted(map(re.escape, set(words) | UNITS), key=len, reverse=True)) + r")?"
@@ -745,6 +767,9 @@ def _without_dropped(t: str, words: List[str]) -> str:
         after = re.match(unit + rf"\s*{_KO_JOSA}\s*(?:말고|아니라|아니고|대신(?:에)?)", t[num.end:])
         lead = t[max(0, num.start - _LOOK_BACK):num.start]
         before = re.search(r"(?:(?<!why )\bnot|\binstead of|\brather than)\s+$", lead)
+        taken_back = None if after or before else re.match(unit + r"\s*" + _TOOK_BACK, t[num.end:])
+        if taken_back and re.search(r"\d", re.split(r"[.!?\n](?:\s|$)", t[num.end + taken_back.end():])[0]):
+            after = taken_back
         if not after and not before:
             continue
         start = num.start - len(lead) + before.start() if before else num.start
@@ -764,7 +789,7 @@ def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[i
             else:
                 pat = re.escape(w)
             for m in re.finditer(pat, t):
-                hits.append((m.start(), m.end(), cid, w in UNITS))
+                hits.append((m.start(), m.end(), cid, w in UNITS and not isinstance(w, Called)))
     hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
     kept: List[Tuple[int, int, str, bool]] = []
     for h in hits:
@@ -844,12 +869,21 @@ def _clip(words: str, n: int = 24) -> str:
     return words if len(words) <= n else words[:n - 1] + "…"
 
 
+# A unit no input takes for its own: a pack of things, or a stretch of time where another one is counted.
+_PACKS = "박스|상자|세트|묶음|팩|다스|케이스|팔레트|boxes|box|sets?|packs?|dozens?|dozen|cases?|pallets?"
+_TIMES = "개월|달|년|주|일|시간|분|years?|months?|weeks?|days?|hours?|minutes?"
+_UNIT_AFTER = re.compile(rf"\s?({_PACKS}|{_TIMES})(?=(?:으로|로|이|은|는|을|를|이면|짜리|간|동안|이고|에|씩|만)?(?:[\s,.!?)]|$))")
+_PAIR = re.compile(r"\s*(?P<unit>[^\W\d_]{1,8}?|%)?\s*(?P<how>아니면|또는|혹은|이나|나|이랑|랑|하고|와|과|및|or|and)\s+$")
+_NO_AMOUNT = re.compile(r"\s?(?:번|차|호|월|층|시(?!간)|분기|학년|기(?![가-힣])|판|회차|st\b|nd\b|rd\b|th\b|am\b|pm\b)")
+
+
 class _Scan(NamedTuple):
     """What the numbers of one text (lowercased) say, whatever the state is."""
     text: Optional[str]
     read: Dict[str, Any]                          # input id -> number
     refused: List[Tuple[str, str, str, Any]]      # (input id, its words, why, the limit)
     changes: List[relative.Change]                # "10개 늘려줘": what they come to depends on the value there is
+    loose: List[Tuple[str, _Num]] = []            # numbers no input took, with their words
 
 
 # --- the skill ------------------------------------------------------------------------
@@ -921,6 +955,7 @@ class SpecSkill(Skill):
         words = [k.lower() for k in item["keywords"]]
         if item["id"] in self._items and {"%", "percent"} & set(words):
             words += ["퍼센트", "프로"]
+        words += [w.lower() for w in item.get("convert", {})]
         return list(dict.fromkeys(words + [n.lower() for n in self.names(item["id"])]))
 
     def label(self, cid: str) -> str:
@@ -958,10 +993,16 @@ class SpecSkill(Skill):
             left = t
             for c in changes:  # not amounts: blanked, so everything else keeps its place
                 left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
-            for cid, (num, words) in bind_numbers(left, self._num_keywords).items():
+            left, odd = self._odd(left)
+            refused += odd
+            bound = bind_numbers(left, self._num_keywords)
+            for cid, (num, words) in bound.items():
                 home = self._home(cid)
                 result = self._said_of_result(left, num.start)
-                if result:
+                num, strange = self._in_unit(cid, num, left)
+                if strange and not result:
+                    refused.append((cid, words + (strange if strange != "fraction" else ""), "fraction" if strange == "fraction" else "unit", None))
+                elif result:
                     refused.append((result, words, "computed", None))
                 elif num.value is None:
                     refused.append((cid, words, "unreadable", None))
@@ -975,8 +1016,131 @@ class SpecSkill(Skill):
                         read[cid] = num.value
             if refused:
                 _log.info("spec %s: refused %s", self.name, [(c, _clip(w), why) for c, w, why, _ in refused])
-            cache = self._num_cache = _Scan(t, read, refused, changes)
+            cache = self._num_cache = _Scan(t, read, refused, changes, self._loose(left, [n for n, _ in bound.values()]))
         return cache
+
+    def _odd(self, t: str) -> Tuple[str, List[Tuple[str, str, str, Any]]]:
+        """`t` without the amounts that cannot be one input's value, with why: money for a percentage ("할인 3만원") and
+        two numbers for one input ("20개 아니면 30개")."""
+        out: List[Tuple[str, str, str, Any]] = []
+        nums = [n for n in _tokens(t) if n.value is not None]
+        if not nums:
+            return t, out
+
+        def blank(a: int, b: int) -> None:
+            nonlocal t
+            t = t[:a] + " " * (b - a) + t[b:]
+
+        for n in nums:
+            money = n.currency or _MONEY_AFTER_WON.match(t, n.end)
+            if not money:
+                continue
+            for cid in self._percents:
+                words = sorted((w for w in dict(self._num_keywords)[cid] if w not in UNITS and not w.startswith("%")), key=len, reverse=True)
+                said = "|".join(map(re.escape, words))
+                lead = re.search(rf"(?:{said})(?:은|는|을|를|이|가|액)?\s*(?:(?:of|is|to|at|=|:)\s*)?$", t[:n.start]) if said else None
+                after = re.match(rf"\s?(?:원|won\b|krw\b)?\s*(?:{said})(?![가-힣]*\s*\d)", t[n.end:]) if said and not lead else None
+                if lead or after:
+                    won = _MONEY_AFTER_WON.match(t, n.end)
+                    end = n.end + after.end() if after else won.end() if won else n.end
+                    out.append((cid, t[n.start:end].strip(), "money", None))
+                    blank(lead.start() if lead else n.start, end)
+                    break
+        for a, b in zip(nums, nums[1:]):
+            m = _PAIR.match(t[a.end:b.start])
+            if not m or not t[a.start:b.end].strip():
+                continue
+            unit = m.group("unit") or ""
+            if m.group("how") not in ("아니면", "또는", "혹은", "이나", "나", "or") and not (unit and t[b.end:].lstrip().startswith(unit)):
+                continue
+            alone = t[:a.end] + (unit or "") + " " * (b.end - a.end - len(unit)) + t[b.end:]
+            took = [cid for cid, (n, _) in bind_numbers(alone, self._num_keywords).items() if n.start == a.start]
+            if took:
+                end = b.end + (len(unit) if unit and t[b.end:].startswith(unit) else 0)
+                out.append((took[0], t[a.start:end].strip(), "unreadable", None))
+                blank(a.start, end)
+        return t, out
+
+    def _in_unit(self, cid: str, num: _Num, t: str) -> Tuple[_Num, str]:
+        """(the number in the unit of the input, "") or, when it is said in one the input has no use for, that unit."""
+        item, after, before = self._items[cid], t[num.end:], t[max(0, num.start - 12):num.start]
+        convert = {w.lower(): r for w, r in item.get("convert", {}).items()}
+        ratio = None
+        for w in sorted(convert, key=len, reverse=True):
+            if re.match(r"\s?" + re.escape(w) + r"(?![a-z])", after) or w not in UNITS and re.search(
+                    re.escape(w) + r"\s*(?:은|는|을|를|이|가|of|is|:)?\s*$", before):
+                ratio = convert[w]
+                break
+        if ratio is not None and num.value is not None:
+            value = _tidy(float(Decimal(repr(num.value)) * Decimal(repr(ratio[0])) / Decimal(repr(ratio[1])))) if math.isfinite(num.value) else num.value
+            if self._home(cid) and math.isfinite(num.value):
+                value = _tidy(float(Decimal(repr(value)).quantize(Decimal(1), ROUND_HALF_UP)))
+            _log.info("spec %s: %s said in another unit: %s -> %s", self.name, cid, num.value, value)
+            return num._replace(value=value), ""
+        unit = _UNIT_AFTER.match(after)
+        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and cid[:4] != "own.":
+            return num, unit.group(1)
+        if cid in self._percents and isinstance(num.value, float) and 0 < num.value < 1 and not re.match(
+                r"\s?(?:%|퍼센트|프로|percent|p\b)", after) and not cid.startswith("own."):
+            return num, "fraction"
+        return num, ""
+
+    def _loose(self, t: str, taken: List[_Num]) -> List[Tuple[str, _Num]]:
+        """The amounts of `t` no input took. A date, an ordinal and a number that is part of a name are none."""
+        out = []
+        for n in _tokens(_without_dropped(t, [w for _, words in self._num_keywords for w in words])):
+            if n.value is None or any(n.start < x.end and x.start < n.end for x in taken) or _NO_AMOUNT.match(t, n.end):
+                continue
+            if re.search(r"(?:제|no\.?|#|월)\s?$", t[:n.start]) or 1900 <= n.value <= 2100 and re.match(r"\s?(?:년|[,.)\s]|$)", t[n.end:]):
+                continue
+            unit = re.match(r"\s?(?:%|[가-힣]{1,3}|(?!(?:over|at|and|to|for|of|in|with|on|by|please)\b)[a-z]{1,10})?", t[n.end:]).group()
+            unit = re.sub(r"(?:으로|로|에|을|를|은|는)$", "", unit)
+            out.append((t[n.start:n.end] + unit.rstrip(), n))
+        return out
+
+    def blamed(self, text: str) -> List[str]:
+        """The inputs `text` gives by a word of theirs a value they cannot take ("할인 3만원")."""
+        t, words = text.lower(), dict(self._num_keywords)
+        return [cid for cid, *_ in self._numbers(t).refused if any(w not in UNITS and w in t for w in words.get(cid, ()))]
+
+    def _doubts(self, text: str, state: Optional[State], bare: bool = False) -> Tuple[List[str], List[str]]:
+        """(inputs whose default must wait, sentences) for the numbers of a new request that no input took. `bare`: of a
+        change that says nothing but a number ("2박스로 바꿔줘")."""
+        scan = self._numbers(text.lower())
+        if not scan.loose or not (bare or self.owns(text)) or state is None:
+            return [], []
+        done = {*scan.read, *(cid for cid, *_ in scan.refused), *(c.cid for c in scan.changes)}
+        left = [cid for cid, _ in self._num_keywords if cid not in done]
+        ids: List[str] = []
+        said: List[str] = []
+        for words, n in scan.loose:
+            money = n.currency or ("KRW" if re.search(r"원$|won$|krw$", words) else "")
+            pct = bool(re.search(r"%|퍼센트|프로$|percent", words))
+            pack = _UNIT_AFTER.match(text.lower(), n.end)
+            if pack and re.fullmatch(_PACKS, pack.group(1)):
+                counted = [cid for cid in left if not self._home(cid) and cid not in self._percents]
+                ids += [c for c in counted[:1] if c not in ids]
+                if counted:
+                    said.append(self._why(counted[0], words, "unit", None))
+                continue
+            plain = not money and not pct and words == text.lower()[n.start:n.end] or not money and not pct and re.fullmatch(r"[\d.,]+\s?(?:천만|백만|십만|만|천|억|k|m)?", words) is not None
+            if plain and 0 < n.value < 1:
+                share = [cid for cid in left if cid in self._percents]
+                ids += [c for c in share[:1] if c not in ids and state.get(c) is None]
+                if share:
+                    said.append(self._why(share[0], words, "fraction", None))
+                continue
+            fits = [cid for cid in left if not self._outside(cid, n.value) and (
+                self._home(cid) == money if money else cid in self._percents if pct else plain)]
+            if fits:
+                ids += [c for c in fits[:1] if c not in ids and state.get(c) is None]  # one waits, the question names them all
+                names = ", ".join(self.label(c) for c in fits[:4])
+                said.append(f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
+                            f"I can't tell what “{_clip(words)}” is for: {names}?")
+            elif not bare and not plain:
+                said.append(f"‘{_clip(words)}’ 값은 이 작업에 쓰는 곳이 없어 계산에 넣지 않았습니다." if self.lang == "ko" else
+                            f"Nothing in this work uses “{_clip(words)}”, so I left it out.")
+        return ids, said
 
     def _home(self, cid: str) -> str:
         item = self._items[cid]
@@ -1073,7 +1237,11 @@ class SpecSkill(Skill):
     def refused(self, text: str, state: Optional[State] = None) -> List[str]:
         """One sentence for each value `text` gives an input that cannot take it."""
         rows = self._numbers(text.lower()).refused + (self._changed(text, state)[1] if state is not None else [])
-        return [self._why(*r) for r in rows]
+        return [self._why(*r) for r in rows] + self._doubts(text, state)[1]
+
+    def unplaced(self, text: str, state: State) -> List[str]:
+        """What to ask about a change that only says a number none of the inputs is counted in."""
+        return self._doubts(text, state, bare=True)[1]
 
     def _why(self, cid: str, words: str, why: str, limit: Any) -> str:
         label, said = self.label(cid) if cid else "", _clip(words, 48)
@@ -1081,6 +1249,9 @@ class SpecSkill(Skill):
         if self.lang == "ko":
             return {
                 "unreadable": f"{label} 값을 숫자 하나로 읽을 수 없습니다: ‘{said}’.",
+                "unit": f"{i18n.josa(label, '을/를')} ‘{said}’ 단위로는 계산할 수 없습니다. 몇 {self._unit_name(cid)}인지 알려 주세요.",
+                "money": f"{i18n.josa(label, '은/는')} %로 받습니다. ‘{said}’ 대신 몇 %인지 알려 주세요.",
+                "fraction": f"‘{said}’ 값이 비율인지 %인지 알 수 없습니다. {i18n.josa(label, '은/는')} ‘3.5%’처럼 %를 붙여 알려 주세요.",
                 "currency": f"{i18n.josa(label, '은/는')} {'원화' if shown == 'KRW' else shown}로만 계산하므로 ‘{said}’ 값을 쓰지 않았습니다.",
                 "below": f"{i18n.josa(label, '은/는')} {shown} 이상이어야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
                 "above": f"{i18n.josa(label, '은/는')} {shown} 이하여야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
@@ -1091,6 +1262,9 @@ class SpecSkill(Skill):
             }[why]
         return {
             "unreadable": f"I can't read “{said}” as one number for {label}.",
+            "unit": f"I can't count the {label} in “{said}”. How many{self._unit_name(cid)} is that?",
+            "money": f"The {label} is a percentage, so I did not use “{said}”. What percent is it?",
+            "fraction": f"I can't tell whether “{said}” is a fraction or a percentage. Write the {label} with %, like “3.5%”.",
             "currency": f"The {label} is worked out in {shown} only, so I did not use “{said}”.",
             "below": f"The {label} must be at least {shown}, so I did not use “{said}”.",
             "above": f"The {label} must be at most {shown}, so I did not use “{said}”.",
@@ -1099,6 +1273,13 @@ class SpecSkill(Skill):
             "nothing": f"The {label} has no value yet, so I can't work out “{said}”.",
             "percent": f"The {label} is a percentage itself: “{said}” could be a part of it or points.",
         }[why]
+
+    def _unit_name(self, cid: str) -> str:
+        """What the input `cid` is counted in, for a question about it."""
+        words = [w for w in self._items[cid]["keywords"] if w.lower() in UNITS and w.isascii() == (self.lang != "ko")] if cid in self._items else []
+        if self.lang == "ko":
+            return words[-1] if words else "개"
+        return " " + words[0] if words else ""
 
     def _store(self, cid: str, value: Any) -> Any:
         return ", ".join(_show(x) for x in value) if cid in self._lists and isinstance(value, list) else value
@@ -1117,6 +1298,8 @@ class SpecSkill(Skill):
         fresh = req != "probe" and self.owns(text)
         changed, unmet = self._changed(text, state)
         refused = {cid: words for cid, words, _, _ in self._numbers(text.lower()).refused + unmet if cid} if fresh else {}
+        if fresh:
+            refused.update({cid: "?" for cid in self._doubts(text, state)[0]})
         for item in self.inputs:
             if item["id"] in refused:  # said, but no value it can take: the default must not stand in for it
                 out.append(Claim(item["id"], item["type"], None, req, IN_PROGRESS, [], self.label(item["id"]), at,

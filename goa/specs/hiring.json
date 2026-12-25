@@ -33,6 +33,7 @@
   },
   {
    "id": "hiring.salary",
+   "convert": {"월급": [12, 1], "monthly pay": [12, 1], "monthly salary": [12, 1]},
    "type": "Constraint",
    "label": {
     "en": "salary",
