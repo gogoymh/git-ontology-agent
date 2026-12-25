@@ -234,6 +234,10 @@ class _Words:
             return ", ".join(map(str, v))
         return i18n.number(v) if _number(v) else str(v)
 
+    def exact(self, skill: Skill, cid: str, v: Any) -> str:
+        """A value asked for by itself: every digit there is, not a rounded one."""
+        return format(v, ",") if _number(v) else self.value(skill, cid, v)
+
     def named(self, skill: Skill, state: State, cid: str, v: Any) -> str:
         c = state.get(cid)
         label, shown = (c.label if c is not None else "") or cid, self.value(skill, cid, v)
@@ -562,7 +566,7 @@ def _is_it(text: str, job: Job, say: _Words) -> Optional[str]:
     out = []
     for c in claims:
         old = job.state.get(c.id)
-        same, value = same_value(old.value, c.value), say.value(skill, c.id, old.value)
+        same, value = same_value(old.value, c.value), say.exact(skill, c.id, old.value)
         out.append(say(f"{'네, ' if same else '아니요, '}{i18n.josa(old.label or c.id, '은/는')} {value}입니다.",
                        f"{'Yes' if same else 'No'}, the {old.label or c.id} is {value}."))
     return " ".join(out)
@@ -573,12 +577,14 @@ def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
     if not isinstance(skill, SpecSkill) or settled.CHANGE.search(t) or _ORDER.search(t) or settled.another(t, skill):
         return None
+    if job.ref == "main" and settled.asked_values(text, [skill], job.state):
+        return None  # said by its full name: `Agent._tell_values` answers, with the request it came from
     said = [s for s in _spoken(t, skill, job.state) if job.state.get(s.cid).status == CONFIRMED]
     if not said or not _only_about(t, said, skill, job.state):
         return None
     rows = [job.state.get(cid) for cid in dict.fromkeys(s.cid for s in said)]
-    return " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.value(skill, c.id, c.value)}입니다.",
-                        f"The {c.label or c.id} is {say.value(skill, c.id, c.value)}.") for c in rows)
+    return " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.exact(skill, c.id, c.value)}입니다.",
+                        f"The {c.label or c.id} is {say.exact(skill, c.id, c.value)}.") for c in rows)
 
 
 # --- the past ---------------------------------------------------------------------------------------------------------------

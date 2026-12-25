@@ -164,6 +164,20 @@ class HistoryTest(unittest.TestCase):
         self.assertTrue(re.search("근거", told), told)
 
 
+class ValueTest(unittest.TestCase):
+    def test_every_digit_and_where_it_came_from(self):
+        talk = Talk(self, LOAN)
+        told = talk.say("월 이율이 얼마야?")
+        self.assertIn("0.00333333333333", told)
+        self.assertIn("첫 번째 요청", told)
+
+    def test_called_by_one_word_of_its_name(self):
+        talk = Talk(self, QUOTE)
+        head = talk.head()
+        self.assertIn("330,000", talk.say("견적 합계 얼마야?"))
+        self.assertEqual(talk.head(), head)
+
+
 class ReadOnlyTest(unittest.TestCase):
     def test_a_question_beside_a_waiting_one(self):
         talk = Talk(self, LOAN, "금리를 10% 올려줘")
