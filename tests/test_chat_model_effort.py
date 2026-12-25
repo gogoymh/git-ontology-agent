@@ -16,6 +16,9 @@ KEYS = [v for _, _, v in connect.API_KEYS]
 
 
 class ChatCase(unittest.TestCase):
+    # a reply of the right form that did nothing: "{}" is asked for again now (GOA-36)
+    NOTHING = '{"claims": [], "done": false, "remaining": []}'
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="goa-tune-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -33,9 +36,9 @@ class ChatCase(unittest.TestCase):
             self.calls.append(argv)
             if argv[1:2] == ["exec"]:
                 with open(argv[argv.index("-o") + 1], "w") as f:
-                    f.write("{}")
+                    f.write(self.NOTHING)
                 return 0, "", ""
-            return 0, json.dumps({"is_error": False, "result": "{}", "structured_output": {}}), ""
+            return 0, json.dumps({"is_error": False, "result": self.NOTHING, "structured_output": json.loads(self.NOTHING)}), ""
         p = um.patch.object(oauth, "runner", run)
         p.start()
         self.addCleanup(p.stop)

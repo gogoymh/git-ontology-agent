@@ -329,13 +329,13 @@ class RealModelsFinish(unittest.TestCase):
 
     def test_done_with_a_check_claim_ends_next_step(self):
         n, answers, agent = self.run_with(lambda n: {"done": n > 1, "claims": [
-            self.claim("names", "Onyx, Salem") if n == 1 else self.claim(f"check.{n}", "all good")], "remaining": []})
+            self.claim("cat.names", "Onyx, Salem") if n == 1 else self.claim(f"check.{n}", "all good")], "remaining": []})
         self.assertEqual(n, 2)
         self.assertEqual(answers[-1].kind, "final")
-        self.assertEqual(agent.repo.read_state("main").get("names").value, "Onyx, Salem")
+        self.assertEqual(agent.repo.read_state("main").get("cat.names").value, "Onyx, Salem")
 
     def test_repeating_the_same_claim_stalls_without_false_completion(self):
-        n, answers, agent = self.run_with(lambda n: {"done": False, "claims": [self.claim("names", "Onyx")], "remaining": ["x"]})
+        n, answers, agent = self.run_with(lambda n: {"done": False, "claims": [self.claim("cat.names", "Onyx")], "remaining": ["x"]})
         self.assertEqual(n, 2)
         self.assertNotEqual(answers[-1].kind, "final")
         self.assertEqual(agent.tasks[0].outcome, "stalled")

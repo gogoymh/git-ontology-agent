@@ -23,8 +23,8 @@ import tempfile
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from . import log
-from .llm import LLM, parse_json
+from . import log, replies
+from .llm import LLM
 
 _log = log.get("oauth")
 
@@ -1074,11 +1074,11 @@ class ClaudeCode(LLM):
         valid_folder = folder if (folder and os.path.isdir(folder)) else ""
         servers = mcp_servers()
         if not valid_folder and not servers:
-            return parse_json(self.complete(system, prompt, schema, max_tokens, on_progress=on_progress))
+            return replies.ask(lambda p: self.complete(system, p, schema, max_tokens, on_progress=on_progress), prompt, schema, self.name)
         _log.info("claude-code work step %s %s (mcp=%d)", "reads and writes" if writes() else "reads",
                   valid_folder or "<no-workspace>", len(servers))
-        return parse_json(self.complete(system, prompt, schema, max_tokens, valid_folder,
-                                        on_progress=on_progress, use_tools=True))
+        return replies.ask(lambda p: self.complete(system, p, schema, max_tokens, valid_folder,
+                                                   on_progress=on_progress, use_tools=True), prompt, schema, self.name)
 
 
 def strict(schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -1182,11 +1182,11 @@ class Codex(LLM):
         valid_folder = folder if (folder and os.path.isdir(folder)) else ""
         servers = mcp_servers()
         if not valid_folder and not servers:
-            return parse_json(self.complete(system, prompt, schema, max_tokens, on_progress=on_progress))
+            return replies.ask(lambda p: self.complete(system, p, schema, max_tokens, on_progress=on_progress), prompt, schema, self.name)
         _log.info("codex work step %s %s (mcp=%d)", "reads and writes" if writes() else "reads",
                   valid_folder or "<no-workspace>", len(servers))
-        return parse_json(self.complete(system, prompt, schema, max_tokens, valid_folder,
-                                        on_progress=on_progress, use_tools=True))
+        return replies.ask(lambda p: self.complete(system, p, schema, max_tokens, valid_folder,
+                                                   on_progress=on_progress, use_tools=True), prompt, schema, self.name)
 
 
 # --- sign-in status ---------------------------------------------------------------

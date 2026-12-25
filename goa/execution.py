@@ -320,7 +320,9 @@ TRANSIENT_ERRORS = (TimeoutError, ConnectionError, OSError)
 
 def is_transient_error(exc: BaseException) -> bool:
     """True for transient network/model errors that should be retried with backoff."""
-    if isinstance(exc, TRANSIENT_ERRORS):
+    if getattr(exc, "spent", False):   # goa.http has tried it again already
+        return False
+    if isinstance(exc, TRANSIENT_ERRORS) or type(exc).__name__ in ("IncompleteRead", "RemoteDisconnected", "BadStatusLine"):
         return True
     msg = str(exc).lower()
     return any(k in msg for k in (

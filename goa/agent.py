@@ -22,11 +22,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
+from . import admit, dialog, excuse, http, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, taking, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
-from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, make_decision, noul
+from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
 from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
 from .intent import IntentSplitter, ScopeWidener
 from .review import IndependentReviewer, PerfAnalyzer, compare_images
@@ -40,9 +40,10 @@ from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, link_id, merge3, same_value,
                        stale_after_merge)
+from .replies import BadReply
 from .respond import Responder, shown
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
-                     default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
+                     LLMSkill, default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
                      workspace)
 from .specskill import DEFAULT, SpecSkill
 from .proclock import ConversationLock
@@ -100,6 +101,7 @@ class Task:
     failure_reason: str = ""
     held_on: Optional[Tuple[str, str]] = None   # (main_head, branch_head) while its work waits for a value from the user
     corrects: bool = False          # it changes inputs of work already on main
+    said_failed: str = ""           # the kind of error the user was told of, until a step works again
     step_seconds: float = 0.0       # how long the last step took to work out, without its commit
     synced_main_head: str = ""      # main commit head last synced for cross-branch dependency drift
 
@@ -170,6 +172,7 @@ class Agent:
         self._aside_of = 0     # the request whose open question the message now handled is no reply to
         self._progressed = False
         self._last_start_text = ""
+        self._now = threading.local()   # of the message or the step this thread works on: who judged it, who takes it
         self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
         self._answering = 0    # merge answers currently being written outside self.lock
         self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
@@ -334,7 +337,7 @@ class Agent:
                 state = self.repo.read_state(task.branch)
                 kept = [c.label or c.id for c in state if c.type in (FINDING, DECISION) and c.status == CONFIRMED]
                 trailers = {"Request": task.req, "Relation": "k4 cancel (command)", "Branch": task.branch,
-                            "Base": self.repo.short(task.base), "Decision-Model": self.decision.name}
+                            "Base": self.repo.short(task.base), "Decision-Model": self._decider}
                 self.repo.commit_state(task.branch, state, f"{task.req}: cancel", trailers)
                 cancelled_ref = f"cancelled/{task.branch}"
                 self.repo.close(task.branch, cancelled_ref)
@@ -728,14 +731,25 @@ class Agent:
                 return kept
             clauses = [text] if isinstance(text, Message) and str(text) not in text.whole and len(text.whole) > READ_CHARS else self.split_intents(text)
             if len(clauses) == 1:
-                return self._submit_one(clauses[0])
+                return self._handled(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
             answers: List[Answer] = []
             for clause in clauses:
-                answers.extend(self._submit_one(clause))
+                answers.extend(self._handled(clause))
                 if self.pending:
                     break
             return answers
+
+    def _handled(self, text: str) -> List[Answer]:
+        """`_submit_one`; when it fails, the user is told before the error goes on to the caller."""
+        try:
+            return self._submit_one(text)
+        except (gitstore.Damaged, Cancelled):
+            raise
+        except Exception as e:
+            _log.error("req.%d failed: %s", self.n, http.masked(str(e))[:300])
+            self._tell_failed(e)
+            raise
 
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
@@ -829,7 +843,7 @@ class Agent:
         state.claims.pop("progress.held", None)
         facts = self._commit_correction(task, state, claims, text, {
             "Request": req, "Relation": f"{relation} {NAMES[relation]}", "Branch": task.branch, "Base": self.repo.short(task.base),
-            "Decision-Model": self.decision.name, **trailers}, undo)
+            "Decision-Model": self._decider, **trailers}, undo)
         return [self._say("interim", facts, task, req, relation, 1.0)]
 
     def _ask_apart(self, text: str, n: int) -> Optional[List[Answer]]:
@@ -904,12 +918,18 @@ class Agent:
             n = self.n
         req = f"req.{n}"
         self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
+        self._now.decider = ""
         open_ = self.open_tasks()
         _log.info("submit %s (%d open): %s", req, len(open_), text)
         if not open_:
             chosen = self._choose(text, n)
             if chosen is not None:
                 return chosen
+        failed = next((t for t in reversed(self.tasks) if t.status == "failed" and taking.repeats(text, t.text)), None)
+        if failed is not None:   # sent again: the work that stopped carries on where it was
+            _log.info("%s carries on with %s, which had failed", req, failed.branch)
+            failed.status = failed.outcome = "open"
+            return self._apply("k1", 1.0, text, n, failed)
         told = dialog.kept(self, text, n)
         if told is not None:
             return told
@@ -1059,6 +1079,17 @@ class Agent:
                         continue
                     if first_err is None:
                         first_err = err
+                    if isinstance(err, BadReply):   # asking on would only repeat it: the work stops, and its branch stays
+                        self.clock += 1
+                        state.put(Claim("progress.outcome", PROGRESS, json.dumps({"status": "failed", "since": max((c.at for c in state.of(REQUEST)), default=0), "remaining": []}),
+                                        task.req, label="outcome", at=self.clock))
+                        snap_head = self.repo.commit_state(task.branch, state, f"{task.req}: stopped, the model's replies cannot be read", {
+                            "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base), "Failed": _short(str(err), 200)})
+                        out += self._stop_incomplete(task, state, {"status": "failed", "reason": self._why(err)}, snap_head or "")
+                        err.told = True  # type: ignore[attr-defined]
+                    elif task.said_failed != type(err).__name__ and not isinstance(err, gitstore.Damaged):
+                        task.said_failed = type(err).__name__   # said once, however often it is tried again
+                        out += self._tell_failed(err, task.req)
                     continue
                 if task.status != "open":
                     _log.info("discarding step result for %s: task is now %s", task.branch, task.status)
@@ -1093,6 +1124,7 @@ class Agent:
                         "outcome": task.outcome, "verification_status": task.verification_status,
                         "verified_target": task.verified_target,
                     })
+                    task.said_failed = ""
                     self._step(task.branch, subject)
                     self._sync_created_missions(task, state, claims)
                     outcome_info = _outcome_from_state(state)
@@ -1400,12 +1432,12 @@ class Agent:
             claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in found.claims]
             facts = self._commit_correction(task, state, claims, text, {
                 "Request": req, "Relation": "k3 independent" if independent else "k2 correction",
-                "Branch": task.branch, "Base": self.repo.short(base), "Decision-Model": self.decision.name,
+                "Branch": task.branch, "Base": self.repo.short(base), "Decision-Model": self._decider,
                 "Corrects": ", ".join(c.id for c in claims) if undo is None else ", ".join(cid for cid, _ in undo.before),
                 "Skill": skill.name, "Undoes": undo.request if undo else "", "Redoes": redoes}, undo)
         except BaseException as e:
             _log.error("req.%d: correcting main failed, closing %s: %s", n, task.branch, e)
-            self._fail(task, " ".join(str(e).split()) or type(e).__name__)
+            self._fail(task, e)
             raise
         self._step(task.branch, f"{req}: correct")
         self.tasks.append(task)
@@ -1475,10 +1507,14 @@ class Agent:
             self.clock += 1
             state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock,
                             source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else ""))
-            for c in [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock):
-                state.put(c)
-                if not c.depends_on:  # a value of the new work itself follows nothing
-                    state.claims.pop(link_id(c.id), None)
+            first = [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock)
+            if isinstance(skill, LLMSkill):   # what main holds is corrected, with its history, and only what follows it is redone
+                stale += self._reread(state, first, text, task.req)
+            else:
+                for c in first:
+                    state.put(c)
+                    if not c.depends_on:  # a value of the new work itself follows nothing
+                        state.claims.pop(link_id(c.id), None)
             name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not made else ""
             if name:
                 state.put(Claim(shelf.name_id(n), CONSTRAINT, name, task.req, label="작업 이름" if i18n.template_lang(self.lang) == "ko" else "work name", at=self.clock))
@@ -1498,11 +1534,21 @@ class Agent:
         except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
             _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
             self._discard_worktree(task)
-            self._fail(task, " ".join(str(e).split()) or type(e).__name__)
+            self._fail(task, e)
             raise
         self._step(task.branch, f"{task.req}: open")
         self.tasks.append(task)
         return task, [ack]
+
+    def _reread(self, state: State, claims: List[Claim], text: str, req: str) -> List[str]:
+        """Put what a model read in a new request on `state`; returns what has to be done again. When the request only
+        changes values there are and GOA can work out all that follows, no model is needed for the rest."""
+        there = [c for c in claims if state.get(c.id) is not None]
+        olds, invalid = state.correct_all(claims)
+        if claims and len(there) == len(claims) and any(o is not None and state.get(o.id) is not o for o in olds) \
+                and all(state.get(i).formula for i in invalid) and invalid and taking.only_corrects(text):
+            state.put(Claim("progress.correction", PROGRESS, str(self.clock), req, label="correction", at=self.clock))
+        return invalid
 
     def _choose(self, text: str, n: int) -> Optional[List[Answer]]:
         """A reply to the question a final answer asked about a conflict main still holds.
@@ -1594,7 +1640,7 @@ class Agent:
             task.worktree = self.worktrees.create(n)
         self.repo.commit_state(task.branch, state, "; ".join(f"{c.id}: choose ({_short(v)})" for c, v in picks), {
             "Request": req, "Branch": task.branch, "Base": self.repo.short(base), "Chooses": ", ".join(ids),
-            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name,
+            "Invalidates": ", ".join(invalid), "Decision-Model": self._decider,
             "Worktree-Branch": task.worktree.branch if task.worktree else "",
             "Worktree-Base": task.worktree.base if task.worktree else ""})
         self._step(task.branch, f"{req}: choose")
@@ -1634,9 +1680,18 @@ class Agent:
                     "criteria": {k: RELATIONS[k] for k in ("k3", "k4", "k5")}}
         if LocalDecision().decide(state, {"relation": dict(question)})["relation"]["choice"] == "k3":
             return "", 0.0
-        ans = self.decision.decide(state, {"relation": question})["relation"]
+        ans = self._decide(state, {"relation": question})["relation"]
         _log.info("idle relation %s (%s) confidence %.2f", ans["choice"], NAMES[ans["choice"]], ans["confidence"])
         return (ans["choice"], ans["confidence"]) if ans["choice"] != "k3" else ("", 0.0)
+
+    def _decide(self, state: Dict[str, Any], questions: Dict[str, Any], hints: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The decision model's answers, or the offline reader's when it is down; the trailers name the one used."""
+        answers, self._now.decider = decide(self.decision, state, questions, hints)
+        return answers
+
+    @property
+    def _decider(self) -> str:
+        return getattr(self._now, "decider", "") or self.decision.name
 
     def _judge(self, text: str, open_: List[Task]) -> Tuple[Optional[Task], str, float, Dict[str, List[Claim]]]:
         touches: List[str] = []
@@ -1665,12 +1720,12 @@ class Agent:
             "new": text, "touches": touches}
         questions: Dict[str, Any] = {"relation": {"type": "choice", "criteria": dict(RELATIONS),
             "instructions": "How does the new request relate to the request in progress?"}}
-        if isinstance(self.decision, LocalDecision):
+        hints: Dict[str, Any] = {   # what only the offline reader is told
             # what each open request is called, so "cancel the Busan trip" stops it and "cancel my hotel booking" does not
-            state["names"] = [f"{t.text} {t.title} R{t.n}" for t in open_]
+            "names": [f"{t.text} {t.title} R{t.n}" for t in open_],
             # whether the message names anything an open request's skill works on, so it is never taken for other work
-            state["near"] = any(t.skill.mentions(text) for t in open_)
-            state["other_work"] = self._other_work(text, open_, owned, pointed, bool(touches))
+            "near": any(t.skill.mentions(text) for t in open_),
+            "other_work": self._other_work(text, open_, owned, pointed, bool(touches))}
         if owned:  # whose work the words say it is: evidence for the relation, whichever model judges it
             state["owned_by"] = [s.title(text) for s in owned]
             state["open_work"] = [f"R{t.n}: {t.title}" for t in open_]
@@ -1688,11 +1743,9 @@ class Agent:
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}
-            if isinstance(self.decision, LocalDecision):
-                state["target_hint"] = hint or f"k{len(open_)}"
-                state["correction_target"] = next((f"k{i}" for i, task in enumerate(open_, 1)
-                                                    if str(task.n) == selected), "")
-        ans = self.decision.decide(state, questions)
+            hints["target_hint"] = hint or f"k{len(open_)}"
+            hints["correction_target"] = next((f"k{i}" for i, task in enumerate(open_, 1) if str(task.n) == selected), "")
+        ans = self._decide(state, questions, hints)
         target = open_[-1]
         rel, conf = ans["relation"]["choice"], ans["relation"]["confidence"]
         vote = ans.get("target") or {}
@@ -1959,8 +2012,10 @@ class Agent:
                               conf, user_text=text)]
         self.clock += 1
         state.put(Claim(req, REQUEST, whole(text), req, label=_short(text), at=self.clock))
+        if _outcome_from_state(state).get("status") == "failed":   # taken up again
+            state.claims.pop("progress.outcome", None)
         trailers = {"Request": req, "Relation": relation, "Branch": target.branch,
-                    "Base": self.repo.short(target.base), "Decision-Model": self.decision.name}
+                    "Base": self.repo.short(target.base), "Decision-Model": self._decider}
         if rel == "k4":
             kept = [c.label or c.id for c in state if c.type in (FINDING, DECISION) and c.status == CONFIRMED]
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
@@ -2328,7 +2383,7 @@ class Agent:
                     "Code-Applied": task.code_applied if task.code_applied != "none" else "",
                     "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
                     "Worktree-Conflict": wt_conflict,
-                    "Decision-Model": self.decision.name if conflicts else ""})
+                    "Decision-Model": self._decider if conflicts else ""})
                 task.status = "merged"
                 task.conversation_merged = True
                 self.checkpoints.clear(task.n)
@@ -2348,6 +2403,8 @@ class Agent:
                     earlier = self.conversation(task.n)
                     if earlier:
                         facts["conversation"] = earlier
+                    if isinstance(task.skill, LLMSkill):
+                        self._notices += admit.told(branch_state, main_state, merged, set(task.requests), i18n.template_lang(self.lang) == "ko")
                     pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
                 if not self.open_tasks():
                     roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
@@ -2432,6 +2489,7 @@ class Agent:
             "outcome": status,
             "reason": reason,
             "remaining": remaining,
+            "template": status == "failed",
         }
         ans = self._say("interim", facts, task, task.req, "", 1.0, source_ref=task.branch, sha=sha)
         return [ans]
@@ -2504,6 +2562,8 @@ class Agent:
         for t in roots:
             t.finalized = True
             self._notices += limits.broken(self, merged, t.skill, reqs)
+            if isinstance(t.skill, LLMSkill):
+                self._notices += admit.told(self.repo.read_state(t.branch), base, merged, reqs, i18n.template_lang(self.lang) == "ko")
             if isinstance(t.skill, SpecSkill):
                 self._notices += rules.ended(t.skill, base, merged, inquiry._Words(self.lang))
         return facts, ", ".join(sorted(reqs, key=_req_num))
@@ -2554,9 +2614,9 @@ class Agent:
         return f"‘{task.title}’ 요청" if i18n.template_lang(self.lang) == "ko" else f"“{task.title}”"
 
     def _intent_changed(self, earlier: Claim, later: Claim) -> float:
-        return noul(self.decision, {"earlier": f"{earlier.from_}: {earlier.id} = {earlier.value}",
-                                    "later": f"{later.from_}: {later.id} = {later.value}"},
-                    "Does the later request change the intent of the earlier one?")
+        return self._decide({"earlier": f"{earlier.from_}: {earlier.id} = {earlier.value}",
+                             "later": f"{later.from_}: {later.id} = {later.value}"},
+                            {"q": {"type": "noul", "instructions": "Does the later request change the intent of the earlier one?"}})["q"]["noul"]
 
     def _say(self, kind: str, facts: Dict[str, Any], task: Optional[Task], req: str, rel: str, conf: float,
              source_ref: str = "", sha: str = "", user_text: str = "",
@@ -2681,10 +2741,35 @@ class Agent:
         if open_:
             _log.info("restored %d open task(s): %s", len(open_), [t.branch for t in open_])
 
-    def _fail(self, task: Task, reason: str) -> None:
+    def _why(self, e: BaseException) -> str:
+        return excuse.why(e, self.llm, self.lang)
+
+    def _tell_failed(self, e: BaseException, req: str = "") -> List[Answer]:
+        """Say once that something failed, in the user's words; the work stays where it was."""
+        if getattr(e, "told", False) or not isinstance(e, Exception):
+            return []
+        e.told = True  # type: ignore[attr-defined]
+        self._notices = []
+        said = self._why(e)
+        ko = i18n.template_lang(self.lang) == "ko"
+        text = f"작업을 이어가지 못했습니다. {said}. 지금까지 한 것은 그대로 있으니 다시 보내 주시면 이어서 합니다." if ko else \
+            f"The work failed and stopped here. {said}. Nothing that was done is lost: send it again to carry on."
+        try:
+            return [self._record_answer("interim", text, req or f"req.{self.n}", "", 1.0, "main", self.repo.rev("main") or "",
+                                        user_text=self._incoming[1] if self._incoming else "",
+                                        extra={"Failed": http.masked(_short(" ".join(str(e).split()), 200)) or type(e).__name__})]
+        except (OSError, RuntimeError) as again:
+            _log.error("could not say that it failed: %s", again)
+            return []
+        finally:
+            self._incoming = None
+
+    def _fail(self, task: Task, e: BaseException) -> None:
         """A start that failed after req/<n> was made: close it and say it could not start."""
         try:
-            self._close_unstarted(task.n, task.text, task.title, task.independent, reason, shown=reason)
+            self._close_unstarted(task.n, task.text, task.title, task.independent,
+                                  http.masked(" ".join(str(e).split())) or type(e).__name__, shown=self._why(e))
+            e.told = True  # type: ignore[attr-defined]
         except Exception as e:  # the original error is what the caller reports; the next start closes what is left
             _log.error("req.%d: could not close %s after its start failed: %s", task.n, task.branch, e)
 
@@ -2748,6 +2833,8 @@ class Agent:
         else:
             subject = commits[-1][1].splitlines()[0] if commits[-1][1] else ""
             text = subject.partition(": open (")[2].rstrip(")") or subject
+        if status == "open" and _outcome_from_state(state).get("status") == "failed":
+            status = "failed"   # it stopped for good, until the user sends it again
         requests = [c.id for c in req_claims]
         if req_id not in requests:
             requests.insert(0, req_id)

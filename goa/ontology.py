@@ -82,6 +82,7 @@ class Claim:
     source_ref: str = ""             # file path, command, or provenance reference for evidence
     confidence: float = 0.0          # optional confidence in (0.0, 1.0] for assumptions/inferences
     verified_at: str = ""            # target fingerprint (tree/commit) where check passed
+    formula: str = ""                # how GOA computes the value from other claims ("trip.people * trip.meal")
 
     def __post_init__(self) -> None:
         if self.type not in TYPES:
@@ -130,6 +131,8 @@ class Claim:
             d["confidence"] = self.confidence
         if self.verified_at:
             d["verified_at"] = self.verified_at
+        if self.formula:
+            d["formula"] = self.formula
         if self.from_:
             d["from"] = self.from_
         return d
@@ -159,6 +162,7 @@ class Claim:
         c.source_ref = self.source_ref
         c.confidence = self.confidence
         c.verified_at = self.verified_at
+        c.formula = self.formula
         return c
 
     def same(self, other: Optional["Claim"]) -> bool:
@@ -178,7 +182,8 @@ class Claim:
                 or (self.evidence or "") != (other.evidence or "")
                 or (self.source_ref or "") != (other.source_ref or "")
                 or (self.confidence or 0.0) != (other.confidence or 0.0)
-                or (self.verified_at or "") != (other.verified_at or "")):
+                or (self.verified_at or "") != (other.verified_at or "")
+                or (self.formula or "") != (other.formula or "")):
             return False
         s_deps, o_deps = self.depends_on, other.depends_on
         if s_deps or o_deps:

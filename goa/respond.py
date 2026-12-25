@@ -159,7 +159,7 @@ class Responder:
         # idle, failed, stopped_incomplete) are written by the LLM whenever online, with templates
         # used only as fallback when offline or when the LLM fails, times out, or returns empty.
         instant = facts.get("kind") == "cancel" and bool(facts.get("instant")) and self.t == self.lang
-        if not self.llm.offline and not instant:
+        if not self.llm.offline and not instant and not facts.get("template"):
             timeout = self.interim_timeout if facts.get("kind") in INTERIM_KINDS else None
             try:
                 text = self._complete(
