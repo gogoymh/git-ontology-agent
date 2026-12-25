@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, listask, lists, log, notes, schedule, settled
+from . import i18n, inquiry, listask, lists, log, notes, numerals, schedule, settled, unplaced
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -84,6 +84,15 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         shown = i18n.number(x.u)
         return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’에서 {shown}은 하나당 값인가요, 모두 합친 값인가요? ‘개당’ 또는 ‘모두 합쳐서’로 답해 주세요.",
                                                   f"In “{x.unclear}”, is {shown} for each one or for all of them? Reply “each” or “in total”."), Unclear=json.dumps(["each", source]))
+    abroad = _currencies(source) if r.kind != lists.PLAN else []
+    if abroad:
+        _log.info("req.%d mixes won with %s: the rate is asked for", n, abroad)
+        if len(abroad) > 1:
+            return notes.tell(a, text, n, "list", say(f"{', '.join(abroad)} 금액이 섞여 있어 더하지 않았습니다. 원으로 바꾼 금액으로 다시 보내 주세요.",
+                                                      "The amounts are in several currencies, so I added nothing up. Please send them all in won."))
+        name = say(abroad[0], {"달러": "dollar", "유로": "euro", "엔": "yen", "위안": "yuan", "파운드": "pound"}[abroad[0]])
+        return notes.tell(a, text, n, "list", say(f"원과 {name} 금액이 섞여 있어 아직 더하지 않았습니다. 1{name}에 몇 원으로 계산할까요? ‘1400원’처럼 답해 주세요.",
+                                                  f"The amounts are in won and {name}s, so I added nothing up yet. How many won is one {name}? Reply like “1400 won”."), Unclear=json.dumps(["rate", source]))
     if r.kind == lists.PLAN and not r.options.get("start") and not r.options.get("finish"):
         names = ", ".join(f"{x.name} {x.d}" + ("일" if say.ko else " days") for x in r.items)
         return notes.tell(a, text, n, "list", say(f"언제 시작하나요? 시작일을 알려 주시면 일정을 짜겠습니다: {names}.", f"When does it start? Tell me the start date and I'll lay out the schedule: {names}."), Unclear=json.dumps(["start", source]))
@@ -103,6 +112,17 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         a._notices.append("\n" + _grid(skill, state, say))
     _log.info("req.%d begins a %s of %d items", n, r.kind, len(r.items))
     return a._start(text, n, bool(a.open_tasks()), skill, claims)[1]
+
+
+def _currencies(source: str) -> List[str]:
+    """The other currencies in a list that has amounts in won, or in none, beside them."""
+    if unplaced.rate_in(source)[0]:
+        return []
+    _, body = lists._body(source)
+    parts = [p for p in lists._PART.split(body) if p and re.search(r"\d", p)]
+    found = [unplaced._ABROAD.search(p) for p in parts]
+    names = list(dict.fromkeys(unplaced.currency(m.group("s") or m.group("c")) for m in found if m))
+    return names if names and (len(names) > 1 or not all(found)) else []
 
 
 def _grid(skill: lists.ListSkill, state: Any, say: "inquiry._Words") -> str:
@@ -132,6 +152,13 @@ def _settled(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         r = lists.read(f"{source}, 시작일 {day.group()}", known) if day else None
         if r is not None and lists._WEEKDAYS.search(text):
             r.options["basis"] = "weekdays"
+    elif need == "rate":
+        m = re.search(r"(?<![\d.,])(\d[\d,]{0,12}(?:\.\d{1,6})?)\s?(?:원|won\b|krw\b)", numerals.digits(t)) or re.fullmatch(r"\W*(\d[\d,]{0,12}(?:\.\d{1,6})?)\W*", t)
+        if not m:
+            return None
+        source, said = unplaced._in_won(f"{source}, 환율 {m.group(1)}원", re.search(r"[가-힣]", source) is not None)
+        a._notices += said
+        r = lists.read(source, known)
     else:
         each = "each" if _EACH.search(t) else "all" if _ALL.search(t) else ""
         r = lists.read(source, known, each) if each else None

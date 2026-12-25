@@ -3,6 +3,11 @@
     SUPPOSED  "수량이 30이면?", "what if the price goes up 10%?"            nothing is set, the result is asked for
     HEARD     "경쟁사는 12000원이래", "last year the price was 11000"         somebody else's or an old value
     OPINION   "30개로 바꾸는 게 좋을까?", "should I change it to 30?"         advice is asked for, nothing is decided
+    CALLED_OFF "30개로 바꾸기로 했다가 취소했어"                             a change that was planned and dropped
+    MISTAKEN  "30개인 줄 알았는데 아니었어", "I thought it was 30"           what somebody believed, no value now
+    MAYBE     "나중에 30개로 바꿀 수도 있어", "we might raise it later"        a change nobody has decided on
+    LATER     "내년에는 30개로 올릴 예정이야"                                 a value of a later time, not of now
+    ALLOWED   "30개까지는 괜찮아", "up to 30 units is fine"                  what would be fine, not what it is
     PLAIN     "수량이 25개였네요", "고객이 30개로 바꿔 달래"                   a value to use, or none of these
 
 It is judged here only; what reads a message asks here first. A request passed on ("바꿔 달래") is a request, and so is a
@@ -17,6 +22,8 @@ from .patterns import lazy
 from .skills import _QUESTION, _TELL
 
 PLAIN, SUPPOSED, HEARD, OPINION = "", "supposed", "heard", "opinion"
+CALLED_OFF, MISTAKEN, MAYBE, LATER, ALLOWED = "called_off", "mistaken", "maybe", "later", "allowed"
+UNDECIDED = (CALLED_OFF, MISTAKEN, MAYBE, LATER, ALLOWED)
 
 _END = r"(?=[\s,?？.!]|$)"
 IF_KO = lazy(r"만약|만일|[\d가-힣%]면(?:은|요)?" + _END)
@@ -56,6 +63,22 @@ _QUOTED = lazy(r"(?:이래|(?<=[\d개원명%일년월점회건대])래|(?:한|�
 _SELLS = lazy(r"\b(?:is|are|sells?|charges?|offers?|has|have|pays?|costs?|gets?|does)\b")
 _WHO = lazy(r"^\W*(?:(?:아|음|참|근데|그런데|방금|아까)\s+)*(?P<who>[가-힣]{1,10}?(?:님|들|사|처|팀)?)(?:이|가|은|는|께서|에서|한테서|에서는)\s"
             r"|\b(?P<en>(?:he|she|they|someone|somebody|(?:the|our|my) [a-z]+)) (?:says?|said|claims?|mentioned|told)\b")
+
+# Said of a value, and still no value to use: these come before anything that reads a wish for a change.
+_CALLED_OFF = lazy(r"(?:기로 ?(?:했|하)|려고 ?(?:했|하)|려(?:다|했)|자고 ?(?:했|하)|ㄹ까 ?(?:했|하)|까 ?했|(?:었|았|했|꿨|렸|췄|였)다)[가-힣]{0,4}[\s,]*(?:결국 |그냥 |다시 |도로 |바로 |나중에 )*(?:취소|철회|그만|말았|말기로|관두|관뒀|접었|접기로|없던 ?(?:일|걸)|무산|보류|포기|원래대로|안 ?(?:하기로|했|바꾸|바꿨|하려)|하지 ?않)"
+                      r"|\b(?:was|were|had|have|planned|decided|wanted|meant|intended)\b.{0,80}\b(?:but|then|and then)\b.{0,40}\b(?:cancell?ed|called (?:it )?off|dropped (?:it|that|the)|changed (?:my|our) minds?|decided (?:not to|against)|didn['’]?t|did not|gave up|scrapped|never mind)\b")
+_MISTAKEN = lazy(r"(?:인|는|은|ㄴ|된|한|던|일) ?줄(?:로|만)? ?(?:알았|착각|생각했)|(?:이라|라|다)고 ?(?:착각|오해|잘못 ?알)|잘못 ?알(?:고|았)"
+                    r"|\b(?:i|we) (?:(?:had )?thought|assumed|believed|was under the impression|mistakenly thought)\b.{0,60}\b(?:was|were|would be|had been)\b")
+_MAYBE = lazy(r"(?:ㄹ|을|할|꿀|릴|출|일|갈|칠|쓸|될|높일|살) ?(?:수도 ?있|지도 ?(?:모르|몰)|지 ?모르)|(?:바꾸|올리|내리|늘리|줄이|고치|하|낮추|높이|변경하|조정하)게 ?될 ?(?:수|지|것 ?같)"
+                 r"|\b(?:might|may|could)\b (?:\w+ ){0,2}?(?:be |have to |need to |want to )?(?:chang|rais|lower|increas|decreas|reduc|cut|mov|switch|updat|go |become|end up)\w*|\b(?:perhaps|maybe) (?:we|i)['’]?(?:ll| will| might| could)?\b.{0,60}\blater\b")
+_LATER_KO = r"(?:내년|내후년|후년|다음 ?(?:달|주|해|분기|학기|시즌|번)|다다음 ?(?:달|주)|(?:하|상)반기|연말|연초|나중|추후|향후|언젠가|몇 ?(?:년|달|개월) ?(?:뒤|후)|[\d]+ ?(?:년|달|개월|주) ?(?:뒤|후))"
+_LATER = lazy(rf"(?<![가-힣])(?P<when>{_LATER_KO})(?:에는|에|부터는|부터|엔|은|는|쯤|까지)?\s.{{0,80}}(?:예정|계획|할 ?거|ㄹ ?거|(?:꿀|릴|출|일|갈|될|칠) ?(?:거|것|생각|듯)|할 ?(?:생각|것)|기로 ?(?:했|돼|되)|(?:오른|오르|내린|바뀐|된)다)"
+                 r"|\b(?:will|plan(?:s|ning)? to|going to|expect to|intend to|is due to)\b.{0,80}\b(?P<en>next (?:year|month|quarter|season|week)|later(?: this year)?|in (?:a few|\d+|two|three|six) (?:years?|months?|weeks?)|someday)\b"
+                 r"|\b(?P<en2>next (?:year|month|quarter|season|week)|in (?:a few|\d+|two|three|six) (?:years?|months?|weeks?)|someday)\b.{0,80}\b(?:will|plan(?:s|ning)? to|going to|expect to|intend to)\b")
+LATER_WORD = lazy(rf"(?<![가-힣])(?P<when>{_LATER_KO})(?:에는|에|의|은|는)?\s|\b(?P<en>next (?:year|month|quarter|season))\b")
+_ALLOWED = lazy(r"(?:까지(?:는|도|야|면)?|이하(?:면|라면)?|이내(?:면|라면)?|정도(?:는|까지는|면)?|안쪽(?:이면)?)\s*(?:다 |모두 |충분히 |그럭저럭 |얼마든지 )*(?:괜찮|가능|허용|감당|상관 ?없|문제 ?없|좋아|무방|돼(?:요)?" + _END + r"|됩니다|되니까|버틸)"
+                   r"|\b(?:up to|as (?:many|much|high|low) as|anything (?:up to|under|below)|at most)\b.{0,60}\b(?:is|are|would be|['’]s) (?:still |also |all |totally |perfectly )*(?:fine|ok|okay|acceptable|alright|all right|possible|good|allowed)\b"
+                   r"|\b(?:can|could) (?:go|take|handle|accept|do|afford) (?:\w+ )?(?:up to|as (?:many|much|high|low) as)\b")
 
 # Advice asked for, or a thought still going on.
 _ADVICE = lazy(r"(?:좋|나|낫|될|되|할|바꿀|올릴|내릴|늘릴|줄일|맞출|낮출|높일|갈|쓸|맞|괜찮|어떨|이상할|무리일|비쌀|쌀)(?:을|으)?까(?:요|나|봐)?(?:$|[\s?？.!])"
@@ -99,9 +122,26 @@ def _wants(t: str) -> bool:
     return bool(ORDER.search(t) or _ACT.search(t) or _PASSED_ON.search(t))
 
 
+def undecided(t: str) -> Said:
+    """Whether `t` (lowercased) tells a value that is not decided: called off, believed, possible, of a later time, allowed."""
+    if asks(t) and not t.rstrip().endswith("."):
+        return Said(PLAIN, "")
+    if ORDER.search(t) or _ACT.search(t):
+        return Said(PLAIN, "")
+    for kind, pat in ((CALLED_OFF, _CALLED_OFF), (MISTAKEN, _MISTAKEN), (MAYBE, _MAYBE), (LATER, _LATER), (ALLOWED, _ALLOWED)):
+        m = pat.search(t)
+        if m:
+            return Said(kind, next((g for g in m.groupdict().values() if g), "") if kind == LATER else "")
+    return Said(PLAIN, "")
+
+
 def judge(text: str) -> Said:
     """What `text` says as a whole."""
     t = text.lower().strip()
+    if len(t) <= 1000 and _AMOUNT.search(t):
+        said = undecided(t)
+        if said.kind:
+            return said
     if len(t) > 1000 or not _AMOUNT.search(t):
         return Said(SUPPOSED if len(t) <= 8000 and supposes(t) else PLAIN, "")
     advice = _ADVICE.search(t)
@@ -120,9 +160,19 @@ def judge(text: str) -> Said:
     return Said(SUPPOSED if supposes(t) else PLAIN, "")
 
 
+_BELIEVED = lazy(r"^(?P<head>.{0,80}?)(?:인|는|은|ㄴ|된|한|던|일) ?줄(?:로|만)? ?(?:알았|착각했|생각했)는데[\s,]+|^(?:oh |sorry,? )?(?:i|we) (?:thought|assumed|believed)\b[^.;]{0,60}?(?:,? but|;)\s+", re.IGNORECASE)
+
+
+def believed(text: str) -> str:
+    """The part of `text` that only tells what was believed before the rest corrects it: "30개인 줄 알았는데 " of
+    "수량이 30개인 줄 알았는데 25개더라, 25개로 바꿔줘"; "" when there is none."""
+    m = _BELIEVED.match(text) if len(text) <= 400 else None
+    return m.group() if m and _AMOUNT.search(m.group().lower()) and _wants(text[m.end():].lower()) else ""
+
+
 def clauses(text: str) -> List[str]:
     """The sentences of `text`."""
     return [c for c in _CLAUSE.split(text) if c and c.strip()] if len(text) <= 1000 else [text]
 
 
-__all__ = ["HEARD", "IF_EN", "IF_KO", "OPINION", "ORDER", "PLAIN", "SUPPOSED", "Said", "asks", "clauses", "judge", "supposes"]
+__all__ = ["ALLOWED", "CALLED_OFF", "LATER", "MAYBE", "MISTAKEN", "UNDECIDED", "believed", "undecided", "HEARD", "IF_EN", "IF_KO", "OPINION", "ORDER", "PLAIN", "SUPPOSED", "Said", "asks", "clauses", "judge", "supposes"]

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -1328,6 +1328,10 @@ class Agent:
             return self._ask_job({"n": n, "text": text, "target": None, "jobs": [r.skill.name for r in found]})
         if found:
             return self._correct_main(found[0], text, n, independent)
+        if self.llm.offline:
+            talk = opening.answer(self, text, n, self._route(text, self.open_tasks() if independent else ()))
+            if talk is not None:
+                return talk
         return self._start(text, n, independent)[1]
 
     def _tell_values(self, asked: List[Tuple[Skill, Claim]], main: State, n: int, independent: bool) -> Answer:

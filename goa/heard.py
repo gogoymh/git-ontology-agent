@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Tuple
 
-from . import i18n, inquiry, log, notes, settled, speech
+from . import i18n, inquiry, limits, log, notes, settled, speech
 from .intake import Message, whole
 from .ontology import FINDING, Claim
 from .patterns import lazy
@@ -74,6 +74,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return _heard(a, text, n, said.whose, say)
     if said.kind == speech.OPINION:
         return _advice(a, text, n, say)
+    if said.kind in speech.UNDECIDED:
+        return None if limits.states(text) else _undecided(a, text, n, said, say)
     return _recalled(a, text, n, say)
 
 
@@ -101,6 +103,30 @@ def _advice(a: "Agent", text: str, n: int, say: "inquiry._Words") -> Optional[Li
     return notes.tell(a, text, n, "advice", " ".join(filter(None, [got, _how(hit, say)])), hit.job.ref) if got else None
 
 
+_NOT_YET = {
+    speech.CALLED_OFF: ("취소된 계획이라 값은 바꾸지 않았습니다.", "That plan was called off, so I changed no value."),
+    speech.MISTAKEN: ("잘못 알고 계셨던 값이라 쓰지 않았습니다.", "That was a mistaken value, so I did not use it."),
+    speech.MAYBE: ("아직 정하신 값이 아니라서 바꾸지 않았습니다.", "That is only a possibility, so I changed no value."),
+    speech.LATER: ("나중 값으로 기억해 두고 지금 값은 바꾸지 않았습니다.", "I noted that as a later value and left today's value as it is."),
+    speech.ALLOWED: ("괜찮은 범위로 이해했고 값은 바꾸지 않았습니다.", "I took that as what would be fine and changed no value."),
+}
+
+
+def _undecided(a: "Agent", text: str, n: int, said: "speech.Said", say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """A value that is not decided. One of a later time is kept with its time; for the others the message is only answered."""
+    hit = _hit(a, text)
+    if hit is None and not settled.owners(a.skills, text) and (a.llm.offline or not _known_in(a, text)):
+        return None
+    now, how = (_now(hit, say), "" if said.kind == speech.MISTAKEN else _how(hit, say)) if hit else ("", "")
+    told = " ".join(filter(None, [say(*_NOT_YET[said.kind]), now, how]))
+    _log.info("req.%d tells a value that is not decided (%s): nothing changed", n, said.kind)
+    if said.kind != speech.LATER:
+        return notes.tell(a, text, n, said.kind, told)
+    labels = ", ".join(c.label or c.id for c in hit.claims) if hit else ""
+    return notes.keep(a, text, n, "heard", told, [Claim(f"{PREFIX}{n}", FINDING, " ".join(whole(text).split())[:200],
+                                                         label=" ".join(filter(None, [said.whose, labels])) or say("나중 계획", "a later plan"))])
+
+
 def _known_in(a: "Agent", text: str) -> bool:
     """Whether `text` names a value the conversation holds, for work a model did."""
     from .dialog import _known, _would_change  # it asks this module first
@@ -113,7 +139,7 @@ def _recalled(a: "Agent", text: str, n: int, say: "inquiry._Words") -> Optional[
     t = text.lower()
     if len(t) > 120 or not _ASKS.search(t):
         return None
-    whose = next((g for m in (speech._BY_OTHERS.search(t + " "), speech._BACK_THEN.search(t + " ")) if m for g in m.groups() if g), "")
+    whose = next((g for m in (speech._BY_OTHERS.search(t + " "), speech._BACK_THEN.search(t + " "), speech.LATER_WORD.search(t + " ")) if m for g in m.groups() if g), "")
     if not whose:
         return None
     words = [w for w in re.sub(r"^(?:our|the|a|my) ", "", whose).split()]
@@ -128,10 +154,13 @@ def _recalled(a: "Agent", text: str, n: int, say: "inquiry._Words") -> Optional[
 
 def without(text: str) -> Tuple[str, List[str]]:
     """(`text` without the sentences that only tell something heard, those sentences), when the rest asks for a change."""
+    before = speech.believed(text)
+    if before:
+        return Message(text[len(before):], whole(text), getattr(text, "redacted", False)), [before.strip(" ,")]
     parts = speech.clauses(text)
     if len(parts) < 2:
         return text, []
-    held = [p for p in parts if speech.judge(p).kind == speech.HEARD]
+    held = [p for p in parts if speech.judge(p).kind in (speech.HEARD, *speech.UNDECIDED)]
     rest = [p for p in parts if p not in held]
     if not held or not any(speech.ORDER.search(p.lower()) or settled.CHANGE.search(p.lower()) for p in rest):
         return text, []

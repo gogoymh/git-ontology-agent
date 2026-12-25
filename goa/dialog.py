@@ -60,7 +60,7 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     text, told = heard.without(text)
     if told:
         _log.info("read without %d sentences that only tell something heard", len(told))
-        a._notices.append(inquiry._Words(a.lang)(f"‘{' '.join(told)[:80]}’ 부분은 들은 말이라 값으로 쓰지 않았습니다.", f"I took “{' '.join(told)[:80]}” as something you heard and used no value from it."))
+        a._notices.append(inquiry._Words(a.lang)(f"‘{' '.join(told)[:80]}’ 부분은 정해진 값이 아니라서 쓰지 않았습니다.", f"I took “{' '.join(told)[:80]}” as no decided value and used nothing from it."))
     first = negation.read(text)
     if limits.states(text):
         return text, None  # "합계는 40만원을 넘기지 마" sets a limit
