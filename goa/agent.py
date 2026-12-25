@@ -17,11 +17,12 @@ import os
 import re
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -69,6 +70,8 @@ class Answer:
     relation: str = ""   # k1..k5 when a follow-up triggered it
     source: str = ""     # branch@sha or main@sha the answer was written from
     commit: str = ""     # commit on the `answers` branch
+    quick: bool = field(default=False, compare=False, repr=False)   # a step that took no time: a screen may leave it out (goa.screen)
+    brief: str = field(default="", compare=False, repr=False)       # the same in one short line, for a screen
 
 
 @dataclass
@@ -97,6 +100,7 @@ class Task:
     failure_reason: str = ""
     held_on: Optional[Tuple[str, str]] = None   # (main_head, branch_head) while its work waits for a value from the user
     corrects: bool = False          # it changes inputs of work already on main
+    step_seconds: float = 0.0       # how long the last step took to work out, without its commit
     synced_main_head: str = ""      # main commit head last synced for cross-branch dependency drift
 
     @property
@@ -990,6 +994,7 @@ class Agent:
 
         def _run_one(item: Tuple[Task, Optional[str], State, int, str, CancelToken]):
             task, head, state, step_clock, folder, token = item
+            began = time.monotonic()
             try:
                 with cancel_scope(token), oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
                     claims = run_with_recovery(
@@ -1005,6 +1010,7 @@ class Agent:
             except BaseException as exc:
                 return task, head, state, None, exc
             finally:
+                task.step_seconds = time.monotonic() - began
                 with self.lock:
                     self._finish_inflight(task.branch, token)
                     left = self._wt_inflight.get(task.n, 1) - 1
@@ -1116,7 +1122,8 @@ class Agent:
                         if step_text and step_norm not in seen_norms:
                             task.last_interim = step_text
                             task.interims.append(step_text)
-                            out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha))
+                            quick = task.step_seconds < screen.QUICK
+                            out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha, extra={"Step": "quick" if quick else "long"}, quick=quick))
                         elif step_text:
                             _log.debug("suppressing duplicate step interim for %s: %s", task.branch, step_text)
                     if stale and any(c.id in stale for c in claims):
@@ -1253,6 +1260,7 @@ class Agent:
                 rel = rel_code if rel_code in NAMES else ""
                 ans_text = (blobs.get(f"{sha}:answer.txt") or "").rstrip("\n")
                 items.append({
+                    **({"quick": True} if tr.get("Step") == "quick" else {}),
                     "type": "answer",
                     "kind": kind,
                     "text": ans_text,
@@ -2562,7 +2570,8 @@ class Agent:
             task.last_interim = stripped
             if stripped and _norm_text(stripped) not in {_norm_text(t) for t in task.interims}:
                 task.interims.append(stripped)
-        return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra)
+        brief = self.responder.brief(facts) if kind == "interim" and self.llm.offline else ""
+        return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra, brief=brief)
 
     def _sync_created_missions(self, task: Task, state: State, new_claims: Sequence[Claim] = ()) -> List[Dict[str, Any]]:
         """Sync missions created during `task` from the turn log, state progress claim, and newly committed claims."""
@@ -2586,16 +2595,17 @@ class Agent:
 
     def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
                        ref: str, sha: str, user_text: str = "",
-                       extra: Optional[Dict[str, str]] = None) -> Answer:
+                       extra: Optional[Dict[str, str]] = None, quick: bool = False, brief: str = "") -> Answer:
         source = f"{ref}@{self.repo.short(sha)}"
         if self._notices:
+            brief = " ".join([brief, *self._notices]) if brief else ""
             text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
             user_text=whole(user_text))
-        ans = Answer(kind, text, req, rel, source, commit)
+        ans = Answer(kind, text, req, rel, source, commit, quick, brief)
         self.answers.append(ans)
         _log.info("answer %s from %s: %s", kind, source, text)
         if self.on_answer:

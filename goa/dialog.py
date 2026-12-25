@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, log, measure, negation, notes, ownformula, places, plans, removal, rules, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, derive, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, loans, log, measure, negation, notes, ownformula, places, plans, removal, rounding, rules, settled, several, smalltalk, speech, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -141,6 +141,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if got is not None:
         return got
     got = removal.answer(a, text, n) or removal.undo(a, text, n)
+    if got is not None:
+        return got
+    got = rounding.answer(a, text, n) or derive.tax(a, text, n) or loans.answer(a, text, n) or derive.answer(a, text, n)
     if got is not None:
         return got
     got = links.answer(a, text, n) or plans.answer(a, text, n) or listing.answer(a, text, n)

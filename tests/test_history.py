@@ -200,7 +200,7 @@ class HistoryTests(unittest.TestCase):
         n_extra = (max(total_answers - 4, 0) + 4) // 5 + 1
         cmd = '{"type": "history", "limit": 5}\n'
         events = self.run_serve(self.repo_path, "--llm", "offline", "--decision", "local", "--lang", "en",
-                                "--history", "4", stdin=cmd * n_extra)
+                                "--history", "4", "--verbose", stdin=cmd * n_extra)  # every step, so the pages add up to all of git
         pages = [e for e in events if e["type"] == "history"]
         self.assertEqual(len(pages), 1 + n_extra)
         self.assertNotIn("older", pages[0])

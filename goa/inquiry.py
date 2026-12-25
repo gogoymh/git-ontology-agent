@@ -53,7 +53,7 @@ _WHY_ONLY = lazy(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|�
 _COMPARE = lazy(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
 _AT_MOST = lazy(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지|넘기지|미만|초과하지|못 ?넘|\b(?:under|below|within|at most|up to|no more than"
                       r"|not exceed|less than|or less|max(?:imum)? of)\b")
-_AT_LEAST = lazy(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
+_AT_LEAST = lazy(r"이상|(?:최소|적어도)(?=\s*[\d₩])|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
 _HOW_FAR = lazy(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
                       r"|\b(?:max(?:imum)?|min(?:imum)?|most|least|largest|biggest|highest|lowest|smallest)\b|\bwhat\b")
 _GOAL = lazy(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bbrings?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
@@ -511,6 +511,8 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
         return None
     n = numbers[0]
     before = [s for s in said if s.end <= n.start]
+    if not before and supposes(t) and re.match(r"\s?[가-힣%]{0,3}?(?:이라면|라면|이면|면)(?:은|요)?[\s,]", t[n.end:]) and skill.interpret(_premise(text), "probe", job.state, 0):
+        return None  # "20년이면 월 상환액이 얼마야?": a condition is supposed, and the result asked for comes after it
     if before and before[-1].cid not in skill.produces:
         return None  # "수량이 30이면 합계가 얼마야?": the amount is said of the input
     out = before[-1].cid if before and before[-1] in results else results[0].cid

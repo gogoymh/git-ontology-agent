@@ -8,7 +8,7 @@ from dataclasses import asdict
 from functools import cached_property
 from typing import Any, BinaryIO, Callable, Dict, Optional
 
-from . import __version__, log
+from . import __version__, log, screen
 from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
@@ -380,7 +380,7 @@ class Server:
         # Leave the target open so the next call can answer the clarification first.
         if not agent.pending:
             answers.extend(agent.run())
-        return {"answers": [asdict(answer) for answer in answers], "in_progress": agent.busy(),
+        return {"answers": [{k: v for k, v in asdict(answer).items() if k not in ("quick", "brief")} for answer in screen.spoken(answers, screen.wanted())], "in_progress": agent.busy(),
                 "needs_clarification": bool(agent.pending), "pending": pending(agent)}
 
     def history(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
