@@ -26,7 +26,8 @@ _SAVE = re.compile(rf"(?<![^\W_]){_KO}(?:으로|로|이라고|라고)\s*(?:이�
 _BACK = re.compile(rf"(?<![^\W_]){_KO}(?:으로|로|을|를)\s*(?:다시\s*)?(?:돌아가|되돌|돌려|바꿔|바꾸|변경|전환|적용|복구|해 ?줘|하자|갈게|가자|진행|선택)|\b(?:go back|return|revert|switch|change|restore|apply|use|back|go with)\b.*?\b{_EN}\W*(?:please)?\W*$")
 _COMPARE = re.compile(r"비교|차이|뭐가 ?달라|\bcompar|\bvs\b|\bversus\b|\bdifferen")
 _ANY_KO = re.compile(r"(?<![^\W_])([^\W_]{1,12}안)(?=이랑|하고|랑|과|와|의|은|는|이|을|를|,|\s|$)")
-_ANY_EN = re.compile(rf"\b{_EN.replace('?P<en>', '')}")
+# "plan a Daegu trip" names no plan A
+_ANY_EN = re.compile(rf"\b{_EN.replace('?P<en>', '')}(?!\s+(?!(?:and|or|vs|versus|with|to|from|please|now)\b)\w)")
 _SHORT = re.compile(r"(?:[a-z0-9]|[가나다라마갑을병정]|\d{1,2})안|[a-z0-9]")
 _ALL = re.compile(r"저장(?:해 ?둔|한) ?(?:안|것|값)|(?:모든|전체) ?안|안들|\b(?:the|my|all|saved) (?:plans|options|versions|scenarios)\b")
 _DROP = re.compile(r"지워|삭제|없애|\b(?:delete|remove|drop)\b")

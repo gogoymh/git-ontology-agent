@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, limits, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -153,12 +153,10 @@ class Agent:
         self.max_concurrency = max(1, int(raw_conc)) if raw_conc.isdigit() else 4
         self._wt_inflight: Dict[int, int] = {}
         self._discard_pending: Dict[int, Worktree] = {}
-        self.skills = skills or default_skills(self.llm, self.lang, self.workspace_dir)
+        self.lang_given = bool(lang)    # asked for on opening: the one kept in the conversation does not replace it
+        self._own_skills = skills
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
-        for s in self.skills:
-            s.conversation = self.conversation
-        self._shelf = ownformula.Shelf(self.skills, self.lang)
-        self.responder = Responder(self.llm, self.lang)
+        self.set_skills()
         self.tasks: List[Task] = []
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
         self.pending: Optional[Dict[str, Any]] = None
@@ -173,6 +171,18 @@ class Agent:
         self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
         self.answers: List[Answer] = []
         self._load()
+
+    def set_skills(self) -> None:
+        """The skills and the responder, in the language of the answers."""
+        self.skills = self._own_skills or default_skills(self.llm, self.lang, self.workspace_dir)
+        for s in self.skills:
+            s.conversation = self.conversation
+        self._shelf = ownformula.Shelf(self.skills, self.lang)
+        self.responder = Responder(self.llm, self.lang)
+
+    def reopen(self) -> None:
+        """Read this conversation from git again: the open work carries on with the skills there are now."""
+        self._reload()
 
     def _hold_refs(self, held: bool, unchanged: bool) -> None:
         repo = getattr(self, "repo", None)
@@ -219,6 +229,7 @@ class Agent:
         """The open work, counters and pending question as git holds them; returns the answers log."""
         self.repo.ensure_main(DEFAULT_POLICY)
         self.policy = _policy(self._read_policy())
+        language.restore(self)
         self._relink([self.repo.read_state(b) for b in self.repo.branches("req/")
                       if self.llm.offline and self.repo.merge_base("main", b) != self.repo.rev(b)])
         self._restore()
@@ -1985,10 +1996,10 @@ class Agent:
         for cid in [i for i in state.claims if undo and "#" in i]:  # the values it left are history of git only
             if cid.split("#")[0] in dict(undo.before) and cid not in undo.past:
                 del state.claims[cid]
-        for cid, before in gone:  # taken back to what it was before it had a value
+        for cid, was in gone:  # taken back to what it was before it had a value
             state.claims.pop(cid, None)
-            if before is not None:
-                state.put(before.clone())
+            if was is not None:
+                state.put(was.clone())
         invalid += [i for i in state.invalidate([cid for cid, _ in gone]) if i not in invalid] if gone else []
         if gone:
             dropped_own = ownformula.prune(state)

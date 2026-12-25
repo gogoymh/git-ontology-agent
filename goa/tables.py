@@ -1,12 +1,14 @@
 """Work as a table, as CSV, over a range of one input, and by what moves a result most. Everything is computed in memory.
 
     table     "지금 값을 표로 정리해줘"                         every value there is
+    json      "JSON으로 내보내줘"                              the same, for a program
     csv       "CSV로 뽑아줘"                                  the same, to paste into a spreadsheet
     sweep     "수량 10부터 50까지 10씩 바꿔 가며 합계 표로"      a result for each value of one input
     impact    "합계에 가장 영향이 큰 조건이 뭐야?"               each numeric input 10% higher, one at a time
     derived   "합계의 10%는?"                                 a sum over a value the work holds"""
 from __future__ import annotations
 
+import json
 import re
 from decimal import Decimal
 from typing import Any, List, Optional, Sequence, Tuple
@@ -25,6 +27,7 @@ IMPACT = 10            # percent each input is raised by
 
 _TABLE = re.compile(r"표로|표를|표 ?(?:하나|좀|만들|그려|보여)|도표|\btable\b")
 _CSV = re.compile(r"(?<![a-z])csv(?![a-z])|씨에스브이|(?:엑셀|스프레드시트)(?:에|로|용)|\b(?:for|in|into) (?:excel|a spreadsheet)\b", re.IGNORECASE)
+_JSON = re.compile(r"(?<![a-z])json(?![a-z])|제이슨", re.IGNORECASE)
 # "수량 10, 20, 30일 때": the values to try, one by one.
 _ONE = r"\d+(?:,\d{3})*(?:\.\d+)?\s?(?:천만|백만|십만|만|천|억|k\b|m\b)?"
 _LISTED = re.compile(rf"{_ONE}[가-힣%]{{0,2}}(?:(?:,\s*and\s+|,\s+|\s*(?:와|과|랑|하고|and)\s+|\s*/\s*){_ONE}[가-힣%]{{0,2}})+")
@@ -40,6 +43,7 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], lang: str) -
     if not jobs:
         return None
     table, csv = bool(_TABLE.search(t)), bool(_CSV.search(t))
+    as_json = bool(_JSON.search(t)) and not settled.CHANGE.search(t)
     impact = bool(_IMPACT.search(t)) and (inquiry._asks(t) or not settled.CHANGE.search(t))
     about = [j for j in jobs if j.skill.name in {s.name for s in settled.owners(skills, text)}]
     if not about:
@@ -49,6 +53,9 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], lang: str) -
     elif _names_new_work(t, about):
         return None
     say = _Words(lang)
+    if as_json:
+        got = _json(about, say)
+        return Reply("json", got, about[0].ref) if got else None
     if table or csv:
         for job in about:
             got = _sweep(t, job, say, csv)
@@ -123,6 +130,24 @@ def _values(job: Job, say: _Words, csv: bool, titled: bool) -> str:
     if csv:
         return lead + "\n" + _csv([head, *shown])
     return lead + "\n" + _grid(head, [(a, _exact(v), s) for a, v, s in shown], (False, True, False))
+
+
+def _json(jobs: Sequence[Job], say: _Words) -> str:
+    """The values of `jobs` as one JSON document: a list when there is more than one piece of work."""
+    out, titles = [], []
+    for job in jobs:
+        state, rows = _values_of(job)
+        if not rows:
+            continue
+        title = job.skill.title_on("", state)
+        titles.append(title + (" " + say.unfinished(job) if say.unfinished(job) else ""))
+        out.append({"work": title, "values": [{"name": c.label or c.id, "value": job.skill.shown(c.id, c.value) if isinstance(job.skill, SpecSkill) else c.value,
+                                               "from": _source(c, job.skill, say)} for c in rows]})
+    if not out:
+        return ""
+    # a fence inside a value would end the block early; \\u0060 is the same character to every reader
+    body = json.dumps(out[0] if len(out) == 1 else out, ensure_ascii=False, indent=2, allow_nan=False).replace("`", "\\u0060")
+    return say(f"{', '.join(titles)}의 지금 값입니다.", f"{', '.join(titles)}, as it is now.") + "\n```json\n" + body + "\n```"
 
 
 def _sweep(t: str, job: Job, say: _Words, csv: bool) -> Optional[str]:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, stats, tables, todo
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, language, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -117,7 +117,7 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
     if len(text) > 2000:
         return None
-    for read in (finished.given_value, limits.answer, finished.answer, finished.ask_value):
+    for read in (language.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:
             return got

@@ -83,6 +83,11 @@ def _names_of(body: str) -> List[str]:
     return out
 
 
+# "세금 계산식을 소득 * 5%로 바꿔줘": the formula of a name there is, written again
+_REWRITTEN = re.compile(r"^\s*([^\W\d][^=,]*?)(?:의)?\s*(?:계산 ?식|공식|수식|식)(?:을|를|은|는)?\s+(.*[-+*/×÷^(].*?)(?:으로|로)\s*(?:바꿔|바꾸|변경|고쳐|수정|정정)[가-힣 ]*[.!]?\s*$"
+                        r"|^\s*(?:please )?(?:change|set|update) (?:the )?(?:formula (?:for|of) )(?:the )?([a-z][\w ]*?) to (.*[-+*/×÷^(].*?)[.!]?\s*$", re.IGNORECASE)
+
+
 def _cut(text: str) -> List[str]:
     """The parts of a message; a comma inside brackets separates what a function takes, not two parts."""
     depth, inside = 0, []
@@ -152,7 +157,10 @@ def _worded(part: str) -> Tuple[str, str]:
 
 def read(text: str) -> Optional[Definition]:
     """The formulas a message defines with the values it gives them, or None when it defines none."""
-    if len(text) > 2000 or "=" not in text and not _WORDED.search(text.strip()):
+    if len(text) > 2000:
+        return None
+    text = _REWRITTEN.sub(lambda m: f"{m.group(1) or m.group(3)} = {m.group(2) or m.group(4)}", text)
+    if "=" not in text and not _WORDED.search(text.strip()):
         return None
     if re.search(r"[=!]=|[{}\[\]\\`\"]|=>|[?？]\s*$", text):  # code, or a question
         return None

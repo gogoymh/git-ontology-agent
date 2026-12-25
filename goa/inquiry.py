@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, lists, log, relative, seek, settled
+from . import explain, i18n, lists, log, relative, seek, settled
 from .gitstore import Repo
 from .intake import reading
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
@@ -317,27 +317,6 @@ def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     return " ".join(out)
 
 
-_SIGNS = {"mul": " × ", "sum": " + ", "sub": " − ", "div": " ÷ "}
-
-
-def _formula(e: Any, name: Callable[[str], str], inner: bool = False) -> str:
-    """An expression in the names of its values ("수량 × 단가"), or "" when it is more than arithmetic."""
-    if _number(e):
-        return i18n.number(e)
-    if not isinstance(e, dict):
-        return ""
-    if "ref" in e:
-        return name(e["ref"])
-    op = next(iter(e))
-    if op in ("round", "ceil") and not isinstance(e[op], list):
-        return _formula(e[op], name, inner)
-    if op not in _SIGNS or not isinstance(e[op], list):
-        return ""
-    parts = [_formula(x, name, True) for x in e[op]]
-    if not all(parts):
-        return ""
-    text = _SIGNS[op].join(parts)
-    return f"({text})" if inner else text
 
 
 def _source(c: Claim, skill: Skill, say: _Words) -> str:
@@ -350,7 +329,8 @@ def _source(c: Claim, skill: Skill, say: _Words) -> str:
 
 def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
-    if not _WHY.search(t):
+    formula = explain.asked(t)
+    if not _WHY.search(t) and not (formula and "=" not in t and not settled.CHANGE.search(t)):
         return None
     said = _spoken(t, skill, job.state) if not skill.pending(job.state) else []
     state = _finish(skill, job.state.copy())
@@ -358,13 +338,19 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     ids = list(dict.fromkeys(s.cid for s in said))
     # "단가가 왜 15000원이야?": the value it has is no other subject
     bare = re.sub(r"[₩$]?\d[\d,.]*\s?(?:%|[가-힣]{1,3}?(?=이|인|야|예|으|로|\s|\?|$))?(?:이야|야|이에요|예요|인가요|인지|이죠|으로|로)?", lambda m: " " * len(m.group()), t)
+    if formula:  # "세액 계산식 보여줘": the word for a formula names nothing either
+        bare = re.sub(explain.FORMULA.pattern + r"(?:\s*(?:을|를|은|는|이|가|좀))?|값(?:은|이|을)?\s", lambda m: " " * len(m.group()), bare)
     if ids and not _only_about(bare, said, skill, state):
         return None
     if not ids:
-        if not _WHY_ONLY.search(t):
+        if not _WHY_ONLY.search(t) and not (formula and _only_about(bare, said, skill, state)):
             return None
         built_on = {d for c in state for d in c.depends_on}
         ids = [c for c in skill.produces if c not in built_on][-1:]
+        if formula:  # a sentence has no formula: the last amount it is made of does
+            ids = [c for c in skill.produces if explain.rule(skill, state, c, say.ko)][-1:] or ids
+    if formula:  # "세금 계산식" is the name of what the user wrote: how the tax came out is what is asked
+        ids = [c.replace("own.f", "own.r", 1) if c.startswith("own.f") else c for c in ids]
     ids = [c for c in ids if c in skill.produces][:MAX_JOBS] or ids[:MAX_JOBS]
     out = []
     for cid in ids:
@@ -388,8 +374,8 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
                          if source else say.named(skill, state, d.id, d.value))
         out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다. 근거: {', '.join(basis)}.",
                        f"{label}: {value}. It is built on {i18n.join(basis, 'en')}."))
-        rule = _formula(skill.work[cid]["value"], skill.label) if isinstance(skill, SpecSkill) and cid in skill.work else ""
-        if rule and rule != skill.label(deps[0].id):
+        rule = explain.rule(skill, state, cid, say.ko)
+        if rule:
             out.append(say(f"계산식: {rule}.", f"Formula: {rule}."))
     if out and say.unfinished(job):
         out.append(say.unfinished(job))
@@ -588,6 +574,23 @@ def _is_it(text: str, job: Job, say: _Words) -> Optional[str]:
     return " ".join(out)
 
 
+def _held(text: str, job: Job, say: _Words) -> Optional[str]:
+    """The one value a question comes down to (see `explain.plainly`), with what VAT makes of it."""
+    skill, state = job.skill, _finish(job.skill, job.state.copy())
+    said = [s for s in _spoken(text.lower(), skill, state) if state.get(s.cid).status == CONFIRMED]
+    if len({s.cid for s in said}) != 1 or not _only_about(text.lower(), said, skill, state):
+        return None
+    c = state.get(said[0].cid)
+    unit = "%" if getattr(skill, "_items", {}).get(c.id, {}).get("unit") == "%" else ""
+    source = _source(c, skill, say)
+    more = explain.beside(skill, c.id, state, say.ko)
+    if not more and source:
+        more = say(" 말씀하지 않으셔서 쓴 기본값입니다." if c.source_ref == DEFAULT else f" {source}에서 정한 값입니다.",
+                   " You did not set it, so it is the default." if c.source_ref == DEFAULT else f" It was set in {source}.")
+    value = say.exact(skill, c.id, c.value) + unit
+    return say(f"{i18n.josa(c.label or c.id, '은/는')} {value}입니다.{more}", f"The {c.label or c.id} is {value}.{more}")
+
+
 def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
     """"견적 합계 얼마야?": a value the work holds, called by one word of its name."""
     t, skill = text.lower(), job.skill
@@ -762,9 +765,15 @@ def _nth_piece(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
 def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, lang: str) -> Optional[Reply]:
     """The answer to a question about `jobs` (open work first, then what main holds), or None when `text` is
     something else: a request, a change, or a question about something they do not hold."""
+    asked_as, text = text, explain.plainly(text, [j.skill for j in jobs])
     t = text.lower()
-    if not jobs or not (_asks(t) or _CHANGED.search(t)):
+    if not jobs or not (_asks(t) or _CHANGED.search(t) or explain.asked(t)):
         return None
+    if text != asked_as.strip():  # "부가세율이 몇 퍼센트로 계산된 거야?": about work there is, whatever its words name besides
+        for j in jobs:
+            said = _held(text, j, _Words(lang))
+            if said:
+                return Reply("value", said, j.ref)
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
     among = among or [j for j in jobs if isinstance(j.skill, lists.ListSkill) and j.skill.owns(text)]

@@ -5,7 +5,7 @@ so who said it and when is in Git and an undo or a restart finds it. No work fol
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from . import log
 from .inquiry import trailers
@@ -45,14 +45,17 @@ def _past(old: Claim) -> Claim:
     return was
 
 
-def keep(a: "Agent", text: str, n: int, kind: str, said: str, claims: Sequence[Claim] = (), drop: Sequence[str] = ()) -> List["Answer"]:
-    """Commit `claims` on `req/<n>`, merge them into main, and answer `said`."""
+def keep(a: "Agent", text: str, n: int, kind: str, said: str, claims: Sequence[Claim] = (), drop: Sequence[str] = (),
+         rewrite: Optional[Callable[[State], None]] = None) -> List["Answer"]:
+    """Commit `claims` on `req/<n>`, merge them into main, and answer `said`; `rewrite` changes how the state is worded."""
     req, branch = f"req.{n}", f"req/{n}"
     base = a.repo.branch(branch, "main")
     state = a.repo.read_state("main")
     a.clock += 1
     state.put(Claim(req, REQUEST, whole(text), req, label=" ".join(text.split())[:40], at=a.clock))
     put(state, [_said(c, req, a.clock) for c in claims], drop)
+    if rewrite is not None:
+        rewrite(state)
     held = {"Request": req, "Branch": branch, "Base": a.repo.short(base)}
     a.repo.commit_state(branch, state, f"{req}: keep {kind} ({', '.join([c.id for c in claims] + list(drop))})", {**held, "Relation": "k3 independent", "Keeps": kind})
     sha = a.repo.merge_commit(branch, state, f"Merge {branch}: {kind}", held)

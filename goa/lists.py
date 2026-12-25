@@ -420,6 +420,14 @@ def _money(text: str) -> Any:
 
 
 def item(part: str, kind: str, each: str = "") -> Optional[Item]:
+    """One item of a list, or None: also for an amount too large to count with."""
+    try:
+        return _item(part, kind, each)
+    except arith.ParseError:
+        return None
+
+
+def _item(part: str, kind: str, each: str) -> Optional[Item]:
     """The item one part of a list writes. `each` settles what an unclear one means: "each" or "all"."""
     part = part.strip(" \t.。!~-•·").strip()
     part = re.sub(r"^\d+[.)]\s+", "", part)
