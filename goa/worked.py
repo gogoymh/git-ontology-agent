@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from fractions import Fraction
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional
 
 from . import arith, i18n, log
 from .ontology import CONFIRMED, INVALID, Claim, State, same_value
@@ -138,17 +138,10 @@ def redo(state: State, req: str, at: int) -> List[Claim]:
     return out
 
 
-def follow(state: State, ids: Sequence[str]) -> Tuple[List[str], List[str]]:
-    """(results with a formula, other results) that follow the claims `ids`, directly or not."""
-    after = [state.get(cid) for cid in state.dependents(ids)]
-    live = [c for c in after if c is not None and c.status in (CONFIRMED, INVALID)]
-    return [c.id for c in live if c.formula], [c.id for c in live if not c.formula]
-
-
 def agrees(value: Any, computed: Any) -> bool:
     """Whether the value a model wrote is what its formula gives."""
     n = number(value)
     return same_value(value, computed) or n is not None and abs(n - Fraction(str(computed))) < Fraction(1, 100)
 
 
-__all__ = ["Unworked", "agrees", "compute", "follow", "names", "number", "redo", "styled"]
+__all__ = ["Unworked", "agrees", "compute", "names", "number", "redo", "styled"]
