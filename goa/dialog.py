@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, log, measure, negation, notes, ownformula, places, plans, removal, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, log, measure, negation, notes, ownformula, places, plans, removal, rules, settled, several, smalltalk, speech, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -124,7 +124,7 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return None
     if smalltalk.only_thanks(text):
         return _tell(a, text, n, *smalltalk.answer(text, a.skills, a._jobs, a.lang))  # type: ignore[misc]
-    for read in (language.answer, places.answer, heard.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
+    for read in (language.answer, places.answer, heard.answer, finished.given_value, rules.answer, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:
             return got

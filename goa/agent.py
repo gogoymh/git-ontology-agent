@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -2016,7 +2016,15 @@ class Agent:
         pos = {c.id: i for i, c in enumerate(state)}
         claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
         # one walk for the whole request: a corrected claim is never invalidated by its sibling
+        held = {c.id: c.value for c in state}
+        ruled = {cid for cid, rs in rules.live(state).items()}
         olds, invalid = state.correct_all(claims)
+        if undo is None and not any(".rule" in c.id for c in claims):
+            say, now = inquiry._Words(self.lang), rules.live(state)
+            for c in claims:
+                if c.id in ruled and not same_value(held.get(c.id), c.value):
+                    self._notices.append(say(f"직접 말씀하신 {c.label or c.id} 값을 규칙보다 먼저 씁니다. 규칙은 이제 적용하지 않습니다.", f"The {c.label or c.id} you gave wins over the rule, which no longer applies.") if c.id not in now else
+                                         say(f"{c.label or c.id} 규칙의 조건에 맞으면 규칙 값이 적용됩니다.", f"When a rule for the {c.label or c.id} applies, its value is used."))
         before = {c.id for c in state if c.status == INVALID}
         gone = [(cid, c) for cid, c in undo.before if c is None or c.value is None] if undo else []
         for cid in [i for i in state.claims if undo and "#" in i]:  # the values it left are history of git only
@@ -2038,11 +2046,13 @@ class Agent:
                     self._notices.append(f"{i18n.josa(label, '은/는')} 이제 {i18n.josa(str(link.prev), '을/를')} 따라가지 않습니다." if i18n.template_lang(self.lang) == "ko"
                                          else f"The {label} no longer follows the {link.prev}.")
         links.settle(state, self.skills)
+        if isinstance(target.skill, SpecSkill) and rules.live(state):
+            self._notices += rules.turned(target.skill, state, held, inquiry._Words(self.lang))
         target.skill = target.skill.on(state)  # an item that came or went changes what the work is made of
         invalid += [c.id for c in state if c.status == INVALID and c.id not in before and c.id not in invalid]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
-        fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value) and not links.fed(c.id)]
+        fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value) and not links.beside(c.id)]
         changed = [(c.label or c.id, old.value, c.value) for c, old in fixed]
         # the subject names every claim this commit changed, each with its own values
         parts = [f"{c.id}: add ({_short(c.value)})" if old is None else f"{c.id}: correct ({old.value} → {c.value})"
@@ -2056,7 +2066,7 @@ class Agent:
         if target.skill.owns(text) and any(c.type == ASSUMPTION for c, _ in fixed):
             target.title = target.skill.title(text)
         # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
-        added = [c for c, old in zip(claims, olds) if old is None and not links.fed(c.id)]
+        added = [c for c, old in zip(claims, olds) if old is None and not links.beside(c.id)]
         if added and not fixed:
             _log.debug("correction on %s only adds %s", target.branch, [c.id for c in added])
             return self._supplement_facts(target, state, added, same, invalid)
@@ -2445,7 +2455,7 @@ class Agent:
         for c in merged:
             if c.id.startswith("own.") and not c.corrects:  # a formula is said back when it is made
                 continue
-            if links.fed(c.id) or links.computed(merged, c):  # a link is said when it is made, and what follows it was not said
+            if links.beside(c.id) or links.computed(merged, c):  # a link is said when it is made, and what follows it was not said
                 continue
             if c.status != INVALID and c.from_ in reqs and (
                     c.from_ not in first or c.from_ in fixing and c.type in (CONSTRAINT, ASSUMPTION)) and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
@@ -2483,6 +2493,8 @@ class Agent:
         for t in roots:
             t.finalized = True
             self._notices += limits.broken(self, merged, t.skill, reqs)
+            if isinstance(t.skill, SpecSkill):
+                self._notices += rules.ended(t.skill, base, merged, inquiry._Words(self.lang))
         return facts, ", ".join(sorted(reqs, key=_req_num))
 
     def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:

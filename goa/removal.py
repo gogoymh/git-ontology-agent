@@ -67,7 +67,7 @@ def _ids(t: Target, main: State) -> List[str]:
         return [cid for cid in live if cid.startswith("meeting.")]
     at = t.skill.name.partition("@")[2]
     own = [cid for cid in live if cid.partition("@")[2] == at and not cid.startswith("own.")
-           and (t.base.names(cid.partition("@")[0]) or links.fed(cid) and t.base.names(links.fed(cid).partition("@")[0]))]
+           and (t.base.names(cid.partition("@")[0]) or links.beside(cid) and t.base.names(links.beside(cid).partition("@")[0]))]
     return own + ([earlier.name_id(t.n)] if main.get(earlier.name_id(t.n)) is not None else [])
 
 

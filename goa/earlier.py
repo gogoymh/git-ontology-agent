@@ -67,7 +67,7 @@ def unshelve(state: State, skill: Skill) -> None:
     if not ns:
         return
     n = max(ns)
-    back = lambda cid: cid.replace(f"@{n}", "", 1) if re.search(rf"@{n}(?:#|$)", cid) and skill.names(cid.partition("@")[0].removesuffix(".link") if hasattr(str, "removesuffix") else re.sub(r"\.link$", "", cid.partition("@")[0])) else cid  # noqa: E731
+    back = lambda cid: cid.replace(f"@{n}", "", 1) if re.search(rf"@{n}(?:#|$)", cid) and skill.names(cid.partition("@")[0]) else cid  # noqa: E731
     for cid in list(state.claims):
         c = state.claims[cid]
         c.depends_on = [back(d) for d in c.depends_on]

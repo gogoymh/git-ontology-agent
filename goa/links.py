@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, log
+from . import i18n, log, rules
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, INVALID, Claim, State, link_id, same_value
 from .patterns import lazy
 
@@ -26,6 +26,11 @@ def fed(cid: str) -> str:
     return head[:-5] + at + n if head.endswith(".link") and "#" not in cid else ""
 
 
+def beside(cid: str) -> str:
+    """The input a claim that only says where its value comes from belongs to: a link, a rule, or the value a rule puts aside."""
+    return fed(cid) or rules.input_of(cid)
+
+
 def live(state: State) -> Dict[str, str]:
     """Input id -> the id of the result it takes its value from."""
     return {fed(c.id): c.source_ref for c in state if c.source_ref and c.type == CONSTRAINT and fed(c.id)}
@@ -34,6 +39,9 @@ def live(state: State) -> Dict[str, str]:
 def computed(state: State, c: Claim) -> bool:
     """Whether `c` got its value through a link that an earlier request made: nobody said that value."""
     link = state.get(link_id(c.id))
+    rule = next((state.get(d) for d in c.depends_on if ".rule" in d), None)
+    if rule is not None and rules.input_of(rule.id) == c.id:
+        return rule.from_ != c.from_
     return link is not None and bool(link.source_ref) and link.from_ != c.from_
 
 
@@ -55,6 +63,7 @@ def due(skill: Any, state: State) -> Tuple[List[Claim], List[Tuple[str, str]]]:
 
 def heal(skill: Any, state: State) -> None:
     """Mark the linked inputs of `skill` that no longer hold what their result says, and what is built on them."""
+    rules.heal(skill, state)
     out, off = due(skill, state)
     stale = [cid for cid in [c.id for c in out] + [cid for cid, _ in off] if state.get(cid) is not None and state.get(cid).status == CONFIRMED]
     for cid in stale:
@@ -66,7 +75,7 @@ def heal(skill: Any, state: State) -> None:
 
 def settle(state: State, skills: Sequence[Any]) -> None:
     """`heal` for every work there is: the result an input leans on may be gone with a correction of a third one."""
-    if live(state):
+    if live(state) or any(".rule" in cid for cid in state.claims) or any(".rule" in d for c in state for d in c.depends_on):
         for s in skills:
             if hasattr(s, "_items"):
                 heal(s, state)
@@ -122,6 +131,8 @@ def moved(state: State, ids: Sequence[str], n: int) -> None:
     """The results `ids` went to the shelf of request `n`: what leans on them goes on leaning on that piece."""
     from .earlier import shelf_id
     for c in list(state):
+        if c.id.endswith(f"@{n}") and ".rule" in c.id and c.source_ref in ids:
+            c.source_ref = shelf_id(c.source_ref, n)
         if fed(c.id) and c.source_ref in ids:
             old, c.source_ref = c.source_ref, shelf_id(c.source_ref, n)
             t = state.get(fed(c.id))

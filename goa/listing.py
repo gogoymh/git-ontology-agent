@@ -93,7 +93,7 @@ def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Opt
 
     def rewrite(state: Any) -> None:
         for c in state:
-            if re.fullmatch(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link)?", c.id) and c.label.startswith(was):
+            if re.fullmatch(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link|\.own|\.rule\d+(?:x\d+)?)?", c.id) and c.label.startswith(was):
                 c.label = new + c.label[len(was):]
     _log.info("req.%d renames item %d of %s", n, i, skill.name)
     return notes.keep(a, text, n, "name", say(f"‘{was}’ 이름을 ‘{new}’{i18n.josa(new, '으로/로')[len(new):]} 바꿨습니다. 값은 그대로입니다.", f"I renamed “{was}” to “{new}”. Its values are the same."),

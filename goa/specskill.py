@@ -82,7 +82,7 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_constants as _sre  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-from . import i18n, links, log, numerals, relative, unplaced
+from . import i18n, links, log, numerals, relative, rules, unplaced
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
@@ -985,6 +985,8 @@ class SpecSkill(Skill):
         return self
 
     def names(self, cid: str) -> List[str]:
+        if rules.input_of(cid) in self._items:
+            return [f"{self.label(rules.input_of(cid))} " + (("원래 값" if self.lang == "ko" else "own value") if ".own" in cid else "규칙" if self.lang == "ko" else "rule")]
         if links.fed(cid) in self._items:
             return [f"{self.label(links.fed(cid))} " + ("출처" if self.lang == "ko" else "source")]
         item = self.work.get(cid) or self._items.get(cid, {})
@@ -1394,7 +1396,7 @@ class SpecSkill(Skill):
         """(claim id, value, reasons): the first claim that can be computed now, else why each root one cannot."""
         todo = self._todo(state)
         _, off = links.due(self, state)
-        blocked = {cid for cid, _ in off} | {i["id"] for i in self.inputs
+        blocked = {cid for cid, _ in off} | set(rules.due(self, state)[1]) | {i["id"] for i in self.inputs
                    if state.get(i["id"]) is not None and state.get(i["id"]).status == IN_PROGRESS}
         why = [(f"{i18n.josa(self.label(c), '이/가')} 정해지지 않았습니다." if self.lang == "ko"
                 else f"The {self.label(c)} is not set.") for c in self._items if c in blocked and c not in dict(off)]
@@ -1426,8 +1428,9 @@ class SpecSkill(Skill):
     def own_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
         """The next claim of this work itself, without the work that leans on it."""
         taken, _ = links.due(self, state)
+        taken = taken or rules.due(self, state)[0]
         if taken:
-            taken[0].from_, taken[0].at = req, at
+            taken[0].from_, taken[0].at = taken[0].from_ or req, at
             return taken[:1]
         cid, value, _ = self._next(state)
         if cid is None:

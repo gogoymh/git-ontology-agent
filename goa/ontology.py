@@ -413,6 +413,10 @@ class State:
             link = self.get(link_id(c.id))
             if link is not None and link.source_ref and link.id not in ids and not c.depends_on and not self.restated(c):
                 claims.append(Claim(link.id, link.type, "", c.from_, label=link.label, at=c.at))
+        if any(".rule" in cid for cid in self.claims):
+            from . import rules
+            beside = {c.id: c for c in claims}
+            claims += [x for c in claims[:asked] for x in rules.direct(self, c, beside) if x.id not in ids]
         olds: List[Optional[Claim]] = []
         changed: List[str] = []
         unchanged: List[str] = []

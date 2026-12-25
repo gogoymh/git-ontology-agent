@@ -67,7 +67,7 @@ def josa(word: str, pair: str) -> str:
     """josa('회의', '은/는') -> '회의는'. 으로/로 takes 로 after ㄹ too: josa('서울', '으로/로') -> '서울로'."""
     a, b = pair.split("/")
     core = re.sub(r"(?<=[가-힣])\s?\([^()]*\)$", "", word)  # "소득세(3%)를": read without what the brackets add
-    batchim = _has_batchim(core) and not (pair == "으로/로" and _ends_in_rieul(core))
+    batchim = not core.endswith("%") and _has_batchim(core) and not (pair == "으로/로" and _ends_in_rieul(core))
     return word + (a if batchim else b)
 
 

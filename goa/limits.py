@@ -174,15 +174,19 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if _LIST.search(t):
         if not held:
             return notes.tell(a, text, n, "limits", say("정해 둔 한도가 없습니다. ‘합계는 40만원을 넘으면 안 돼’처럼 정할 수 있습니다.", "There are no limits yet. Set one like “keep the total under 400000”."))
-        rows = []
-        for c, x in held:
-            now = main.get(x.target)
-            nth = say.nth(c.from_)
-            over = now is not None and not x.holds(now.value)
-            rows.append(f"- {_show(a, main, x, say)}({nth})" + (say(f", 지금 {_plain(now.value)}", f", now {_plain(now.value)}") if now is not None and (inquiry._number(now.value) or isinstance(x.bound, str)) else "")
-                        + (say(" 한도를 어긴 상태입니다", " which breaks it") if over else ""))
-        return notes.tell(a, text, n, "limits", say("지켜야 할 조건입니다.", "Limits to keep:") + "\n" + "\n".join(rows))
+        return notes.tell(a, text, n, "limits", say("지켜야 할 조건입니다.", "Limits to keep:") + "\n" + "\n".join(rows(a, main, say)))
     return None
+
+
+def rows(a: "Agent", main: State, say: "inquiry._Words") -> List[str]:
+    """One line for each limit, with the value there is."""
+    out = []
+    for c, x in kept(main):
+        now = main.get(x.target)
+        over = now is not None and not x.holds(now.value)
+        out.append(f"- {_show(a, main, x, say)}({say.nth(c.from_)})" + (say(f", 지금 {_plain(now.value)}", f", now {_plain(now.value)}") if now is not None and (inquiry._number(now.value) or isinstance(x.bound, str)) else "")
+                   + (say(" 한도를 어긴 상태입니다", " which breaks it") if over else ""))
+    return out
 
 
 def _lift(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim, Limit]], say: "inquiry._Words") -> List["Answer"]:

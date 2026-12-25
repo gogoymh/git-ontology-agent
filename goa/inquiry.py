@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import explain, i18n, links, lists, log, relative, seek, settled, speech
+from . import explain, i18n, links, lists, log, relative, rules, seek, settled, speech
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
@@ -392,6 +392,14 @@ def _source(c: Claim, skill: Skill, say: _Words) -> str:
     return say.nth(c.from_)
 
 
+def _by_keyword(t: str, skill: Skill, state: State) -> List[Said]:
+    """An input `t` calls by a word of its own that is no full name: "할인" for "할인율"."""
+    if not isinstance(skill, SpecSkill):
+        return []
+    return [Said(*span, i["id"]) for i in skill.inputs if state.get(i["id"]) is not None for w in skill.called(i["id"])[:4] if not skill.owns(w)
+            for span in [settled._at(w, t)] if span][:1]
+
+
 def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
     formula = explain.asked(t)
@@ -399,7 +407,7 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
         return None
     said = _spoken(t, skill, job.state) if not skill.pending(job.state) else []
     state = _finish(skill, job.state.copy())
-    said = said or _spoken(t, skill, state)
+    said = said or _spoken(t, skill, state) or _by_keyword(t, skill, state)
     ids = list(dict.fromkeys(s.cid for s in said))
     # "단가가 왜 15000원이야?": the value it has is no other subject
     bare = re.sub(r"[₩$]?\d[\d,.]*\s?(?:%|[가-힣]{1,3}?(?=이|인|야|예|으|로|\s|\?|$))?(?:이야|야|이에요|예요|인가요|인지|이죠|으로|로)?", lambda m: " " * len(m.group()), t)
@@ -425,7 +433,10 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
         label = c.label or cid
         value = say.value(skill, cid, c.value)
         deps = [state.get(d) for d in c.depends_on if state.get(d) is not None and state.get(d).status == CONFIRMED]
-        if cid not in skill.produces or not deps:
+        if cid not in skill.produces or not deps:  # what was said, or what a rule or other work gives it
+            if rules.why(skill, state, cid, say):
+                out.append(rules.why(skill, state, cid, say))
+                continue
             link = state.get(link_id(cid))
             if link is not None and link.source_ref:  # "단가가 왜 20500원이야?": the other work it follows
                 out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다. {say.nth(link.from_)}에서 {i18n.josa(str(link.value), '을/를')} 따라가도록 연결한 값입니다.",
