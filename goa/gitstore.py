@@ -122,7 +122,7 @@ class Repo:
         self._objs_bytes = 0
         self._known_objs: set = set()  # object shas already written or verified on disk
         self._created_dirs: set = set()  # objects/<xx>, refs, and reflog folders already ensured
-        self._fresh: List[str] = []  # object files written since a ref last moved, not known to be on the disk itself yet
+        self._fresh: List[int] = []  # open object files written since a ref last moved, not known to be on the disk itself yet
         self._grafts = _grafts(self._gitdir)  # commit -> the parents it goes on with instead of its own
         self._tmp_seq = 0  # per-instance counter for tmp_obj_ names without mkstemp RNG overhead
 
@@ -287,12 +287,15 @@ class Repo:
                 buf = memoryview(zlib.compress(raw, 1))
                 while buf:
                     buf = buf[os.write(fd, buf):]
-                os.close(fd)
-                fd = -1
+                if os.name == "nt":  # an open file cannot be renamed there
+                    os.close(fd)
+                    fd = -1
                 if needs_chmod:
                     os.chmod(tmp, 0o444)
                 os.replace(tmp, target)
-                self._fresh.append(target)
+                if fd >= 0:  # stays open for `_settle`: opening it again would cost as much as writing it
+                    self._fresh.append(fd)
+                    fd = -1
                 self._written += 1
             except BaseException:
                 if fd >= 0:
@@ -303,6 +306,8 @@ class Repo:
         if len(self._known_objs) >= 8192:
             self._known_objs.clear()
         self._known_objs.add(sha)
+        if len(self._fresh) >= 64:
+            self._settle()
         return sha
 
     def pack_loose(self, opening: bool = False) -> int:
@@ -388,17 +393,11 @@ class Repo:
         """Have the disk hold the objects written since the last branch move before a branch points at them: a power cut
         in between must leave a branch at a commit that reads."""
         fresh, self._fresh = self._fresh, []
-        if os.name == "nt":  # fsync there wants the file open for writing, and objects are read-only
-            return
-        for path in fresh:
-            try:
-                fd = os.open(path, os.O_RDONLY)
-            except OSError:  # packed meanwhile
-                continue
+        for fd in fresh:
             try:
                 os.fsync(fd)
             except OSError as e:
-                _log.debug("fsync of %s: %s", path, e)
+                _log.debug("fsync of an object: %s", e)
             finally:
                 os.close(fd)
 
