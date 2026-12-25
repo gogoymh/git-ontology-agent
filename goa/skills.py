@@ -12,14 +12,15 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import admit, connect, i18n, log, oauth, verify, window, worked
+from . import connect, i18n, log, oauth, verify
 from .execution import run_with_recovery
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State, same_value)
-from .replies import BadReply, again as asked_again
+from .patterns import later
 
 _log = log.get("skills")
+admit, replies, window, worked = map(later, ("admit", "replies", "window", "worked"))   # only the model's work needs these
 
 
 _BACKTICK_RE = re.compile(r"`([^`\n]{1,80})`")
@@ -1237,8 +1238,9 @@ class LLMSkill(Skill):
 
     def interpret(self, text, req, state, at):
         system = _SYS.format(lang=self.full_lang) + self._agents_instructions()
-        talk = window.turns(self.conversation(_req_n(req)), 6000)
-        seen = window.claims(state, text, self._room(system, text, talk))
+        left = self._room(system, text)
+        talk = window.turns(self.conversation(_req_n(req)), max(1000, min(6000, left // 4)))
+        seen = window.claims(state, text, left - len(talk))
         prompt = _with_context(talk, f"Current claims:\n{seen.yaml}\nNew message: {text}\n"
                                "Return only the Constraint or Assumption claims this message states or changes. "
                                "Reuse an existing id when it changes that claim." + seen.note)
@@ -1334,11 +1336,13 @@ class LLMSkill(Skill):
         if uses_tools:
             system += ("" if work_dir else _NO_WS_TOOLS.format(tools=", ".join(oauth.work_tools()))) + _guard_instructions() + _mcp_instructions()
         system += instructions
-        talk = window.turns(self.conversation(_req_n(newest.id) if newest else _req_n(req)), 6000)
         latest_text = str(newest.value) if newest else ""
-        asked = window.requests(state, req, [])
-        seen = window.claims(state, latest_text, self._room(system, talk, created_note, *asked) - 1500)
-        asked = window.requests(state, req, seen.shown)
+        left = self._room(system, created_note) - 1500
+        some = max(1000, min(6000, left // 4))   # for the earlier turns, and as much for the requests
+        talk = window.turns(self.conversation(_req_n(newest.id) if newest else _req_n(req)), some)
+        for_requests = max(some, len(latest_text) + 500)
+        seen = window.claims(state, latest_text, left - len(talk) - for_requests)
+        asked = window.requests(state, req, seen.shown, for_requests)
         shown = {c.id for c in seen.shown}
         redo = [c.id for c in invalid if c.id in shown]
         inv_note = f" Invalid claims to recompute first: {', '.join(redo)}." if redo else ""
@@ -1355,7 +1359,7 @@ class LLMSkill(Skill):
         data = call(prompt)
         got = admit.work(data.get("claims"), state, req, at, self.guarded)
         if got.refused:  # asked once more, with the reasons; what was good the first time is kept
-            data = call(asked_again(prompt, "; ".join(f"{cid or 'a claim'}: {why}" for cid, why in got.refused[:5])))
+            data = call(replies.again(prompt, "; ".join(f"{cid or 'a claim'}: {why}" for cid, why in got.refused[:5])))
             base = State(state)
             for c in got.claims:
                 base.put(c)
@@ -1365,7 +1369,7 @@ class LLMSkill(Skill):
             got = admit.Admitted([c for c in got.claims if c.id not in fixed] + more.claims,
                                  list(dict(open_formulas + more.refused).items()), got.kept + more.kept)
             if got.refused and not got.claims:
-                raise BadReply("; ".join(f"{cid}: {why}" for cid, why in got.refused[:3]), 2)
+                raise replies.BadReply("; ".join(f"{cid}: {why}" for cid, why in got.refused[:3]), 2)
         claims = [c for c in got.claims if _new(c, state.get(c.id))]
         remaining = [str(x) for x in data.get("remaining") or [] if str(x).strip()]
         remaining += [cid for cid, _ in got.refused if cid not in remaining and not admit.bad_id(cid)]

@@ -4,6 +4,7 @@
 error itself goes to the log. No text of a program error, no error body, and no key is ever part of the sentence."""
 from __future__ import annotations
 
+import re
 import subprocess
 from typing import Any
 
@@ -19,6 +20,7 @@ _CODE_WORDS = ("object has no", "traceback", "nonetype", "unexpected keyword", "
 def _where_key(llm: Any, ko: bool) -> str:
     name = str(getattr(llm, "name", "") or "")
     if name in _SIGN_INS:
+        name = name.partition("-")[0] if name == "claude-code" else name
         return f"‘goa login {name}’으로 다시 로그인해 주세요" if ko else f"Sign in again with “goa login {name}”"
     env = str(getattr(llm, "key_env", "") or "")
     if env:
@@ -44,7 +46,7 @@ def why(exc: BaseException, llm: Any = None, lang: str = "en") -> str:
         return "모델 서버의 응답이 너무 늦어 멈췄습니다" if ko else "The model server took too long to answer"
     if http.dropped(exc):
         return "모델 서버에 연결하지 못했습니다" if ko else "I couldn't reach the model server"
-    said = http.masked(" ".join(str(exc).split())).rstrip(".")
+    said = http.masked(re.sub(r"\s*\n\s*", " ", str(exc).strip())).rstrip(".")
     if type(exc) in _OURS and said and not said.startswith(("{", "[")) and not any(w in said.lower() for w in _CODE_WORDS):
         return said
     return "예상하지 못한 문제로 멈췄습니다. 자세한 내용은 GOA_LOG=info로 볼 수 있습니다" if ko else "Something unexpected went wrong. Run it with GOA_LOG=info to see the details"

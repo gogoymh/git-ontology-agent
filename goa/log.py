@@ -1,4 +1,4 @@
-"""One English logger for every module. GOA_LOG=debug|info|warning (default warning)."""
+"""One English logger for every module. GOA_LOG=debug|info|warning|error prints it on stderr; without it the screen stays clean."""
 from __future__ import annotations
 
 import logging
@@ -26,7 +26,7 @@ def get(name: str) -> logging.Logger:
     global _configured
     if not _configured:
         level = os.environ.get("GOA_LOG", "warning").upper()
-        handler = logging.StreamHandler()
+        handler = logging.StreamHandler() if os.environ.get("GOA_LOG") else logging.NullHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         handler.addFilter(_RedactFilter())
         root = logging.getLogger("goa")

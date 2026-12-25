@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import admit, dialog, lists, modelled, worked, excuse, http, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, taking, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -35,12 +35,12 @@ from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancel
                      redact_claim_secrets, redact_secrets, scan_secrets)
 from . import earlier as shelf, gitstore
 from .gitstore import Repo
+from .patterns import later
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, link_id, merge3, same_value,
                        stale_after_merge)
-from .replies import BadReply
 from .respond import Responder, shown
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      LLMSkill, default_skills, goa_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
@@ -50,6 +50,9 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
+
+# only work with a model needs these
+admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
 
 RELATIONS = {
     "k1": "It adds a condition or information to the request in progress",
@@ -190,6 +193,7 @@ class Agent:
         self._ids: frozenset = frozenset()
         self._shelf = ownformula.Shelf(self._skills, self.lang)
         self.responder = Responder(self.llm, self.lang)
+        self.responder.known, self.responder.ids = self._stored, lambda: [c.id for s in self._states() for c in s if c.type != REQUEST]
 
     # With a model connected each message is read on one side: GOA's, as if no model were there, or the model's.
     @property
@@ -231,6 +235,15 @@ class Agent:
 
     def _every_skill(self) -> List[Skill]:
         return [*self.goa_skills[:-1], *self._skills] if self.shares else self.skills
+
+    def _states(self) -> List[State]:
+        with self.lock, self.repo.reading():
+            return [self.repo.read_state("main"), *(self.repo.read_state(t.branch) for t in self.tasks if t.status in ("open", "failed"))]
+
+    def _stored(self) -> List[str]:
+        """The values and requests an answer may repeat: those of main and of the open work."""
+        sent = [str(self._incoming[1])] if self._incoming else []
+        return sent + [str(v) for s in self._states() for c in s if c.type != PROGRESS for v in (c.value, c.prev, c.label, *c.alternatives) if v is not None]
 
     def goa_work(self) -> bool:
         """Whether there is work a message to GOA can be about."""
@@ -719,6 +732,14 @@ class Agent:
             raw = take(raw).text
         if not raw:
             return []
+        if self.shares and not self._side:   # asked for by a screen before the message is handled
+            with self.lock, self.repo.reading():
+                self._relink()
+                self._now.side = "goa" if taking.takes(self, raw) else "model"
+                try:
+                    return self.split_intents(text)
+                finally:
+                    self._now.side = ""
         with self.lock, self.repo.reading():
             if self.pending:
                 return [raw]
@@ -1204,7 +1225,7 @@ class Agent:
                         continue
                     if first_err is None:
                         first_err = err
-                    if isinstance(err, BadReply):   # asking on would only repeat it: the work stops, and its branch stays
+                    if isinstance(err, replies.BadReply):   # asking on would only repeat it: the work stops, and its branch stays
                         self.clock += 1
                         state.put(Claim("progress.outcome", PROGRESS, json.dumps({"status": "failed", "since": max((c.at for c in state.of(REQUEST)), default=0), "remaining": []}),
                                         task.req, label="outcome", at=self.clock))
@@ -1502,7 +1523,7 @@ class Agent:
         if len(found) > 1:
             return self._ask_job({"n": n, "text": text, "target": None, "jobs": [r.skill.name for r in found]})
         if found:
-            if isinstance(found[0].skill, modelled.ModelledSkill) and not (found[0].claims and taking.plainly(text, found[0].skill, main)):
+            if self.shares and isinstance(found[0].skill, modelled.ModelledSkill) and not (found[0].claims and taking.plainly(text, found[0].skill, main)):
                 raise taking.Pass()   # more is asked than a new value
             return self._correct_main(found[0], text, n, independent)
         if self._side == "goa" and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
@@ -2885,7 +2906,7 @@ class Agent:
             _log.info("restored %d open task(s): %s", len(open_), [t.branch for t in open_])
 
     def _why(self, e: BaseException) -> str:
-        return excuse.why(e, self.llm, self.lang)
+        return " ".join(excuse.why(e, self.llm, self.lang).split())
 
     def _tell_failed(self, e: BaseException, req: str = "") -> List[Answer]:
         """Say once that something failed, in the user's words; the work stays where it was."""

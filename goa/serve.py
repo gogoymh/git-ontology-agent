@@ -63,10 +63,12 @@ import threading
 from typing import IO, Any, Dict, Iterator, Optional, Set
 
 from .intake import redact, whole
+from .patterns import later
 from . import __version__, log, screen, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .skills import workspace
 
+excuse = later("excuse")
 _log = log.get("serve")
 GIVE_UP = 3   # at end of input, stop waiting after this many failed ticks in a row
 RETRY_WAIT = 2.0   # seconds the worker waits after a failed tick before it tries again; a stop cuts it short
@@ -273,7 +275,7 @@ class Server:
                     except Exception as e:  # a provider error must not kill the loop
                         self.errors += 1
                         _log.error("tick failed (%d in a row): %s", self.errors, e)
-                        self.ev.emit("error", message=str(e))
+                        self.ev.emit("error", message=excuse.why(e, getattr(self.agent, "llm", None), getattr(self.agent, "lang", "")))
                         self._notify(bump=False)
                         self.stop.wait(RETRY_WAIT)
                         continue
@@ -652,7 +654,7 @@ class Server:
                     except Exception as e:
                         self.unapplied.add(clean)
                         _log.error("submit failed (%d not applied): %s", len(self.unapplied), e)
-                        self.ev.emit("error", message=str(e))
+                        self.ev.emit("error", message=excuse.why(e, getattr(self.agent, "llm", None), getattr(self.agent, "lang", "")))
                     else:
                         if clean in self.unapplied:
                             self.unapplied.discard(clean)

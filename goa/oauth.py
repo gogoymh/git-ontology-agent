@@ -23,10 +23,12 @@ import tempfile
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-from . import log, replies
+from . import log
+from .patterns import later
 from .llm import LLM
 
 _log = log.get("oauth")
+replies = later("replies")
 
 TIMEOUT = 300.0
 WORK_TIMEOUT = 900.0   # a work step that edits files and runs commands takes longer than a reply

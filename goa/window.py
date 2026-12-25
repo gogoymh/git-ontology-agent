@@ -112,7 +112,7 @@ def requests(state: State, req: str, shown: Sequence[Claim], room: int = 6000) -
         text = str(c.value) if c is newest else " ".join(str(_clip(str(c.value), 1500 if n(c.id) >= n(req) else 200)).split())
         if c is not newest and len(text) > room:
             break
-        room -= len(text)
+        room -= len(text) + len(c.id) + 5
         out.append(f"- {c.id}: {text}")
     return out[::-1]
 

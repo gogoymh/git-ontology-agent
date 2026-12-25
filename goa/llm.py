@@ -12,9 +12,11 @@ import os
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
-from . import http, log, replies
+from . import http, log
+from .patterns import later
 
 _log = log.get("llm")
+replies = later("replies")
 
 
 def _is_local_url(url: str) -> bool:
