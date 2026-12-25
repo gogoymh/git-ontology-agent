@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, log, relative, settled
+from . import i18n, log, relative, seek, settled
 from .gitstore import Repo
 from .intake import reading
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
@@ -26,7 +26,6 @@ _log = log.get("inquiry")
 MAX_JOBS = 3        # pieces of work one question is answered for
 MAX_ROWS = 8        # results one answer names
 MAX_STEPS = 200     # steps of one skill in one computation, as `Agent.run`
-MAX_TRIALS = 160    # computations one search for a limit may take
 MAX_COMMITS = 400   # commits of main or a branch a question about the past reads
 
 
@@ -67,6 +66,7 @@ _AT_MOST = re.compile(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지
 _AT_LEAST = re.compile(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
 _HOW_FAR = re.compile(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
                       r"|\b(?:max(?:imum)?|min(?:imum)?|most|least|largest|biggest|highest|lowest|smallest)\b|\bwhat\b")
+_GOAL = re.compile(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
 _WAS = re.compile(r"원래(?!대로)|처음|최초|당초|이전|(?<![가-힣])전(?:에|엔|에는)(?![가-힣])|(?:바꾸|바뀌|고치)기 ?전|직전"
                   r"|\boriginal(?:ly)?\b|\binitial(?:ly)?\b|\bbefore\b|\bprevious(?:ly)?\b|\bused to be\b|\bat first\b")
 _CHANGED = re.compile(r"(?:뭐|뭘|무엇|무슨|어떤|어디).{0,12}(?:바뀌|바꿨|바뀐|변경|달라|고쳤|고친)|(?:바뀐|바꾼|변경된?|고친) ?(?:거|것|게|내용|점|값|부분|항목|내역|사항)"
@@ -160,7 +160,7 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     for name, cid in rows:
         if cid in skill.produces and " " in name:
             for word in name.split():
-                if len(word) >= 2 and word not in by_name and not skill.owns(word) and cid not in parts.setdefault(word, []):
+                if len(word) >= 2 and word not in ("of", "per", "to", "in", "and", "the", "for") and word not in by_name and not skill.owns(word) and cid not in parts.setdefault(word, []):
                     parts[word].append(cid)
     for word in sorted(parts, key=lambda n: (-len(n), n)):
         cids = parts[word]
@@ -445,7 +445,7 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     base = _finish(skill, job.state.copy())
     said = _spoken(t, skill, base)
     results = [s for s in said if s.cid in skill.produces and _number(base.get(s.cid).value)]
-    numbers = [n for n in _tokens(t) if n.value is not None]
+    numbers = [n for n in _tokens(t) if n.value is not None and not any(s.start <= n.start < s.end for s in said)]
     if not results or len(numbers) != 1:
         return None
     n = numbers[0]
@@ -456,7 +456,8 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     # what the amount is and which way it bounds: the words right around it
     near = t[max(0, n.start - 24):n.end + 24]
     up = bool(_AT_LEAST.search(near)) and not _AT_MOST.search(near)
-    if not up and not _AT_MOST.search(near) and not (_IF_KO.search(t) or re.search(r"맞추|맞춰|\bto (?:get|make|have|be)\b", t)):
+    exact = not up and not _AT_MOST.search(near) and not re.search(r"최대|최소|까지|\b(?:max|most|least|highest|lowest|largest|smallest)", t)
+    if not up and not _AT_MOST.search(near) and not (_GOAL.search(t) or _IF_KO.search(t) or re.search(r"맞추|맞춰|\bto (?:get|make|have|be)\b", t)):
         return None
     left = t[:n.start] + " " * (n.end - n.start) + t[n.end:]
     left = re.sub(r"(?<=\s)(?:원|won\b)", " ", left) if left[n.end:n.end + 1] == "원" else left
@@ -464,6 +465,8 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     if not asked:
         for h in sorted(_unit_hits(skill, left, n.end)):
             asked.append(h[1])
+    if not asked:
+        asked = _part_named(skill, base, left, out)
     numeric = [c for c in dict.fromkeys(asked) if skill._items[c]["parse"] == "number"]
     label = base.get(out).label or out
     if len(numeric) != 1:
@@ -473,7 +476,7 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
                    f"Tell me which value to change for the {label}: {names}.")
     cid = numeric[0]
     try:
-        return _furthest(skill, base, cid, out, n.value, up, say)
+        return _exactly(skill, base, cid, out, n.value, say) if exact else _furthest(skill, base, cid, out, n.value, up, say)
     except _NoAnswer as e:
         return str(e)
 
@@ -492,40 +495,25 @@ def _unit_hits(skill: SpecSkill, t: str, start: int) -> List[Tuple[int, str]]:
 def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: bool, say: _Words) -> str:
     """The furthest value of the input `cid` that keeps the result `out` at or below `goal` (`up`: at or above),
     found by halving its range. The result must move one way only over the range; if not, no limit is claimed."""
-    item, label, name = skill._items[cid], skill.label(cid), base.get(out).label or out
+    label, name = skill.label(cid), base.get(out).label or out
     if out not in base.dependents([cid]):
         raise _NoAnswer(say(f"{i18n.josa(label, '은/는')} {name}에 영향을 주지 않습니다.", f"The {label} does not change the {name}."))
-    now = base.get(cid).value if base.get(cid) is not None else item.get("default")
-    fine = cid in skill._percents or isinstance(now, float)
-    scale = 100 if fine else 1
-    low, high = int(round(item.get("min", 0) * scale)), int(round(item.get("max", 10 ** 15) * scale))
-    seen: Dict[int, Optional[float]] = {}
+    curve = seek.Curve(skill, base, cid, out)
+    try:
+        return _bound(curve, label, name, goal, up, say)
+    except seek.TooMany:
+        raise _NoAnswer(say("계산 횟수가 한도를 넘어 답을 찾지 못했습니다.", "I stopped looking: it takes too many computations."))
 
-    def at(k: int) -> Any:
-        return k / scale if fine and k % scale else k // scale
 
-    def result(k: int) -> Optional[float]:
-        if k not in seen:
-            if len(seen) >= MAX_TRIALS:
-                raise _NoAnswer(say("계산 횟수가 한도를 넘어 답을 찾지 못했습니다.", "I stopped looking: it takes too many computations."))
-            trial = _suppose(skill, base, [Claim(cid, item["type"], at(k), "probe", label=label)])
-            c = trial.get(out)
-            seen[k] = c.value if c is not None and c.status == CONFIRMED and _number(c.value) else None
-        return seen[k]
-
-    # points over the whole range, close together near its start and around the value there is
-    points = {low, high, *(low + 10 ** e for e in range(16) if low + 10 ** e < high),
-              *(low + (high - low) * i // 8 for i in range(1, 8))}
-    if _number(now):
-        points |= {k for k in (int(now * scale * f) for f in (0.5, 0.9, 1, 1.1, 1.5, 2, 3)) if low <= k <= high}
-    ks = [k for k in sorted(points) if result(k) is not None]
+def _bound(curve: "seek.Curve", label: str, name: str, goal: Any, up: bool, say: _Words) -> str:
+    skill, cid, seen, at, result = curve.skill, curve.cid, curve.seen, curve.at, curve.result
+    ks = curve.points()
     if len(ks) < 2:
         raise _NoAnswer(say(f"{i18n.josa(name, '을/를')} 계산할 수 있는 {label} 값이 없습니다.", f"No {label} gives a usable {name}."))
-    steps = [seen[b] - seen[a] for a, b in zip(ks, ks[1:])]
-    if any(s > 0 for s in steps) and any(s < 0 for s in steps):
+    rises, falls = curve.moves(ks)
+    if rises and falls:
         raise _NoAnswer(say(f"{label}에 따라 {i18n.josa(name, '이/가')} 늘기도 줄기도 해서 한도를 하나로 정할 수 없습니다.",
                             f"The {name} goes both up and down with the {label}, so there is no single limit."))
-    rises = any(s > 0 for s in steps)
     ok = (lambda k: result(k) is not None and result(k) >= goal) if up else (lambda k: result(k) is not None and result(k) <= goal)
     good, bad = (ks[-1], ks[0]) if rises == up else (ks[0], ks[-1])  # the end of the range that meets the goal, if any
     show = lambda k: say.value(skill, cid, at(k))  # noqa: E731
@@ -538,13 +526,8 @@ def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: 
         raise _NoAnswer(say(f"{i18n.josa(label, '이/가')} {show(ks[0])}부터 {show(ks[-1])}까지 어떤 값이어도 {i18n.josa(name, '은/는')} {bound}입니다.",
                             f"The {name} is {bound} whatever the {label} is, from {show(ks[0])} to {show(ks[-1])}."))
     first_bad = bad
-    while abs(good - bad) > 1:
-        mid = (good + bad) // 2
-        if ok(mid):
-            good = mid
-        else:
-            bad = mid
-    _log.info("limit of %s for %s %s %s: %s after %d computations", cid, out, ">=" if up else "<=", goal, at(good), len(seen))
+    good, bad = curve.edge(good, bad, lambda v: v is not None and (v >= goal if up else v <= goal))
+    _log.info("limit of %s for %s %s %s: %s after %d computations", cid, curve.out, ">=" if up else "<=", goal, at(good), len(seen))
     most = first_bad > good
     next_value = result(bad)
     text = say(f"{i18n.josa(name, '이/가')} {i18n.josa(bound, '이/가')} 되는 {label}의 {'최댓값' if most else '최솟값'}은 {show(good)}입니다. 이때 {i18n.josa(name, '은/는')} {i18n.number(seen[good])}",
@@ -554,6 +537,34 @@ def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: 
     else:
         text += say("입니다.", ".")
     return text + " " + say("저장된 값은 바꾸지 않았습니다.", "Nothing stored was changed.")
+
+
+def _exactly(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, say: _Words) -> str:
+    """Every value of the input `cid` that makes the result `out` exactly `goal`, else the nearest one."""
+    label, name = skill.label(cid), base.get(out).label or out
+    if out not in base.dependents([cid]):
+        raise _NoAnswer(say(f"{i18n.josa(label, '은/는')} {name}에 영향을 주지 않습니다.", f"The {label} does not change the {name}."))
+    curve = seek.Curve(skill, base, cid, out)
+    spans, near = curve.equal(goal)
+    show = lambda k: say.value(skill, cid, curve.at(k))  # noqa: E731
+    shown, kept = say.exact(skill, out, goal), say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
+    if spans:
+        rows = [show(a) if a == b else say(f"{show(a)}부터 {show(b)}까지", f"{show(a)} to {show(b)}") for a, b in spans[:MAX_ROWS]]
+        more = say(f" 등 {len(spans)}가지", f" and {len(spans) - MAX_ROWS} more") if len(spans) > MAX_ROWS else ""
+        return " ".join([say(f"{i18n.josa(label, '이/가')} {' 또는 '.join(rows)}{more}이면 {i18n.josa(name, '이/가')} {shown}입니다.",
+                             f"With the {label} at {' or '.join(rows)}{more}, the {name} is {shown}."), kept])
+    if near is None:
+        raise _NoAnswer(say(f"{i18n.josa(name, '을/를')} 계산할 수 있는 {label} 값이 없습니다.", f"No {label} gives a usable {name}."))
+    return " ".join([say(f"{i18n.josa(name, '을/를')} 정확히 {i18n.josa(shown, '으로/로')} 만드는 {label} 값은 없습니다. 가장 가까운 값은 {show(near)}이고, 이때 {i18n.josa(name, '은/는')} {say.exact(skill, out, curve.seen[near])}입니다.",
+                         f"No {label} makes the {name} exactly {shown}. The nearest is {show(near)}: the {name} is then {say.exact(skill, out, curve.seen[near])}."), kept])
+
+
+def _part_named(skill: SpecSkill, base: State, t: str, out: str) -> List[str]:
+    """The numeric inputs behind `out` that one word of `t` starts the name of: "할인" for "할인율"."""
+    words = [re.sub(r"(?:을|를|은|는|이|가)$", "", w) or w for w in re.findall(r"[^\W\d_]{2,}", t)]
+    found = [i["id"] for i in skill.inputs if i["parse"] == "number" and out in base.dependents([i["id"]])
+             and any(n.startswith(w) and len(w) > 1 for x in skill.names(i["id"]) for n in x.lower().split() for w in words if w not in ("what", "how"))]
+    return found if len(found) == 1 else []
 
 
 def _is_it(text: str, job: Job, say: _Words) -> Optional[str]:

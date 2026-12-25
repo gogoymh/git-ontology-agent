@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
+from . import dialog, i18n, inquiry, limits, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -163,6 +163,7 @@ class Agent:
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
         self.pending: Optional[Dict[str, Any]] = None
         self._incoming: Optional[Tuple[str, str]] = None
+        self.over_limit = False         # the user asked for a change a limit held back (see goa.limits)
         self._notices: List[str] = []   # what the first answer to a message says besides its own text
         self._aside_of = 0     # the request whose open question the message now handled is no reply to
         self._progressed = False
@@ -780,6 +781,9 @@ class Agent:
         """Put `back` on the branch of an open request as a correction of its own (or a supplement, k1)."""
         req = f"req.{n}"
         state = self.repo.read_state(task.branch)
+        held = limits.guard(self, task.skill, state, back, text, n, task.branch, undo)
+        if held is not None:
+            return held
         self.clock += 1
         state.put(Claim(req, REQUEST, whole(text), req, label=_short(text), at=self.clock))
         task.requests.append(req)
@@ -872,6 +876,9 @@ class Agent:
             chosen = self._choose(text, n)
             if chosen is not None:
                 return chosen
+        told = dialog.kept(self, text, n)
+        if told is not None:
+            return told
         if self.llm.offline:
             told = dialog.answer(self, text, n)
             if told is not None:
@@ -1338,6 +1345,9 @@ class Agent:
             facts = {"kind": "correction", "changed": [], "refused": found.refused,
                      "unchanged": [(state.get(c.id).label or c.id, state.get(c.id).value) for c in found.claims]}
             return [self._say("interim", facts, None, req, "k2", 1.0, source_ref="main")]
+        held = limits.guard(self, skill, state, found.claims, text, n, "main", undo)
+        if held is not None:
+            return held
         base = self.repo.rev("main")
         task = Task(n, text, skill, base, independent, requests=[req], title=skill.title_on(text, state),
                     turn_missions_baseline=count_turn_mission_lines(), corrects=True)
@@ -1914,6 +1924,9 @@ class Agent:
             claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in probed]
         else:
             claims = target.skill.interpret(text, req, state, self.clock)
+        held = limits.guard(self, target.skill, state, claims, text, n, target.branch) if claims else None
+        if held is not None:
+            return held
         target.requests.append(req)
         refused = target.skill.refused(text, state)
         for c in claims:  # a value given at last for an input that had none is added, not corrected
@@ -2407,6 +2420,7 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
+            self._notices += limits.broken(self, merged, t.skill)
         return facts, ", ".join(sorted(reqs, key=_req_num))
 
     def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:

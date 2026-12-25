@@ -1,0 +1,301 @@
+"""Limits a value must keep: "합계는 40만원을 넘으면 안 돼", "Keep the total under 400000".
+
+A limit is one Constraint claim (`limit.<n>`) on main whose value is the claim it holds for, the direction and the bound
+("invoice.total <= 400000"), with the request that said it. Before a correction is committed, `guard` computes in memory
+what it would lead to; when that breaks a limit nothing is committed, and the answer says the limit, the value it would
+become, and how far the input can go. The correction held back is a trailer of that answer (`Holds`), so "그래도 바꿔줘"
+applies it, and only it, after a restart too."""
+from __future__ import annotations
+
+import json
+import re
+from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Sequence, Tuple
+
+from . import i18n, inquiry, log, notes, seek, settled
+from .intake import Message, whole
+from .ontology import CONFIRMED, CONSTRAINT, Claim, State
+from .specskill import SpecSkill, _tokens
+
+if TYPE_CHECKING:
+    from .agent import Agent, Answer
+
+_log = log.get("limits")
+
+PREFIX = "limit."
+OPS = {"<=": ("이하", "at most"), "<": ("미만", "less than"), ">=": ("이상", "at least"), ">": ("초과", "more than")}
+_NO = r"(?:으면|면|어서는|서는|어선|선|게 ?하면|지)?\s*(?:절대\s*)?(?:안 ?(?:돼|되|된|됩)|않(?:게|도록|아야)|마(?![가-힣])|말|못|곤란)"
+_KO = (("<=", re.compile(rf"(?:을|를|은|는|이|가)?\s*(?:넘|초과하|넘기|넘어가|넘어서){_NO}|이상(?:으로)?\s*(?:올라가|늘어나|커지){_NO}")),
+       (">=", re.compile(rf"(?:보다|밑으로|아래로|미만으로|이하로)?\s*(?:내려가|떨어지|적으|작으|낮으|줄어들|밑돌|모자라){_NO}|미만이{_NO}")),
+       ("<=", re.compile(r"이하(?:여야|이어야|로(?:만)?\s*(?:유지|지켜|맞춰|제한|묶|해야|하자)|만 ?(?:돼|가능))|(?:까지만|이내여야|이내로 ?(?:유지|지켜|해야)|(?:을|를)? ?(?:한도|상한)(?:로|으로))")),
+       ("<", re.compile(r"미만(?:이어야|으로(?:만)?\s*(?:유지|지켜|맞춰|제한|해야))")),
+       (">=", re.compile(r"이상(?:이어야|은 ?(?:돼야|되어야|나와야|있어야)|으로(?:만)?\s*(?:유지|지켜|맞춰|해야)|(?:을|를)? ?(?:지켜|유지))|(?:은|는) ?(?:돼야|되어야|나와야|남아야)|(?:을|를)? ?하한(?:으로)")),
+       (">", re.compile(r"초과(?:여야|해야)|보다 ?(?:커야|많아야|높아야)")))
+_EN_LEAD = r"\b(?:keep|must|should|shall|has to|have to|needs? to|can(?:no|')?t|cannot|never|limit|cap|don['’]?t let|do not let|make sure|hold|ensure)\b"
+_EN = (("<=", re.compile(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t|don['’]?t let\b.*|do not let\b.*) (?:to )?(?:exceed|go (?:over|above|beyond|past)|be (?:over|above|more than|higher than|greater than)|get (?:over|above)|pass)\b")),
+       (">=", re.compile(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['’]?t|don['’]?t let\b.*|do not let\b.*) (?:to )?(?:(?:go|fall|drop|get|be) (?:under|below|less than|lower than))\b")),
+       ("<=", re.compile(r"\b(?:at most|no more than|up to|within|under|below|or less|or under)\b|^\W*(?:please |i want to |let['’]s )*(?:limit|cap)\b.*\b(?:to|at)\b")),
+       ("<", re.compile(r"\b(?:less than|lower than|strictly (?:under|below))\b")),
+       (">=", re.compile(r"\b(?:at least|no less than|or more|above|over)\b")), (">", re.compile(r"\b(?:more than|greater than|higher than)\b")))
+_NAMED = re.compile(r"^\W*(?P<name>.{1,40}?)(?:의)?\s*(?P<side>한도|상한선?|하한선?|최대치|최소치)(?:은|는|을|를)?\s*(?=[\d₩])|^\W*(?:set )?(?:a |the )?(?P<en>upper|lower|maximum|max|minimum|min)?\s?limit (?:of|on|for) (?:the )?(?P<of>[a-z ]{1,40}?) (?:is|to|at|of) ")
+_LIST = re.compile(r"(?:지켜야|지킬|정해 ?둔|걸어 ?둔|정한|설정한|걸린|지금|현재|무슨|어떤)\s*[가-힣 ]{0,8}(?:조건|한도|제한|상한|하한)[가-힣 ]*(?:뭐|무엇|있|알려|보여|목록|정리|어떻게)|^\W*(?:조건|한도|제한)(?: ?목록)?(?:은|는|이|가|을|를)?\s*(?:뭐|무엇|있|알려|보여|다 ?보여)[가-힣 ]*\W*$"
+                   r"|\b(?:what|which|list|show)\b.*\b(?:limits?|constraints?|conditions)\b(?!.*\d)")
+_LIFT = re.compile(r"(?:한도|제한|상한|하한|조건)(?:선)?(?:은|는|을|를|도|만)?\s*(?:이제\s*|모두\s*|전부\s*|다\s*)*(?:없애|풀어|해제|지워|삭제|취소|빼|철회|제거|필요 ?없)|(?:넘어도|넘겨도|초과해도|내려가도) ?(?:돼|되|괜찮)"
+                   r"|\b(?:remove|lift|drop|delete|clear|cancel|forget)\b.*\b(?:limits?|cap|constraints?)\b|\bno (?:more )?limit\b")
+_ANYWAY = re.compile(r"^\W*(?:네|응|아니|괜찮아|상관 ?없어|알아|ok|okay|yes|no)?[\s,]*(?:그래도|그냥|무시하고|어쨌든|상관 ?없이|한도(?:를)? ?(?:넘어도|무시하고)(?: ?(?:돼|되니까|괜찮으니))?)[\s,]*(?:그냥 )?(?:바꿔|변경해|수정해|적용해|진행해|해|되돌려|돌아가|저장해)\s?(?:줘|주세요|라|요|버려)?\W*$"
+                     r"|^\W*(?:yes|ok|okay|no)?[\s,]*(?:please )?(?:change|do|apply|make|go ahead)(?: (?:it|that|the change|ahead|so))*\s*(?:anyway|regardless|nevertheless|still)?\W*$")
+
+
+class Limit(NamedTuple):
+    target: str
+    op: str
+    bound: Any
+
+    def holds(self, value: Any) -> bool:
+        if not inquiry._number(value):
+            return True
+        return {"<=": value <= self.bound, "<": value < self.bound, ">=": value >= self.bound, ">": value > self.bound}[self.op]
+
+    def off(self, value: Any) -> float:
+        """How far `value` is past the bound."""
+        return 0 if self.holds(value) else abs(value - self.bound)
+
+    @property
+    def upper(self) -> bool:
+        return self.op in ("<=", "<")
+
+
+def of(c: Claim) -> Optional[Limit]:
+    m = re.fullmatch(r"(\S+) (<=|<|>=|>) (-?[\d.e+]+)", str(c.value or ""))
+    if not m:
+        return None
+    x = float(m.group(3))
+    return Limit(m.group(1), m.group(2), int(x) if x.is_integer() else x)
+
+
+def kept(state: State) -> List[Tuple[Claim, Limit]]:
+    return [(c, x) for c in notes.kept(state, PREFIX) for x in [of(c)] if x is not None]
+
+
+def _op(t: str) -> str:
+    """The direction a sentence sets a limit in; "" when it sets none."""
+    for op, pat in _KO:
+        if pat.search(t):
+            return op
+    m = _NAMED.search(t)
+    if m:
+        side = m.group("side") or m.group("en") or "max"
+        return ">=" if side.startswith(("하한", "최소", "low", "min")) else "<="
+    if re.search(_EN_LEAD, t):
+        return next((op for op, pat in _EN if pat.search(t)), "")
+    return ""
+
+
+def states(text: str) -> bool:
+    """Whether `text` sets a limit: nothing about what must not change is read from it then."""
+    t = text.lower()
+    return len(t) < 200 and bool(re.search(r"\d", t)) and not re.search(r"[?？]|얼마|몇 ", t) and bool(_op(t))
+
+
+def _show(a: "Agent", state: State, x: Limit, say: "inquiry._Words") -> str:
+    """"합계 금액 400,000 이하"."""
+    skill = next((s for s in a.skills if isinstance(s, SpecSkill) and s.names(x.target)), None)
+    c = state.get(x.target)
+    label = c.label if c is not None and c.label else skill.label(x.target) if skill else x.target
+    bound = say.exact(skill, x.target, x.bound) if skill else i18n.number(x.bound)
+    return say(f"{label} {bound} {OPS[x.op][0]}", f"{label} {OPS[x.op][1]} {bound}")
+
+
+def _target(a: "Agent", t: str, at: int) -> Optional[Tuple["inquiry.Job", str]]:
+    """The number of the work there is that `t` sets a limit for: the one named last before the bound at `at`."""
+    hits: List[Tuple[int, "inquiry.Job", str]] = []
+    for job in a._jobs():
+        if not isinstance(job.skill, SpecSkill):
+            continue
+        state = inquiry._finish(job.skill, job.state.copy())
+        for s in inquiry._spoken(t, job.skill, state):
+            if inquiry._number(state.get(s.cid).value) or state.get(s.cid).value is None:
+                hits.append((s.start, inquiry.Job(job.skill, state, job.ref), s.cid))
+    ids = [h for h in hits if h[0] < at] or hits
+    if not ids:
+        return None
+    best = max(ids, key=lambda h: h[0])
+    same = [h for h in ids if h[0] == best[0]]
+    called = settled.named(t, [h[1].skill for h in same], same[0][1].state) if len(same) > 1 else []
+    best = next((h for h in same if h[1].skill in called), best)
+    return best[1], best[2]
+
+
+def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    t = text.lower()
+    if len(t) > 200:
+        return None
+    say = inquiry._Words(a.lang)
+    if _ANYWAY.match(t):
+        got = _anyway(a, text, n)
+        if got is not None:
+            return got
+    main = a.repo.read_state("main")
+    held = kept(main)
+    if _LIFT.search(t) and not re.search(r"[?？]", t):
+        return _lift(a, text, n, main, held, say) if held or re.search(r"한도|limit", t) else None
+    if states(text):
+        return _set(a, text, n, main, held, say)
+    if _LIST.search(t):
+        if not held:
+            return notes.tell(a, text, n, "limits", say("정해 둔 한도가 없습니다. ‘합계는 40만원을 넘으면 안 돼’처럼 정할 수 있습니다.", "There are no limits yet. Set one like “keep the total under 400000”."))
+        rows = []
+        for c, x in held:
+            now = main.get(x.target)
+            nth = say.nth(c.from_)
+            over = now is not None and not x.holds(now.value)
+            rows.append(f"- {_show(a, main, x, say)}({nth})" + (say(f", 지금 {i18n.number(now.value)}", f", now {i18n.number(now.value)}") if now is not None and inquiry._number(now.value) else "")
+                        + (say(" 한도를 어긴 상태입니다", " which breaks it") if over else ""))
+        return notes.tell(a, text, n, "limits", say("지켜야 할 조건입니다.", "Limits to keep:") + "\n" + "\n".join(rows))
+    return None
+
+
+def _lift(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim, Limit]], say: "inquiry._Words") -> List["Answer"]:
+    t = text.lower()
+    if not held:
+        return notes.tell(a, text, n, "limits", say("정해 둔 한도가 없습니다. 바꾼 것은 없습니다.", "There are no limits, so nothing was changed."))
+    hit = _target(a, t, len(t))
+    gone = [(c, x) for c, x in held if hit is not None and x.target == hit[1]]
+    if not gone and (len(held) == 1 and hit is None or re.search(r"모두|모든|전부|다 |\b(?:all|every)\b", t)):
+        gone = list(held)
+    if not gone:
+        rows = ", ".join(_show(a, main, x, say) for _, x in held)
+        return notes.tell(a, text, n, "limits", say(f"어느 한도를 없앨까요? 지금 한도는 {rows}입니다.", f"Which limit? There is {rows}."))
+    return notes.keep(a, text, n, "limits", say(f"{', '.join(_show(a, main, x, say) for _, x in gone)} 한도를 없앴습니다.", f"I removed the limit: {', '.join(_show(a, main, x, say) for _, x in gone)}."), drop=[c.id for c, _ in gone])
+
+
+def _set(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim, Limit]], say: "inquiry._Words") -> Optional[List["Answer"]]:
+    t = text.lower()
+    numbers = [x for x in _tokens(t) if x.value is not None]
+    if not numbers:
+        return None
+    first = _target(a, t, len(t))
+    if first is None:
+        return None
+    named = inquiry._spoken(t, first[0].skill, first[0].state)
+    numbers = [x for x in numbers if not any(s.start <= x.start < s.end for s in named)]
+    if len(numbers) != 1:
+        return None
+    job, cid = _target(a, t, numbers[0].start) or first
+    if settled.another(text, job.skill) or any(s.name != job.skill.name and not any(j.skill.name == s.name for j in a._jobs()) for s in settled.owners(a.skills, text)):
+        return None  # a condition of work that is only being asked for
+    if cid in job.skill._items and re.search(r"예산|budget|한도|limit", job.skill.label(cid).lower()):
+        return None  # a budget is a condition of the work itself: its new value is a correction
+    x = Limit(cid, _op(t), numbers[0].value)
+    old = next((c for c, y in held if y.target == cid and y.upper == x.upper), None)
+    claim = Claim(old.id if old is not None else f"{PREFIX}{n}", CONSTRAINT, f"{x.target} {x.op} {x.bound}", label=say("한도", "limit"))
+    main.put(claim)
+    shown, now = _show(a, job.state, x, say), job.state.get(cid).value
+    other = next((y for _, y in held if y.target == cid and y.upper != x.upper and not x.holds(y.bound)), None)
+    said = say(f"{shown} 조건을 지키겠습니다.", f"I'll keep the {shown}.")
+    if inquiry._number(now):
+        said += say(f" 지금은 {say.exact(job.skill, cid, now)}입니다.", f" It is {say.exact(job.skill, cid, now)} now.")
+        if not x.holds(now):
+            said = say(f"{shown} 조건을 기억했습니다. 지금 값이 {i18n.josa(say.exact(job.skill, cid, now), '이라/라')} 이미 이 한도를 어긴 상태입니다. 값은 바꾸지 않았습니다.",
+                       f"I noted the limit: {shown}. It is {say.exact(job.skill, cid, now)} now, which breaks the limit already. No value was changed.")
+    if other is not None:
+        said += say(f" 앞서 정한 {_show(a, job.state, other, say)} 조건과 함께 지킬 수는 없습니다.", f" It cannot hold together with the earlier limit: {_show(a, job.state, other, say)}.")
+    return notes.keep(a, text, n, "limits", said, [claim])
+
+
+# --- before a correction is committed ------------------------------------------------------------------------------------------
+def guard(a: "Agent", skill: Any, state: State, claims: Sequence[Claim], text: str, n: int, ref: str,
+          undo: Optional["inquiry.Correction"] = None) -> Optional[List["Answer"]]:
+    """The answer that holds a correction back when it would break a limit; None when it may go on. `state` is what the
+    correction goes on; it is not changed."""
+    held = kept(a.repo.read_state("main"))
+    if not held or not isinstance(skill, SpecSkill):
+        return None
+    base = inquiry._finish(skill, state.copy())
+    trial = _trial(skill, state, claims, undo)
+    broken = [(c, x) for c, x in held if trial.get(x.target) is not None and trial.get(x.target).status == CONFIRMED
+              and x.off(trial.get(x.target).value) > (x.off(base.get(x.target).value) if base.get(x.target) is not None else 0)]
+    if not broken:
+        return None
+    say = inquiry._Words(a.lang)
+    if a.over_limit:
+        _log.info("req.%d breaks %s on request", n, [f"{x.target} {x.op} {x.bound}" for _, x in broken])
+        return None
+    out = []
+    for c, x in broken[:3]:
+        label, value = trial.get(x.target).label or x.target, say.exact(skill, x.target, trial.get(x.target).value)
+        nth = say.nth(c.from_)
+        out.append(say(f"그렇게 바꾸면 {i18n.josa(label, '이/가')} {i18n.josa(value, '이/가')} 되어 {nth}에서 정한 한도({_show(a, trial, x, say)})를 어깁니다.",
+                       f"That would make the {label} {value}, which breaks the limit from {nth} ({_show(a, trial, x, say)})."))
+    out.append(say("그래서 바꾸지 않았습니다.", "So I changed nothing."))
+    moved = [c for c in claims if c.id in skill._items and inquiry._number(c.value)]
+    if len(claims) == 1 and moved:
+        far = _far(skill, state, base, claims[0], [x for _, x in broken], undo)
+        if far is not None:
+            shown = say.value(skill, claims[0].id, far[0])
+            result = ", ".join(f"{trial.get(x.target).label or x.target} {say.exact(skill, x.target, v)}" for (_, x), v in zip(broken, far[1]))
+            up = claims[0].value > far[0]
+            out.append(say(f"한도를 지키는 {skill.label(claims[0].id)}의 {'최댓값' if up else '최솟값'}은 {shown}입니다({result}).",
+                           f"The {'highest' if up else 'lowest'} {skill.label(claims[0].id)} that keeps it is {shown} ({result})."))
+    out.append(say("그래도 바꾸려면 ‘그래도 바꿔줘’라고 보내 주세요.", "To change it all the same, say “change it anyway”."))
+    _log.info("req.%d is held back: %s", n, [f"{x.target} {x.op} {x.bound}" for _, x in broken])
+    return notes.tell(a, text, n, "held", " ".join(out), ref, Holds=json.dumps(str(text)))
+
+
+def _trial(skill: SpecSkill, state: State, claims: Sequence[Claim], undo: Optional["inquiry.Correction"]) -> State:
+    trial = state.copy()
+    trial.correct_all([c.clone() for c in claims])
+    gone = [cid for cid, c in undo.before if c is None or c.value is None] if undo else []
+    for cid in gone:
+        trial.claims.pop(cid, None)
+    if gone:
+        trial.invalidate(gone)
+    return inquiry._finish(skill, trial)
+
+
+def _far(skill: SpecSkill, state: State, base: State, claim: Claim, broken: Sequence[Limit], undo: Any) -> Optional[Tuple[Any, List[Any]]]:
+    """(the value of the input nearest to the one asked for that keeps every limit, the values limited then)."""
+    curves = [seek.Curve(skill, base, claim.id, x.target) for x in broken]
+    scale = max([c.scale for c in curves] + [100 if isinstance(claim.value, float) else 1])
+    for c in curves:
+        c.scale = scale
+    now = base.get(claim.id).value if base.get(claim.id) is not None else None
+    if not inquiry._number(now):
+        return None
+
+    def ok(k: int) -> bool:
+        return all(c.result(k) is not None and x.holds(c.result(k)) for c, x in zip(curves, broken))
+
+    good, bad = int(round(now * scale)), int(round(claim.value * scale))
+    try:
+        if not ok(good) or ok(bad):
+            return None
+        while abs(good - bad) > 1:
+            mid = (good + bad) // 2
+            good, bad = (mid, bad) if ok(mid) else (good, mid)
+        return curves[0].at(good), [c.result(good) for c in curves]
+    except seek.TooMany:
+        return None
+
+
+def _anyway(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """Apply the correction the last answer held back, and that one only."""
+    said = notes.last(a).get("Holds", "")
+    if not said:
+        return None
+    try:
+        asked = str(json.loads(said))
+    except ValueError:
+        return None
+    _log.info("req.%d applies what was held back: %s", n, asked[:80])
+    a.over_limit = True
+    try:
+        return a._submit_one(Message(asked, f"{whole(text)} ({asked})", getattr(text, "redacted", False)), n)
+    finally:
+        a.over_limit = False
+
+
+def broken(a: "Agent", state: State, skill: Any) -> List[str]:
+    """What finished work of `skill` breaks, for its final answer."""
+    say = inquiry._Words(a.lang)
+    return [say(f"{_show(a, state, x, say)} 한도를 어긴 상태입니다.", f"This breaks the limit: {_show(a, state, x, say)}.")
+            for _, x in kept(state) if state.get(x.target) is not None and not x.holds(state.get(x.target).value) and skill.names(x.target)]

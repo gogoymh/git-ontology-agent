@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, history, i18n, inquiry, log, negation, notes, ownformula, settled, smalltalk, tables, todo
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, log, negation, notes, ownformula, settled, smalltalk, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -58,6 +58,8 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     if len(text) > 400:
         return text, None
     first = negation.read(text)
+    if limits.states(text):
+        return text, None  # "합계는 40만원을 넘기지 마" sets a limit
     if not first.kind and not any(w in text.lower() for w in ("말고", "아니", "not ", "instead of", "rather than")):
         return text, None
     known = _known(a)
@@ -111,16 +113,26 @@ def _open_pieces(a: "Agent") -> List[Tuple[int, str, State, str]]:
     return [(t.n, t.branch, a.repo.read_state(t.branch), t.skill.name) for t in a.open_tasks() if t.skill.settled and not t.corrects]
 
 
+def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
+    if len(text) > 2000:
+        return None
+    for read in (finished.given_value, limits.answer, finished.answer, finished.ask_value):
+        got = read(a, text, n)
+        if got is not None:
+            return got
+    return None if a.llm.offline else facts.answer(a, text, n)
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if len(text) > 2000:
         return None
     talk = smalltalk.answer(text, a.skills, a._jobs, a.lang)
     if talk is not None:
         return _tell(a, text, n, *talk)
-    for read in (finished.given_value, todo.answer, finished.answer, finished.ask_value):
-        got = read(a, text, n)
-        if got is not None:
-            return got
+    got = todo.answer(a, text, n)
+    if got is not None:
+        return got
     if history.first_asked(text):
         got = _back_to_first(a, text, n)
         if got is not None:
