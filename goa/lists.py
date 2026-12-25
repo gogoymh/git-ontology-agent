@@ -17,7 +17,7 @@ import datetime
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import arith, i18n, log
+from . import arith, i18n, links, log
 from .patterns import lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, Claim, State, same_value
 from .specskill import EXTRA, CalcError, SpecSkill
@@ -135,7 +135,14 @@ class ListSkill(SpecSkill):
             state.get(cid).status = INVALID
         if off:
             state.invalidate(off)
+        skill.peers = self.peers  # type: ignore[method-assign]
+        links.heal(skill, state)
         return skill
+
+    @property
+    def takes_amounts(self) -> bool:
+        """Whether an item can be an amount on its own."""
+        return self.kind in (QUOTE, SPENT, TABLE)
 
     def _shape(self, state: State) -> List[str]:
         return [f for i, _ in self.items for f in "quad" if state.get(f"{self._prefix}{f}{i}") is not None]
@@ -543,6 +550,7 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     owned = [x for x in items if any(x.name.lower() == k.lower() for k in known)]
     # one item with a name is a quote too ("견적서: 모니터 5대 30만원"); without one, the quote of a quantity and a price is made
     alone = kind == QUOTE and len(items) == 1 and not unread and (items[0].q is not None and items[0].u is not None or each == "all")
+    alone = alone or kind == SPENT and len(items) == 1 and not unread and bool(re.search(r"목록|\blist\b", head))   # a list that has only begun
     if len(items) < 2 and not alone or owned and (kind == QUOTE or len(owned) == len(items)):
         return None
     if kind == PLAN and options.get("basis"):

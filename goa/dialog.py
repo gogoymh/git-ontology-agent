@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, heard, history, i18n, inquiry, language, limits, listing, log, measure, negation, notes, ownformula, places, plans, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, earlier, facts, finished, heard, history, i18n, inquiry, language, limits, links, listing, log, measure, negation, notes, ownformula, places, plans, settled, several, smalltalk, speech, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -137,7 +137,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = todo.answer(a, text, n)
     if got is not None:
         return got
-    got = plans.answer(a, text, n) or listing.answer(a, text, n)
+    got = links.answer(a, text, n) or plans.answer(a, text, n) or listing.answer(a, text, n)
     if got is not None:
         return got
     if history.times_asked(text):

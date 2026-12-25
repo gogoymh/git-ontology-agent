@@ -79,7 +79,7 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_constants as _sre  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-from . import i18n, log, numerals, relative, unplaced
+from . import i18n, links, log, numerals, relative, unplaced
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
@@ -956,7 +956,24 @@ class SpecSkill(Skill):
             return title.get(self.lang) or title.get("en") or self.name
         return str(title)
 
+    def peers(self) -> Sequence["SpecSkill"]:
+        """The skills of the conversation, for the work that leans on a value of this one (see goa.links)."""
+        return ()
+
+    @property
+    def kind_title(self) -> str:
+        """What this work is called, in one or two words, without the values of its title."""
+        t = self.spec.get("title", self.name)
+        t = str(t.get(self.lang) or t.get("en") if isinstance(t, dict) else t)
+        return re.sub(r"\s*[({].*$", "", t).strip() or self.name
+
+    def on(self, state: State) -> "SpecSkill":
+        links.heal(self, state)
+        return self
+
     def names(self, cid: str) -> List[str]:
+        if links.fed(cid) in self._items:
+            return [f"{self.label(links.fed(cid))} " + ("출처" if self.lang == "ko" else "source")]
         item = self.work.get(cid) or self._items.get(cid, {})
         lab = item.get("label")
         full = [str(v) for v in (lab.values() if isinstance(lab, dict) else [lab]) if v]
@@ -1363,10 +1380,12 @@ class SpecSkill(Skill):
     def _next(self, state: State) -> Tuple[Optional[str], Any, List[str]]:
         """(claim id, value, reasons): the first claim that can be computed now, else why each root one cannot."""
         todo = self._todo(state)
-        blocked = {i["id"] for i in self.inputs
+        _, off = links.due(self, state)
+        blocked = {cid for cid, _ in off} | {i["id"] for i in self.inputs
                    if state.get(i["id"]) is not None and state.get(i["id"]).status == IN_PROGRESS}
         why = [(f"{i18n.josa(self.label(c), '이/가')} 정해지지 않았습니다." if self.lang == "ko"
-                else f"The {self.label(c)} is not set.") for c in self._items if c in blocked]
+                else f"The {self.label(c)} is not set.") for c in self._items if c in blocked and c not in dict(off)]
+        why += [links.missing(self, state, cid, how) for cid, how in off]
         for cid in todo:
             deps = self.work[cid].get("depends_on", [])
             if blocked.intersection(deps):
@@ -1389,6 +1408,14 @@ class SpecSkill(Skill):
         return None, None, why
 
     def next_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        return self.own_step(state, req, at) or links.follow(self, state, req, at)
+
+    def own_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        """The next claim of this work itself, without the work that leans on it."""
+        taken, _ = links.due(self, state)
+        if taken:
+            taken[0].from_, taken[0].at = req, at
+            return taken[:1]
         cid, value, _ = self._next(state)
         if cid is None:
             return None

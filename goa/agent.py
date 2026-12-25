@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -37,7 +37,7 @@ from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
-                       REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, merge3, same_value,
+                       REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, link_id, merge3, same_value,
                        stale_after_merge)
 from .respond import Responder, shown
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
@@ -1449,6 +1449,8 @@ class Agent:
                             source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else ""))
             for c in [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock):
                 state.put(c)
+                if not c.depends_on:  # a value of the new work itself follows nothing
+                    state.claims.pop(link_id(c.id), None)
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
                 state.put(Claim("progress.held", PROGRESS, " ".join(skill.waiting(state)), task.req, label="held",
                                 at=self.clock))
@@ -2005,11 +2007,19 @@ class Agent:
         if gone:
             dropped_own = ownformula.prune(state)
             invalid = [i for i in invalid if i not in dropped_own]
+        if undo is None:
+            for c, old in zip(claims, olds):
+                link = state.get(link_id(c.id))
+                if link is not None and link.from_ == req and not link.source_ref and link.prev:
+                    label = c.label or c.id
+                    self._notices.append(f"{i18n.josa(label, '은/는')} 이제 {i18n.josa(str(link.prev), '을/를')} 따라가지 않습니다." if i18n.template_lang(self.lang) == "ko"
+                                         else f"The {label} no longer follows the {link.prev}.")
+        links.settle(state, self.skills)
         target.skill = target.skill.on(state)  # an item that came or went changes what the work is made of
         invalid += [c.id for c in state if c.status == INVALID and c.id not in before and c.id not in invalid]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
-        fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value)]
+        fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value) and not links.fed(c.id)]
         changed = [(c.label or c.id, old.value, c.value) for c, old in fixed]
         # the subject names every claim this commit changed, each with its own values
         parts = [f"{c.id}: add ({_short(c.value)})" if old is None else f"{c.id}: correct ({old.value} → {c.value})"
@@ -2023,7 +2033,7 @@ class Agent:
         if target.skill.owns(text) and any(c.type == ASSUMPTION for c, _ in fixed):
             target.title = target.skill.title(text)
         # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
-        added = [c for c, old in zip(claims, olds) if old is None]
+        added = [c for c, old in zip(claims, olds) if old is None and not links.fed(c.id)]
         if added and not fixed:
             _log.debug("correction on %s only adds %s", target.branch, [c.id for c in added])
             return self._supplement_facts(target, state, added, same, invalid)
@@ -2393,10 +2403,15 @@ class Agent:
         involved = own | {c.id for t in roots for c in self.repo.read_state(t.branch) if c.from_ in t.requests}
         # a decision left in conflict shows both values; only the conflicts the others are built on are asked
         mixed = any(t.skill.name != ownformula.NAME for t in roots)  # "이익" beside the results of a quote needs its name
-        plan = [(c.label or c.id, (f"{c.label} {i18n.number(c.value)}" if mixed and c.id.startswith("own.") and type(c.value) in (int, float)
+        far = {c.id: f"{s.kind_title} {c.label}" for t in roots if isinstance(t.skill, SpecSkill) for s in links.followers(t.skill, merged)
+               for c in merged if c.id in s.work and all(c.id not in r.skill.produces for r in roots)}   # other work that leans on it goes by its name
+        plan = [(c.label or c.id, (f"{far.get(c.id, c.label)} {i18n.number(c.value)}" if (c.id in far or mixed and c.id.startswith("own.")) and type(c.value) in (int, float)
                                    else c.value) if c.status != CONFLICT else " / ".join(str(shown(v)) for v in c.alternatives))
                 for c in merged if c.type == DECISION and (c.id in own and c.status == CONFIRMED
                                                            or c.id in involved and c.status == CONFLICT)]
+        if far:   # what the request is about comes first
+            at = [c.id in far for c in merged if c.type == DECISION and (c.id in own and c.status == CONFIRMED or c.id in involved and c.status == CONFLICT)]
+            plan = [p for p, x in zip(plan, at) if not x] + [p for p, x in zip(plan, at) if x]
         lookup = not plan  # a lookup ends in findings, not decisions ("what time is the meeting?")
         if lookup:
             plan = [(c.label or c.id, c.value) for c in merged
@@ -2406,6 +2421,8 @@ class Agent:
         prov = []
         for c in merged:
             if c.id.startswith("own.") and not c.corrects:  # a formula is said back when it is made
+                continue
+            if links.fed(c.id) or links.computed(merged, c):  # a link is said when it is made, and what follows it was not said
                 continue
             if c.status != INVALID and c.from_ in reqs and (
                     c.from_ not in first or c.from_ in fixing and c.type in (CONSTRAINT, ASSUMPTION)) and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \

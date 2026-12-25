@@ -214,6 +214,12 @@ _STRICT_JSON = json.JSONDecoder(object_pairs_hook=_strict_json_object,
                                 parse_constant=_finite_json_number, parse_float=_finite_json_number)
 
 
+def link_id(cid: str) -> str:
+    """The id of the claim that says which result the input `cid` takes its value from (see goa.links)."""
+    head, at, n = cid.partition("@")
+    return f"{head}.link{at}{n}"
+
+
 def _wildcards(cid: str):
     for i, char in enumerate(cid):
         if char == ".":
@@ -402,6 +408,11 @@ class State:
         is still corrected, so the value the user said comes back.
         """
         claims = list(claims)
+        asked, ids = len(claims), {c.id for c in claims}
+        for c in claims[:asked]:  # a value said for an input that leans on other work: from now on it is its own
+            link = self.get(link_id(c.id))
+            if link is not None and link.source_ref and link.id not in ids and not c.depends_on and not self.restated(c):
+                claims.append(Claim(link.id, link.type, "", c.from_, label=link.label, at=c.at))
         olds: List[Optional[Claim]] = []
         changed: List[str] = []
         unchanged: List[str] = []
@@ -424,7 +435,7 @@ class State:
             olds.append(old)
         if unchanged:
             _log.info("restated with the same value, not corrected: %s", unchanged)
-        return olds, self.invalidate(changed, keep=unchanged)
+        return olds[:asked], self.invalidate(changed, keep=unchanged)
 
     def unresolved_issues(self) -> Dict[str, List[str]]:
         """Return unresolved invalid, in_progress, conflict, and unverified claim IDs."""

@@ -14,11 +14,11 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import explain, i18n, lists, log, relative, seek, settled, speech
+from . import explain, i18n, links, lists, log, relative, seek, settled, speech
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
-from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
+from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, link_id, same_value)
 from .skills import Skill
 from .specskill import DEFAULT, CalcError, SpecSkill, _tokens
 
@@ -313,10 +313,16 @@ def suppose(t: str, job: Job, claims: List[Claim], refused: List[str], say: _Wor
     trial = _suppose(skill, base, claims)
     now, then = _results(skill, base), _results(skill, trial)
     moved = [c for c in then if not same_value(now.get(c), then[c])]
+    beyond = []   # what the work that leans on this one comes to
+    for s in links.followers(skill, base) if isinstance(skill, SpecSkill) else ():
+        for c in [x for x in s.produces if x not in then and trial.get(x) is not None and trial.get(x).type == DECISION and _number(trial.get(x).value)]:
+            if base.get(c) is not None and not same_value(base.get(c).value, trial.get(c).value):
+                beyond.append(f"{s.kind_title} {say.moved(s, trial, c, base.get(c).value, trial.get(c).value)}")
     was = ", ".join(say.supposed(skill, base, c) for c in claims)
     out = [say(f"{i18n.josa(was, '으로/로')} 가정하면", f"With {was}:")]
     if moved:
         rows = ", ".join(say.moved(skill, trial, c, now.get(c), then[c]) for c in _rows(skill, moved, trial))
+        rows = ", ".join([rows, *beyond[:MAX_ROWS]])
         out.append(say(f"{rows}입니다.", f"{rows}."))
         out += _difference(t, skill, base, now, then, moved, say)
     elif not skill.waiting(trial):
@@ -420,6 +426,11 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
         value = say.value(skill, cid, c.value)
         deps = [state.get(d) for d in c.depends_on if state.get(d) is not None and state.get(d).status == CONFIRMED]
         if cid not in skill.produces or not deps:
+            link = state.get(link_id(cid))
+            if link is not None and link.source_ref:  # "단가가 왜 20500원이야?": the other work it follows
+                out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다. {say.nth(link.from_)}에서 {i18n.josa(str(link.value), '을/를')} 따라가도록 연결한 값입니다.",
+                               f"{label}: {value}. {say.nth(link.from_)[:1].upper() + say.nth(link.from_)[1:]} linked it to the {link.value}."))
+                continue
             source = _source(c, skill, say)
             out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다." + (
                 " 말씀하지 않으셔서 쓴 기본값입니다." if c.source_ref == DEFAULT else f" {source}에서 정한 값입니다." if source else ""),
@@ -811,6 +822,11 @@ def _nth_piece(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
                f"The {nth} {title}: {', '.join(rows)} (from {say.nth(piece.request)}).") if rows else None
 
 
+def _names_input(t: str, skill: Skill) -> bool:
+    """Whether `t` says a name of an input of `skill` that is no unit."""
+    return any(settled._at(n.lower(), t) for i in getattr(skill, "inputs", ()) for n in skill.names(i["id"]) if len(n) > 1)
+
+
 # --- the door ---------------------------------------------------------------------------------------------------------------
 def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, lang: str) -> Optional[Reply]:
     """The answer to a question about `jobs` (open work first, then what main holds), or None when `text` is
@@ -826,6 +842,11 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
                 return Reply("value", said, j.ref)
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
+    if own and supposes(t):  # "만약 택시가 1만원이면 견적 합계는?": the premise is about a value of the other work
+        said = _premise(text).lower()
+        theirs = [j for j in jobs if j not in among and _names_input(said, j.skill)]
+        if theirs and not any(_names_input(said, j.skill) for j in among):
+            among, own = theirs, set()
     among = among or [j for j in jobs if isinstance(j.skill, lists.ListSkill) and j.skill.owns(text)]
     if not among or any(settled.another(text, j.skill) for j in among if j.skill.name in own):
         return None  # work of its own, which none of these is
@@ -874,7 +895,7 @@ def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill
         new, old = repo.read_state(sha), repo.read_state(f"{sha}^")
         rows = [(c.id, old.get(c.id)) for c in new
                 if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req
-                and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
+                and not links.computed(new, c) and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
         rows = [(cid, c) for cid, c in rows if not named or cid in named]
         return (req, rows, [c.id for c in old if "#" in c.id]) if rows else None
 

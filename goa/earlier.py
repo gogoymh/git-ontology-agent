@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, log, settled
+from . import i18n, inquiry, links, log, settled
 from .patterns import lazy
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State
 from .skills import Skill
@@ -56,6 +56,7 @@ def shelve(state: State, skill: Skill, n: int, keep: bool = True) -> List[str]:
             state.put(c)
         if not keep:
             del state.claims[cid]
+    links.moved(state, ids, n)
     return ids
 
 
@@ -88,7 +89,9 @@ def renumbered(skill: SpecSkill, n: int, order: int = 0) -> SpecSkill:
     title = title if isinstance(title, dict) else {"en": str(title), "ko": str(title)}
     if order:
         title = {k: f"{i18n.ordinal(order, k)} {v}" for k, v in title.items() if k in ("en", "ko")}
-    return SpecSkill({**spec, **new, "name": f"{spec['name']}@{n}", "title": title}, skill.lang, skill.source)
+    out = SpecSkill({**spec, **new, "name": f"{spec['name']}@{n}", "title": title}, skill.lang, skill.source)
+    out.peers = skill.peers  # type: ignore[method-assign]
+    return out
 
 
 def called(name: str, skills: Sequence[Skill]) -> Optional[Skill]:

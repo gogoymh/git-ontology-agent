@@ -197,6 +197,12 @@ def _take_out(a: "Agent", text: str, n: int, job: "inquiry.Job", gone: List[int]
     return _commit(a, text, n, job, left, [])
 
 
+def next_item(job: "inquiry.Job") -> int:
+    """The number of an item no item of the list ever had."""
+    used = [int(m.group(1)) for c in job.state.claims for m in [re.match(re.escape(job.skill.name) + r"\.[a-z]+(\d+)$", c)] if m]
+    return max(used, default=0) + 1
+
+
 def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:
     say, skill = inquiry._Words(a.lang), job.skill
     said, spot = str(text).strip().rstrip(".!"), len(skill.items)
@@ -229,8 +235,7 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
     if kind == lists.PLAN:
         job.skill._seen(job.state)
         new = [x._replace(d=int(x.d / 7 * 5) if skill._weekdays and re.match(r"주|week", x.unclear.lower()) else x.d, unclear="") for x in new]
-    used = [int(m.group(1)) for c in job.state.claims for m in [re.match(re.escape(skill.name) + r"\.[quad](\d+)$", c)] if m]
-    first = max(used, default=0) + 1
+    first = next_item(job)
     claims: List[Claim] = []
     added: List[Tuple[int, str]] = []
     for i, x in enumerate(new, first):
