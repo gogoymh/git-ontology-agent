@@ -53,6 +53,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if not jobs or len(text) > 400:
         return None
     t = text.lower()
+    got = _rename(a, text, n, jobs)
+    if got is not None:
+        return got
     if not _others(a, t, text, jobs):
         got = schedule.answer(a, text, n, _about(t, jobs))
         if got is not None:
@@ -63,6 +66,38 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         if got is not None:
             return got
     return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
+
+
+_RENAME = lazy(r"^\W*(?P<old>.{1,40}?)(?:을|를|의|은|는)?\s+(?:이름을\s+)?(?P<new>[^\s].{0,29}?)(?:으로|로|이라고|라고)\s*(?:항목 ?)?(?:이름|명칭)?(?:을|를|만)?\s*(?:바꿔|변경해|고쳐|수정해|불러|해)\s?(?:줘|주세요|줄래)?\W*$")
+_RENAME_EN = lazy(r"^\W*(?:please )?(?:rename (?:the )?(?P<old>.{1,40}?) (?:to|as)|change the name of (?:the )?(?P<old2>.{1,40}?) to|call (?:the )?(?P<old3>[a-z ]{1,40}?)) (?P<new>[a-z][a-z -]{0,29}?)\W*$", re.IGNORECASE)
+
+
+def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
+    """"점심을 저녁으로 이름 바꿔줘": the item keeps its number and its values."""
+    if not re.search(r"이름|명칭|라고|\b(?:rename|name|call)\b", text.lower()) or re.search(r"[?？]", text):
+        return None
+    m = _RENAME.match(text) or _RENAME_EN.match(text)
+    if not m:
+        return None
+    g = m.groupdict()
+    old, new = (g["old"] or g.get("old2") or g.get("old3") or "").strip(), re.sub(r"\s*이름$", "", g["new"].strip())
+    old = re.sub(r"\s*(?:항목|이름|의 이름)$", "", old)
+    hits = [(j, i, x) for j in _about(old.lower(), jobs) for i, x in j.skill.items if x.lower() == old.lower()]
+    if not hits or hits[0][0].ref != "main":
+        return None
+    job, i, was = hits[0]
+    say, skill = inquiry._Words(a.lang), job.skill
+    if any(x.lower() == new.lower() for _, x in skill.items) or "," in new:
+        return notes.tell(a, text, n, "list", say(f"‘{new}’ 항목이 이미 있어 이름을 바꾸지 않았습니다.", f"There is an item “{new}” already, so I renamed nothing."))
+    head = job.state.get(skill.name + ".items")
+
+    def rewrite(state: Any) -> None:
+        for c in state:
+            if re.fullmatch(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link)?", c.id) and c.label.startswith(was):
+                c.label = new + c.label[len(was):]
+    _log.info("req.%d renames item %d of %s", n, i, skill.name)
+    return notes.keep(a, text, n, "name", say(f"‘{was}’ 이름을 ‘{new}’{i18n.josa(new, '으로/로')[len(new):]} 바꿨습니다. 값은 그대로입니다.", f"I renamed “{was}” to “{new}”. Its values are the same."),
+                      [Claim(head.id, CONSTRAINT, ", ".join(new if k == i else x for k, x in skill.items), label=head.label, source_ref=head.source_ref)], rewrite=rewrite, snap=True)
 
 
 def _others(a: "Agent", t: str, text: str, jobs: Sequence["inquiry.Job"]) -> bool:

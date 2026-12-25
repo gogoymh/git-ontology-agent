@@ -1471,6 +1471,9 @@ class Agent:
                 state.put(c)
                 if not c.depends_on:  # a value of the new work itself follows nothing
                     state.claims.pop(link_id(c.id), None)
+            name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not made else ""
+            if name:
+                state.put(Claim(shelf.name_id(n), CONSTRAINT, name, task.req, label="작업 이름" if i18n.template_lang(self.lang) == "ko" else "work name", at=self.clock))
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
                 state.put(Claim("progress.held", PROGRESS, " ".join(skill.waiting(state)), task.req, label="held",
                                 at=self.clock))

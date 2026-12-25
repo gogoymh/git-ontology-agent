@@ -751,14 +751,15 @@ def _pieces(repo: Repo, skill: Skill) -> List[Piece]:
     starts: List[Tuple[str, str]] = []   # (request, main before it)
     for sha, parent in reversed(repo.first_parents("main", MAX_COMMITS)):
         opened = _opening(repo, sha, parent)
-        if opened is None or opened[1].get("Corrects") or opened[1].get("Chooses"):
+        if opened is None or opened[1].get("Corrects") or opened[1].get("Chooses") or opened[1].get("Keeps"):
             continue
         request = opened[1].get("Request", "")
         c = repo.read_state(sha).get(request)
         if c is not None and skill.owns(reading(str(c.value or ""))):
             starts.append((request, parent or sha))
     ends = [parent for _, parent in starts[1:]] + ["main"]
-    return [Piece(req, repo.read_state(end)) for (req, _), end in zip(starts, ends)]
+    gone = {c.id for c in repo.read_state("main").of(REQUEST) if c.source_ref.startswith("deleted:")}   # see goa.removal
+    return [Piece(req, repo.read_state(end)) for (req, _), end in zip(starts, ends) if req not in gone]
 
 
 def _opening(repo: Repo, sha: str, parent: Optional[str]) -> Optional[Tuple[str, Dict[str, str]]]:

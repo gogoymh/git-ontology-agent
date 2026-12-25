@@ -60,6 +60,79 @@ def shelve(state: State, skill: Skill, n: int, keep: bool = True) -> List[str]:
     return ids
 
 
+def unshelve(state: State, skill: Skill) -> None:
+    """The last piece of `skill` on the shelf gets its own ids back: the piece that had them is gone."""
+    on = shelved(state)
+    ns = [n for i in [*getattr(skill, "inputs", ()), *skill.spec["claims"]] for n in on.get(i["id"], ())]  # type: ignore[attr-defined]
+    if not ns:
+        return
+    n = max(ns)
+    back = lambda cid: cid.replace(f"@{n}", "", 1) if re.search(rf"@{n}(?:#|$)", cid) and skill.names(cid.partition("@")[0].removesuffix(".link") if hasattr(str, "removesuffix") else re.sub(r"\.link$", "", cid.partition("@")[0])) else cid  # noqa: E731
+    for cid in list(state.claims):
+        c = state.claims[cid]
+        c.depends_on = [back(d) for d in c.depends_on]
+        c.source_ref = back(c.source_ref)
+        if back(cid) != cid:
+            del state.claims[cid]
+            c.id = back(cid)
+            state.put(c)
+
+
+# --- the name of a piece ("A사 견적") ------------------------------------------------------------------------------------------
+def name_id(n: int) -> str:
+    return f"name.{n}"
+
+
+def name_of(state: State, n: int) -> str:
+    c = state.get(name_id(n)) if n else None
+    return str(c.value) if c is not None else ""
+
+
+_NO_NAME = lazy(r"^(?:새|새로운|신규|이번|다음|지난|최종|최신|간단|간단한|빠른|별도|추가|첫|이|그|저|우리|내|총|월|연|\d.*|.*(?:번째|으로|에서|에게|하고|해서|주는|보낼|위한|위해)|new|another|simple|quick|the|a|an|my|our|this|that|please|make|create|write|draft|prepare|first|second|final|next|last|me|for|updated?)$")
+
+
+def name_in(text: str, skill: Skill) -> str:
+    """Whose piece of work a message begins: "A사" of "A사 견적: 수량 10개"; "" when it names nobody."""
+    for w in sorted(getattr(skill, "triggers", ()), key=len, reverse=True):
+        m = w in text.lower() and re.match(rf"^\W*(?P<name>[^\s:：,.\d][^\s:：,.]{{0,20}}(?:\s[^\s:：,.]{{1,20}})?)(?:의|용)?\s+{re.escape(w)}(?:서|표)?(?:\s?(?:계산|작성))?\s*[:：]", text, re.IGNORECASE)
+        if m:
+            name = m.group("name").strip()
+            own = " ".join([*getattr(skill, "_mention_words", ()), *(str(v).lower() for v in skill.spec["title"].values())]) if isinstance(skill.spec.get("title"), dict) else ""
+            return "" if any(_NO_NAME.match(x.lower()) or x.lower() in own for x in name.split()) or skill.owns(name) else name
+    return ""
+
+
+def piece_number(job: "inquiry.Job") -> int:
+    """The request that began the piece `job` is about."""
+    at = job.skill.name.partition("@")[2]
+    return int(at) if at.isdigit() else current(job.skill, job.state)
+
+
+def titled(skill: Skill, main: State, n: int, order: int = 0) -> str:
+    """What a piece is called: "A사 견적과 청구", "두 번째 견적과 청구"."""
+    name, title = name_of(main, n), skill.title_on("", main)
+    ko = skill.lang == "ko"
+    return f"{name} {title}" if name else f"{i18n.ordinal(order, 'ko' if ko else 'en')} {title}" if order else title
+
+
+def named_pieces(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequence[Tuple[int, str, State, str]] = ()) -> List[Tuple[Skill, int, Piece, Tuple[int, int]]]:
+    """(skill, which one, the piece, where) for the pieces of work `text` calls by the name they were given."""
+    names = [c for c in main if c.id.startswith("name.") and "#" not in c.id]
+    names += [c for n, _, state, _ in open_ for c in [state.get(name_id(n))] if c is not None and main.get(c.id) is None]
+    t, out = text.lower(), []
+    hits = [(c, span) for c in names for span in [settled._at(str(c.value).lower(), t)] if span]
+    if not hits:
+        return []
+    for skill in [s for s in skills if isinstance(s, SpecSkill) and "@" not in s.name]:
+        nums = {_num(c.id) for c, _ in hits}
+        began = {_num(c.id) for state in [main, *(s for _, _, s, _ in open_)] for c in state.of(REQUEST) if c.source_ref == STARTS + skill.name}
+        if not nums & began:
+            continue
+        for i, p in enumerate(pieces(repo, skill, main, [(n, b, s) for n, b, s, name in open_ if name == skill.name]), 1):
+            out += [(skill, i, p, span) for c, span in hits if _num(c.id) == p.n]
+    return out
+
+
 def shelved(state: State) -> Dict[str, List[int]]:
     """Name of a claim's first part -> the request numbers of the pieces on the shelf."""
     out: Dict[str, List[int]] = {}
@@ -150,6 +223,15 @@ def pieces(repo: Any, skill: Skill, main: State, open_: Sequence[Tuple[int, str,
 def pick(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequence[Tuple[int, str, State, str]] = ()) -> Optional[Pick]:
     """The piece an ordinal right before the name of the work points at ("첫 번째 견적서의 수량"), or None."""
     t = text.lower()
+    called = named_pieces(text, skills, repo, main, open_)
+    own = {s.name for s in settled.owners(skills, text)}
+    called = [x for x in called if not own or x[0].name in own]
+    if called and len({x[2].n for x in called if str(name_of(x[2].state, x[2].n)).lower() == str(name_of(called[-1][2].state, called[-1][2].n)).lower()}) == len({x[2].n for x in called}) \
+            and not re.match(r"[^:：\n]{1,40}[:：]\s*\S", text):
+        skill, order, p, span = called[-1]  # two of one name: the later one
+        left = re.sub(r"\s{2,}", " ", text[:span[0]] + " " + re.sub(r"^(?:의|은|는|이|가)(?=\s)", "", text[span[1]:])).strip()
+        _log.info("%s number %d is called by its name", skill.name, order)
+        return Pick(inquiry.Job(p.skill, p.state, p.ref), order, order == len(called), left)
     if not _WHICH.search(t):
         return None
     for skill in settled.owners(skills, text):
@@ -242,7 +324,7 @@ def total(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Seq
     return say(f"더하면 {i18n.number(out)}입니다. {body}.", f"Together that is {i18n.number(out)}: {body}."), "main"
 
 
-_VERSUS = lazy(r"비교|차이|나란히|둘 ?중|중에?서? ?(?:뭐|뭘|무엇|어느|어떤|누가|더|제일|가장)|(?:뭐|무엇|어느|어떤)[가-힣 ]{0,6}(?:더|제일|가장) ?|\b(?:compar\w*|versus|vs|side by side|which(?: one)?|bigger|larger|cheaper|higher|lower|smaller)\b")
+_VERSUS = lazy(r"비교|차이|나란히|둘 ?중|중에?서? ?(?:뭐|뭘|무엇|어느|어떤|누가|더|제일|가장)|(?:뭐|무엇|어느|어떤|어디|누가)[가-힣 ]{0,6}(?:더|제일|가장) ?|\b(?:compar\w*|versus|vs|side by side|which(?: one)?|bigger|larger|cheaper|higher|lower|smaller)\b")
 _WHICH_ONE = lazy(r"(?:더|제일|가장) ?(?P<up>크|커|큰|비싸|비싼|높|많|나가)|(?:더|제일|가장) ?(?P<down>작|싸|싼|저렴|낮|적)|\b(?P<en>bigger|larger|higher|more expensive|biggest|largest|highest|most expensive)\b|\b(?P<en2>cheaper|smaller|lower|cheapest|smallest|lowest)\b")
 
 
@@ -252,6 +334,10 @@ def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: S
     if not _VERSUS.search(t) or settled.CHANGE.search(t) or len(t) > 200:
         return None
     own = [s for s in settled.owners(skills, text) if isinstance(s, SpecSkill)]
+    names = [c for c in main if c.id.startswith("name.") and "#" not in c.id]
+    if not own and len(names) > 1 and _WHICH_ONE.search(t) and len(t) < 40:  # "어디가 더 싸?" of two quotes with a name
+        began = {c.source_ref for x in names for c in [main.get(f"req.{_num(x.id)}")] if c is not None}
+        own = [s for s in skills if STARTS + s.name in began and isinstance(s, SpecSkill)] if len(began) == 1 else []
     if len(own) != 1 or settled.another(text, own[0]) or not (_ALL.search(t) or len(_WHICH.findall(t)) > 1 or re.search(r"견적들|끼리|둘 ?중", t) or _WHICH_ONE.search(t)):
         return None
     skill, say = own[0], inquiry._Words(lang)
@@ -274,7 +360,7 @@ def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: S
         cid = _asked(_VERSUS.sub(" ", t), p.skill, state)
         given = [say.named(p.skill, state, i["id"], state.get(i["id"]).value) for i in p.skill.inputs if state.get(i["id"]) is not None and state.get(i["id"]).value is not None]
         end = state.get(cid) if cid else None
-        name = f"{i18n.ordinal(order, 'ko' if say.ko else 'en')} {title}"
+        name = titled(skill, main, p.n, order)
         rows.append(f"- {name}: {', '.join(given[:6])}" + (f" → {end.label or cid} {i18n.number(end.value)}" if end is not None else ""))
         if end is not None and inquiry._number(end.value):
             totals.append((end.value, name, end.label or cid))

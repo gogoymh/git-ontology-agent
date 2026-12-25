@@ -46,8 +46,9 @@ def _past(old: Claim) -> Claim:
 
 
 def keep(a: "Agent", text: str, n: int, kind: str, said: str, claims: Sequence[Claim] = (), drop: Sequence[str] = (),
-         rewrite: Optional[Callable[[State], None]] = None) -> List["Answer"]:
-    """Commit `claims` on `req/<n>`, merge them into main, and answer `said`; `rewrite` changes how the state is worded."""
+         rewrite: Optional[Callable[[State], None]] = None, snap: Any = False, undoes: str = "") -> List["Answer"]:
+    """Commit `claims` on `req/<n>`, merge them into main, and answer `said`; `rewrite` changes how the state is worded.
+    With `snap`, an undo puts back exactly what this commit changed (see goa.removal); `undoes` is the request it takes back."""
     req, branch = f"req.{n}", f"req/{n}"
     base = a.repo.branch(branch, "main")
     state = a.repo.read_state("main")
@@ -56,7 +57,8 @@ def keep(a: "Agent", text: str, n: int, kind: str, said: str, claims: Sequence[C
     put(state, [_said(c, req, a.clock) for c in claims], drop)
     if rewrite is not None:
         rewrite(state)
-    held = {"Request": req, "Branch": branch, "Base": a.repo.short(base)}
+    held = {"Request": req, "Branch": branch, "Base": a.repo.short(base), "Snap": snap if isinstance(snap, str) else "yes" if snap else "", "Undoes": undoes}
+    held = {k: v for k, v in held.items() if v}
     a.repo.commit_state(branch, state, f"{req}: keep {kind} ({', '.join([c.id for c in claims] + list(drop))})", {**held, "Relation": "k3 independent", "Keeps": kind})
     sha = a.repo.merge_commit(branch, state, f"Merge {branch}: {kind}", held)
     a._step(branch, f"{req}: keep {kind}")

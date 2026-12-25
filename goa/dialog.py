@@ -5,9 +5,10 @@ the rest one after another: small talk, going back to the first values, a redo, 
 several pieces of work, an earlier piece, tables, and sums. Each returns answers, or None for the next one to look."""
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, log, measure, negation, notes, ownformula, places, plans, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, log, measure, negation, notes, ownformula, places, plans, removal, settled, several, smalltalk, speech, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -139,6 +140,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = todo.answer(a, text, n)
     if got is not None:
         return got
+    got = removal.answer(a, text, n) or removal.undo(a, text, n)
+    if got is not None:
+        return got
     got = links.answer(a, text, n) or plans.answer(a, text, n) or listing.answer(a, text, n)
     if got is not None:
         return got
@@ -183,7 +187,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     found = tables.derived(text, jobs, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    return facts.answer(a, text, n)
+    return facts.answer(a, text, n) or removal.missing(a, text, n)
 
 
 def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List["Answer"]]:
@@ -191,6 +195,11 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     p = earlier.pick(text, a.skills, a.repo, main, _open_pieces(a))
     if p is None:
         return None
+    named = earlier.named_pieces(text, a.skills, a.repo, main, _open_pieces(a))
+    if named and p.job.ref and not (settled.CHANGE.search(text.lower()) and not speech.supposes(text.lower())):
+        got = _of_named(a, text, n, p, named[-1][3])
+        if got is not None:
+            return got
     t = (p.text if p.job.ref else text).lower()  # without a piece to point at, `text` only says how many there are
     say = inquiry._Words(a.lang)
     title = p.job.skill.title_on("", main)
@@ -212,7 +221,8 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
         job = inquiry.Job(p.job.skill, p.job.state, p.job.ref)
         got = tables.answer(p.text, [job], [job.skill], a.lang) or several.answer(p.text, [job], [job.skill], a.lang) or inquiry.answer(p.text, [job], [job.skill], a.repo, a.lang)
         nth = i18n.ordinal(p.order, "ko" if say.ko else "en")
-        lead = "" if "@" in job.skill.name else say(f"{nth} {title}: ", f"The {nth} {title}: ")
+        called = earlier.name_of(p.job.state, earlier.piece_number(p.job))
+        lead = f"{called} {re.sub('^' + re.escape(nth) + ' ', '', title)}: " if called else "" if "@" in job.skill.name else say(f"{nth} {title}: ", f"The {nth} {title}: ")
         if got is None and beside:
             value = earlier.asked(t, job)
             got = value and inquiry.Reply("value", say(f"{value[0]} {_shown(value[1])}입니다. 작업이 끝나지 않아 지금 조건으로 계산한 값입니다.",
@@ -228,8 +238,22 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     return a._correct_main(settled.Reading(skill, claims, refused), text, n, bool(a.open_tasks()), state=p.job.state.copy())
 
 
+def _of_named(a: "Agent", text: str, n: int, p: "earlier.Pick", span: Tuple[int, int]) -> Optional[List["Answer"]]:
+    """A question about a piece of work called by its name, asked of that piece alone."""
+    job = inquiry.Job(p.job.skill, p.job.state, p.job.ref)
+    title = re.sub(r"^\S+ 번째 |^(?:\w+(?:st|nd|rd|th|ond)|first|third) ", "", job.skill.title_on("", p.job.state))
+    got = tables.answer(p.text, [job], [job.skill], a.lang) or several.answer(p.text, [job], [job.skill], a.lang)
+    if got is None:
+        value = None if any(x.search(p.text.lower()) for x in (inquiry._WHY, inquiry._COMPARE)) or speech.supposes(p.text.lower()) or not inquiry._asks(p.text.lower()) else earlier.asked(p.text.lower(), job)
+        got = inquiry.Reply("value", f"{value[0]} {_shown(value[1])}" + ("입니다." if inquiry._Words(a.lang).ko else "."), job.ref) if value else inquiry.answer(p.text, [job], [job.skill], a.repo, a.lang)
+    return _tell(a, text, n, got.kind, f"{text[span[0]:span[1]]} {title}: {got.text}", got.ref) if got else None
+
+
 # --- going back and forth ----------------------------------------------------------------------------------------------------
 def _redo(a: "Agent", text: str, n: int) -> List["Answer"]:
+    got = removal.redo(a, text, n)
+    if got is not None:
+        return got
     open_ = a.open_tasks()
     skills = a.skills
     found = history.last_undone(a.repo, [(t.branch, t.base, t.skill) for t in open_], skills)
