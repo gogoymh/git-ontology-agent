@@ -13,14 +13,15 @@ import re
 from decimal import Decimal
 from typing import Any, List, Optional, Sequence, Tuple
 
-from . import calculator, i18n, inquiry, log, settled, several, speech
-from .patterns import lazy
-from .inquiry import Job, Reply, _finish, _number, _spoken, _suppose, _Words
+from . import calculator, i18n, inquiry, log, settled, speech
+from .patterns import later, lazy
+from .inquiry import Job, Reply, _finish, _number, _spoken, _suppose, _Words, done
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import Skill
 from .specskill import SpecSkill
 
 _log = log.get("tables")
+several = later("several")
 
 MAX_COLUMNS = 4        # results of one sweep
 IMPACT = 10            # percent each input is raised by
@@ -43,7 +44,7 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], lang: str) -
     impact = bool(_IMPACT.search(t)) and (speech.asks(t) or not settled.CHANGE.search(t))
     about = [j for j in jobs if j.skill.name in {s.name for s in settled.owners(skills, text)}]
     if not about:
-        said = [(j, len(_spoken(t, j.skill, _finish(j.skill, j.state.copy())))) for j in jobs]
+        said = [(j, len(_spoken(t, j.skill, done(j)))) for j in jobs]
         best = max(n for _, n in said)
         about = [j for j, n in said if n == best] if best else list(jobs)
     elif _names_new_work(t, about):
@@ -234,7 +235,7 @@ def derived(text: str, jobs: Sequence[Job], lang: str) -> Optional[Reply]:
     if not re.search(r"\d", t) or not speech.asks(t + ("?" if re.search(r"얼마|몇", t) else "")) or settled.CHANGE.search(t):
         return None
     for job in jobs:
-        state = _finish(job.skill, job.state.copy())
+        state = done(job)
         said = [s for s in _spoken(t, job.skill, state) if _number(state.get(s.cid).value) and state.get(s.cid).status == CONFIRMED]
         spans = sorted({(s.start, s.end) for s in said})
         if not spans or len(spans) > 4 or speech.supposes(t) and any(s.cid not in job.skill.produces for s in said):

@@ -125,7 +125,7 @@ def answer(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"])
     if len(t) > 160 or inquiry._WHY.search(t) or re.search(r"[=]|csv|엑셀|\btable\b", t):
         return None
     for job in jobs:
-        state = inquiry._finish(job.skill, job.state.copy())
+        state = inquiry.done(job)
         rows = [Row(*r) for r in job.skill.amounts(state) if type(r[2]) in (int, float)]
         if not rows:
             continue

@@ -196,11 +196,15 @@ def dotted(text: str) -> List[str]:
     return [m.group() for m in _DOTTED.finditer(text)]
 
 
+_SHORT_TENS = lazy(r"(\d억)\s?([1-9])천(?!\s?[\d백십만원])")   # "1억2천" is said for 1억 2천만
+
+
 def digits(text: str) -> str:
     """`text` with the numbers no single run of digits and one scale word writes as plain digits: "3천5백원" is "3500원",
     "한 다스" is "12개" and "1e3" is "1000". One this cannot be sure of stays as it is written."""
     if not re.search(r"\d", text) and not re.search(r"다스|타스|dozen", text, re.IGNORECASE):
         return text
+    text = _SHORT_TENS.sub(r"\1 \2천만", text)
     out = _DOTTED.sub(lambda m: m.group().replace(".", ","), _POWER.sub(_power, text))
     if re.search(r"다스|타스|dozen", out, re.IGNORECASE):
         out = _DOZEN_EN.sub(_dozen, _DOZEN.sub(_dozen, out))

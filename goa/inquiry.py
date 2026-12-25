@@ -203,6 +203,20 @@ def _finish(skill: Skill, state: State) -> State:
     return state
 
 
+def done(job: "Job") -> State:
+    """The state of `job` with its work done, to read only. Every piece of work on the same state shares one copy, so a
+    question that looks at each of them does not copy a long conversation over and over."""
+    held = getattr(job.state, "_done", None)
+    if held is None:
+        held = (job.state.copy(), {})
+        job.state._done = held  # type: ignore[attr-defined]
+    view, seen = held
+    if seen.get(job.skill.name) is not job.skill:
+        _finish(job.skill, view)
+        seen[job.skill.name] = job.skill
+    return view
+
+
 def _suppose(skill: Skill, base: State, claims: Iterable[Claim]) -> State:
     trial = base.copy()
     trial.correct_all([c.clone() for c in claims])

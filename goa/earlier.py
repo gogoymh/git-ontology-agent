@@ -335,7 +335,7 @@ def total(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Seq
 
 
 _VERSUS = lazy(r"비교|차이|나란히|둘 ?중|중에?서? ?(?:뭐|뭘|무엇|어느|어떤|누가|더|제일|가장)|(?:뭐|무엇|어느|어떤|어디|누가)[가-힣 ]{0,6}(?:더|제일|가장) ?|\b(?:compar\w*|versus|vs|side by side|which(?: one)?|bigger|larger|cheaper|higher|lower|smaller)\b")
-_WHICH_ONE = lazy(r"(?:더|제일|가장) ?(?P<up>크|커|큰|비싸|비싼|높|많|나가)|(?:더|제일|가장) ?(?P<down>작|싸|싼|저렴|낮|적)|\b(?P<en>bigger|larger|higher|more expensive|biggest|largest|highest|most expensive)\b|\b(?P<en2>cheaper|smaller|lower|cheapest|smallest|lowest)\b")
+_WHICH_ONE = lazy(r"(?:더|제일|가장) ?(?P<up>크|커|큰|비싸|비싼|높|많|나가)|(?:더 ?|제일 ?|가장 ?|(?:뭐가|어느 ?게|어디가) ?)(?P<down>작|싸|싼|저렴|낮|적)|\b(?P<en>bigger|larger|higher|more expensive|biggest|largest|highest|most expensive)\b|\b(?P<en2>cheaper|smaller|lower|cheapest|smallest|lowest)\b")
 
 
 def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequence[Tuple[int, str, State, str]], lang: str) -> Optional[Tuple[str, str]]:
@@ -386,7 +386,7 @@ def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: S
             lead = say(f"{i18n.josa(label, '이/가')} 모두 {i18n.number(best)}으로 같습니다.", f"They have the same {label}: {i18n.number(best)}.")
         else:
             gap = i18n.number(round(abs(best - other), 6))
-            lead = say(f"{label} 기준으로 {i18n.josa(', '.join(top), '이/가')} 더 {'작습니다' if down else '큽니다'}. 차이는 {gap}입니다.",
+            lead = say(f"{i18n.josa(', '.join(top), '이/가')} {label} 기준으로 더 {('쌉니다' if re.search('싸|싼|저렴', t) else '작습니다') if down else '큽니다'}. 차이는 {gap}입니다.",
                        f"By {label}, {i18n.join(top, 'en')} is {'lower' if down else 'higher'}. The difference is {gap}.")
     return "\n".join(filter(None, [lead, *rows])), "main"
 

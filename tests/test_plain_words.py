@@ -15,6 +15,7 @@ class Read(unittest.TestCase):
                 ("주식 수익 계산: 7만원에 12주 사서 8만5천원에 팔았어", "stockprofit.profit", 180000),
                 ("타일 계산: 가로 2m 세로 5m 바닥에 20cm 타일", "tiles.area", 10),
                 ("전기요금 계산: 하루 7kWh씩 20일, 단가 200원", "electricity.charge", 28000),
+                ("전기요금 계산: 하루 7kWh씩 20일, 단가 200원", "electricity.daily", 1400),   # over the 20 days said, not a month of 30
                 ("퇴직금 계산: 연봉 3600만원, 근속 4년", "severance.pay", 3000000),
                 ("서버 비용 계산: 서버 5대를 2년 쓰고 한 대에 월 4만원", "servercost.months", 24),
                 ("채용 계획: 기획자 4명 마케터 3명, 연봉 4000만원", "hiring.headcount", 7),

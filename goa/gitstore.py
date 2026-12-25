@@ -968,6 +968,10 @@ class Repo:
             pass
         return None
 
+    def _has_packed(self, raw: bytes) -> bool:
+        """Whether a pack mapped now holds the object `raw`."""
+        return self._packs is not None and self._packs._find(raw) is not None
+
     def _from_pack(self, sha: str, rescan: bool = True) -> Optional[Tuple[str, bytes]]:
         """A packed object read by Python; None hands it on (not packed here, or a pack we do not read).
         Without `rescan` only the packs already mapped are asked, and the pack folder is not listed again."""

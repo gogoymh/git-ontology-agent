@@ -9,16 +9,17 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import calculator, everyday, instant, listask, listing, log, opening, ownformula, settled, stats
+from . import calculator, listask, listing, log, opening, ownformula, settled
 from .modelled import ModelledSkill
 from .ontology import State
-from .patterns import lazy
+from .patterns import later, lazy
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
+everyday, instant, stats = later("everyday"), later("instant"), later("stats")
 
 
 class Pass(Exception):

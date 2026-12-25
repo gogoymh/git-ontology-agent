@@ -8,14 +8,15 @@ import datetime
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
-from . import arith, i18n, inquiry, listask, listkinds, lists, log, notes, orders, settled, stages, term
+from . import arith, i18n, inquiry, listask, listkinds, lists, log, notes, orders, settled, stages
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, Claim
-from .patterns import lazy
+from .patterns import later, lazy
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("listfollow")
+term = later("term")
 
 WIDE = 60        # columns of a picture
 _BAR = "█"
@@ -62,7 +63,7 @@ def answer(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"])
 
 
 def _rows(job: "inquiry.Job") -> List[Tuple[str, str, Any]]:
-    return job.skill.amounts(inquiry._finish(job.skill, job.state.copy()))
+    return job.skill.amounts(inquiry.done(job))
 
 
 def _named(t: str, job: "inquiry.Job") -> List["listask.Row"]:
@@ -77,8 +78,8 @@ def _tell(a: "Agent", text: str, n: int, said: str, job: "inquiry.Job") -> List[
 def _both(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:
     """"예산 10만원인데 얼마 남았어?": the budget is a condition of the list, and what is left of it is asked."""
     if job.skill.kind == listkinds.LEDGER and _ANY_LEFT.match(t):
-        c = inquiry._finish(job.skill, job.state.copy()).get(job.skill.name + ".left")
-        came, went = (inquiry._finish(job.skill, job.state.copy()).get(f"{job.skill.name}.{x}") for x in ("in", "out"))
+        c = inquiry.done(job).get(job.skill.name + ".left")
+        came, went = (inquiry.done(job).get(f"{job.skill.name}.{x}") for x in ("in", "out"))
         if c is None or came is None or went is None:
             return None
         over = c.value < 0
@@ -89,7 +90,7 @@ def _both(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -
         return None
     x = arith.amount(m.group("n") or m.group("en"))
     x = int(x) if float(x).is_integer() else x
-    total = next((c.value for c in [inquiry._finish(job.skill, job.state.copy()).get(job.skill.name + ".total")] if c is not None), None)
+    total = next((c.value for c in [inquiry.done(job).get(job.skill.name + ".total")] if c is not None), None)
     if total is None:
         return None
     a._notices.append(say(f"예산에서 {i18n.number(x - total)} 남았습니다." if x >= total else f"예산을 {i18n.number(total - x)} 넘었습니다.",
@@ -254,7 +255,7 @@ def _new(a: "Agent", said: str, text: str, n: int, job: "inquiry.Job") -> Option
 def _pays(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:
     if job.skill.kind != lists.SPLIT or not _WHO_PAYS.search(t) or settled.CHANGE.search(t):
         return None
-    state = inquiry._finish(job.skill, job.state.copy())
+    state = inquiry.done(job)
     sent, share = (state.get(f"{job.skill.name}.{x}") for x in ("transfers", "share"))
     if sent is None or share is None:
         return None

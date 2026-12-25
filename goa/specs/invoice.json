@@ -44,6 +44,7 @@
    "parse": "number",
    "keywords": [
     "unit price",
+    "price",
     "per unit",
     "each",
     "단가",
@@ -105,7 +106,8 @@
    "currency": "KRW",
    "min": 0,
    "max": 1000000000
-  }
+  },
+  {"id": "invoice.currency", "type": "Constraint", "label": {"en": "currency", "ko": "통화"}, "parse": "choice", "options": ["USD", "EUR", "JPY", "CNY", "GBP", "KRW"]}
  ],
  "claims": [
   {
@@ -234,20 +236,17 @@
    "depends_on": [
     "invoice.qty",
     "invoice.price",
-    "invoice.total"
+    "invoice.total",
+    "invoice.currency"
    ],
    "value": {
-    "format": {"en": "{q} × ₩{p} → ₩{t} incl. VAT", "ko": "{q}개 × ₩{p} → ₩{t}(부가세 포함)"},
+    "format": {"en": "{q} × {p} → {t} incl. VAT", "ko": "{q}개 × {p} → {t}(부가세 포함)"},
     "args": {
      "q": {
       "ref": "invoice.qty"
      },
-     "p": {
-      "ref": "invoice.price"
-     },
-     "t": {
-      "ref": "invoice.total"
-     }
+     "p": {"money": [{"ref": "invoice.price"}, {"ref": "invoice.currency"}]},
+     "t": {"money": [{"ref": "invoice.total"}, {"ref": "invoice.currency"}]}
     }
    }
   }

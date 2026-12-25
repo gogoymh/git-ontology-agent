@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import days, i18n, log
+from .patterns import lazy
 
 if TYPE_CHECKING:
     from .specskill import SpecSkill
@@ -39,18 +40,19 @@ class _Way(NamedTuple):
     ko: str
     en: str
     keeps: bool = False                    # the numbers are read for another input too
+    also: str = ""                         # the end of the id of an input that is its last number, where the spec has one
     needs: str = ""                        # the end of the id of an input whose value it takes first
 
 
 @lru_cache(maxsize=1024)
-def _phrase(text: str, far: bool = False) -> "re.Pattern[str]":
+def _phrase(text: str, far: bool = False) -> Any:
     """`text` of a spec as a pattern over the marked message: `#` and `_` are numbers, a space is any short particle or gap
     (`far`: over a comma too), and only `(a|b)`, `(…)?` keep their meaning."""
     put = {"#": f"({_MARK}){_WON}\\s?", "_": f"(?:{_MARK}){_WON}\\s?", " ": _GAP if far else _GAP.replace("[\\s,]", r"\s"), "(": "(?:", "|": "|", ")": ")", "?": "?"}
     body = "".join(put.get(c) or re.escape(c) for c in text.lower())
     lead = r"(?<![a-z])" if re.match(r"[a-z]", text.lower()) else ""
     tail = r"(?![a-z])" if re.search(r"[a-z]$", text.lower()) else ""
-    return re.compile(lead + body + tail)
+    return lazy(lead + body + tail)   # opening a conversation reads every spec, and few of their phrases are asked for
 
 
 def check_phrase(text: str) -> str:
@@ -60,7 +62,7 @@ def check_phrase(text: str) -> str:
     if len(text) > 60 or re.search(r"[\[\]{}*+^$\\.]", text):
         return "a phrase is at most 60 characters of words, (a|b) and (a)?"
     try:
-        _phrase(text)
+        re.compile(re.sub(r"[^()|?]+", "x", text).replace("(", "(?:"))   # the rest is escaped: only these can be wrong
     except re.error as e:
         return f"cannot read it: {e}"
     return ""
@@ -77,8 +79,8 @@ WAYS: Dict[str, List[_Way]] = {
     "square": [_Way("#cm (x|×) #cm", lambda a, b: round(a * b / 10000, 6), "{0}cm × {1}cm 한 장은 {v}㎡입니다.", "One of {0} × {1} cm is {v} m²."),
                _Way("#cm ((정사각|정방형|짜리|각))? (타일|tile|tiles)", lambda a: round(a * a / 10000, 6), "한 변 {0}cm 타일 한 장은 {v}㎡로 보았습니다.", "I took a {0} cm tile as a square of {v} m².")],
     # so much a day, for so many days
-    "by_day": [_Way("(하루|매일|일일)( 평균)? #(시간|kwh|개|쪽) #일", lambda a, b: round(a * b, 6), "하루 {0}씩 {1}일로 모두 {v}입니다.", "{0} a day for {1} days makes {v}."),
-               _Way("#(hours|hour|kwh) (a|per|each) day (for )?#days", lambda a, b: round(a * b, 6), "하루 {0}씩 {1}일로 모두 {v}입니다.", "{0} a day for {1} days makes {v}.")],
+    "by_day": [_Way("(하루|매일|일일)( 평균)? #(시간|kwh|개|쪽) #일", lambda a, b: round(a * b, 6), "하루 {0}씩 {1}일로 모두 {v}입니다.", "{0} a day for {1} days makes {v}.", also="days"),
+               _Way("#(hours|hour|kwh) (a|per|each) day (for )?#days", lambda a, b: round(a * b, 6), "하루 {0}씩 {1}일로 모두 {v}입니다.", "{0} a day for {1} days makes {v}.", also="days")],
     "by_week": [_Way("(하루|매일) #시간 (주|일주일에|매주) #일", lambda a, b: round(a * b, 6) if b <= 7 else None, "하루 {0}시간씩 주 {1}일로 한 주에 {v}시간입니다.", "{0} hours a day, {1} days a week make {v} hours a week."),
                 _Way("(주|일주일에|매주) #일 (하루|매일)? #시간", lambda b, a: round(a * b, 6) if b <= 7 else None, "주 {0}일, 하루 {1}시간으로 한 주에 {v}시간입니다.", "{0} days a week, {1} hours a day make {v} hours a week."),
                 _Way("#hours (a|per) day #days (a|per) week", lambda a, b: round(a * b, 6) if b <= 7 else None, "하루 {0}시간씩 주 {1}일로 한 주에 {v}시간입니다.", "{0} hours a day, {1} days a week make {v} hours a week.")],
@@ -107,7 +109,7 @@ WAYS: Dict[str, List[_Way]] = {
 }
 
 _DAY = r"(\d{4}-\d{2}-\d{2})"
-_SERVED = re.compile(_DAY + r"[^\d]{0,12}?(?:입사|부터|시작|~|에서|joined|to|until)[^\d]{0,16}?" + _DAY + r"|(?:joined|started|from)[^\d]{0,8}" + _DAY + r"[^\d]{0,24}?" + _DAY)
+_SERVED = lazy(_DAY + r"[^\d]{0,12}?(?:입사|부터|시작|~|에서|joined|to|until)[^\d]{0,16}?" + _DAY + r"|(?:joined|started|from)[^\d]{0,8}" + _DAY + r"[^\d]{0,24}?" + _DAY)
 _HEADS = r"\s?(?:명|people\b|adults?\b|children\b|kids\b)"
 _NOUN = r"[^\W\d_\ue000-\uf8ff]{1,12}"
 
@@ -144,7 +146,7 @@ _KINDS = (("length", r"km|cm|mm|m|킬로미터|센티미터|센티|센치|미터
           ("time", r"개월|달|년|주일?|일|시간|분|초|years?|months?|weeks?|days?|hours?|minutes?"), ("pages", r"쪽|페이지|pages?"),
           ("people", r"명|인|사람|people|persons?|guests?|employees"), ("points", r"점|points?"),
           ("count", r"개|대|장|권|병|잔|벌|켤레|자루|건|회|번|편|마리|세트|박스|통|units?|pcs|pieces?|items?|servers?|shares?"))
-_KIND = [(kind, re.compile(rf"\s?(?:{pat})(?![a-z²])(?![가-힣]{{3}})")) for kind, pat in _KINDS]
+_KIND = [(kind, lazy(rf"\s?(?:{pat})(?![a-z²])(?![가-힣]{{3}})")) for kind, pat in _KINDS]
 
 
 def kind_of(after: str) -> str:
@@ -232,6 +234,9 @@ def read(skill: "SpecSkill", t: str, tokens: List[Any]) -> Got:
                     continue
                 got.values[item["id"]] = _whole(v)
                 got.notes.append(_noted(way, values, v))
+                more = next((i["id"] for i in aided + list(skill.inputs) if way.also and i["id"].endswith("." + way.also)), "")
+                if more:
+                    got.values[more] = values[-1]
             used |= set(ks[1:] if way.keeps else ks)
             got.spans.append((nums[ks[1]].start, nums[ks[1]].end) if way.keeps else span(m))
     # a phrase may point at a number, or a unit count it, for one input only

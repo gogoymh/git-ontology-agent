@@ -4,12 +4,13 @@
   "triggers": ["electricity bill", "electricity cost", "power bill", "전기요금", "전기 요금", "전기세"],
   "inputs": [
     {"id": "electricity.usage", "ways": ["by_day"], "type": "Constraint", "label": {"en": "usage (kWh)", "ko": "사용량(kWh)"}, "default": 300, "parse": "number", "keywords": ["usage", "kwh", "사용량", "전력량"], "min": 0, "max": 1000000000},
-    {"id": "electricity.price", "currency": "KRW", "type": "Constraint", "label": {"en": "price per kWh", "ko": "kWh당 단가"}, "default": 150, "parse": "number", "keywords": ["unit price", "price per kwh", "per kwh", "단가", "kwh당"], "min": 0, "max": 100000}
+    {"id": "electricity.price", "currency": "KRW", "type": "Constraint", "label": {"en": "price per kWh", "ko": "kWh당 단가"}, "default": 150, "parse": "number", "keywords": ["unit price", "price per kwh", "per kwh", "단가", "kwh당"], "min": 0, "max": 100000},
+    {"id": "electricity.days", "type": "Constraint", "label": {"en": "days", "ko": "사용 일수"}, "default": 30, "parse": "number", "keywords": ["billing days", "number of days", "사용 일수", "검침 일수"], "min": 1, "max": 366}
   ],
   "claims": [
     {"id": "electricity.charge", "type": "Decision", "label": {"en": "charge", "ko": "사용 요금"}, "depends_on": ["electricity.usage", "electricity.price"], "value": {"round": {"mul": [{"ref": "electricity.usage"}, {"ref": "electricity.price"}]}}},
-    {"id": "electricity.daily", "type": "Finding", "label": {"en": "a day", "ko": "하루 요금"}, "depends_on": ["electricity.charge"], "value": {"round": {"div": [{"ref": "electricity.charge"}, 30]}}},
-    {"id": "electricity.yearly", "type": "Finding", "label": {"en": "a year", "ko": "1년 요금"}, "depends_on": ["electricity.charge"], "value": {"mul": [{"ref": "electricity.charge"}, 12]}},
+    {"id": "electricity.daily", "type": "Finding", "label": {"en": "a day", "ko": "하루 요금"}, "depends_on": ["electricity.charge", "electricity.days"], "value": {"round": {"div": [{"ref": "electricity.charge"}, {"ref": "electricity.days"}]}}},
+    {"id": "electricity.yearly", "type": "Finding", "label": {"en": "a year", "ko": "1년 요금"}, "depends_on": ["electricity.charge", "electricity.days"], "value": {"round": {"div": [{"mul": [{"ref": "electricity.charge"}, 360]}, {"ref": "electricity.days"}]}}},
     {"id": "electricity.per_hundred", "type": "Finding", "label": {"en": "per 100 kWh", "ko": "100kWh당 요금"}, "depends_on": ["electricity.price"], "value": {"mul": [{"ref": "electricity.price"}, 100]}},
     {"id": "electricity.summary", "type": "Decision", "label": {"en": "bill summary", "ko": "전기요금 요약"}, "depends_on": ["electricity.charge", "electricity.usage", "electricity.price"], "value": {"format": {"en": "₩{c} for {u} kWh at one unit price of ₩{p}; base fee, progressive rates and tax are not included", "ko": "{u}kWh에 ₩{c}, 단가 ₩{p} 하나로 단순 계산했고 기본요금, 누진제, 세금은 빠짐"}, "args": {"c": {"ref": "electricity.charge"}, "u": {"ref": "electricity.usage"}, "p": {"ref": "electricity.price"}}}}
   ],
@@ -18,6 +19,7 @@
     {"text": "Electricity bill: usage 420 kWh, unit price 110", "lang": "en", "expect": {"electricity.usage": 420, "electricity.price": 110}},
     {"text": "전기세 봐줘. 사용량은 180kWh야", "lang": "ko", "expect": {"electricity.usage": 180}},
     {"text": "Power bill with a usage of 500 kWh", "lang": "en", "expect": {"electricity.usage": 500}},
+    {"text": "전기요금 계산: 하루 9kWh씩 25일, 단가 160원", "lang": "ko", "expect": {"electricity.usage": 225, "electricity.days": 25, "electricity.price": 160}},
     {"text": "이번 달 전기요금 계산해줘", "lang": "ko", "expect": {}},
     {"text": "Electricity bill: what is in it", "lang": "en", "expect": {}, "mentions": true}
   ]

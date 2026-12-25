@@ -7,8 +7,8 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import comparing, i18n, inquiry, listask, listfollow, listkinds, listmore, lists, log, notes, numerals, schedule, settled, unplaced
-from .patterns import lazy
+from . import i18n, inquiry, listask, listkinds, listmore, lists, log, notes, numerals, settled, unplaced
+from .patterns import later, lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
 from .specskill import SpecSkill
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("listing")
+comparing, listfollow, schedule = later("comparing"), later("listfollow"), later("schedule")
 
 _ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
 _REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
@@ -56,7 +57,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = _rename(a, text, n, jobs)
     if got is not None:
         return got
-    got = comparing.answer(a, t, text, n, [j for j in _about(t, jobs) if j.skill.kind == listkinds.COMPARE])
+    got = comparing.answer(a, t, text, n, [j for j in _about(t, jobs) if j.skill.kind == listkinds.COMPARE]) if any(j.skill.kind == listkinds.COMPARE for j in jobs) else None
     if got is not None:
         return got
     got = None if _others(a, t, text, jobs) else listfollow.answer(a, t, text, n, _about(t, jobs))
@@ -216,7 +217,7 @@ def _ask(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -
     say = inquiry._Words(a.lang)
     m = _MOST.search(t)
     for job in _about(t, jobs):
-        skill, state = job.skill, inquiry._finish(job.skill, job.state.copy())
+        skill, state = job.skill, inquiry.done(job)
         rows = skill.amounts(state)
         if m and rows and re.search(r"항목|뭐|무엇|어떤|어느|누가|누구|\b(?:item|what|which|who|stage|expense)\b", t):
             small = (m.group("ko") or "").startswith(("작", "싼", "적", "짧")) or (m.group("en") or "") in ("smallest", "cheapest", "lowest", "shortest")

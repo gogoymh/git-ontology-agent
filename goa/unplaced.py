@@ -84,7 +84,34 @@ def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
     return " ".join(_ABROAD.sub(won, left).split()), notes
 
 
-def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
+# "수량을 8에서 12로 바꿔줘", "change the quantity from 8 to 12": what it was is no value to read
+_FROM_KO = lazy(r"(?<![\d.,월~-])\d[\d,.]{0,15}\s?(?:천만|백만|십만|만|천|억)?\s?(?:개월|시간|원|개|명|장|대|권|%|년|일)?에서\s{1,3}(?=\d[^\n?？]{0,16}?(?:으로|로)\s{0,3}(?:바꿔|바꾸|변경|수정|고쳐|정정))")
+_FROM_EN = lazy(r"(?P<head>\b(?:change|update|set|move|raise|lower|increase|reduce) (?:the |my )?[a-z][a-z ]{1,30}?) from [₩$€]?\d[\d,.]{0,15}%?(?: (?!to\b)[a-z]{1,8})? to\b", re.IGNORECASE)
+CODES = {"달러": "USD", "유로": "EUR", "엔": "JPY", "위안": "CNY", "파운드": "GBP"}
+
+
+def _abroad(text: str, keeps: Callable[[str, bool], bool]) -> str:
+    """"단가 15달러" of work that keeps a currency of its own: the amounts as they are, and the currency beside them. With
+    amounts of two currencies, or a question, the text stays: nothing is changed into another currency without a rate."""
+    found = list(_ABROAD.finditer(text))
+    won = bool(re.search(r"\d\s?(?:천|만|억)?\s?(?:원|won\b|krw\b)|₩", text, re.IGNORECASE))
+    names = {currency(m.group("s") or m.group("c")) for m in found}
+    if len(names) > 1 or bool(names) == won or rate_in(text)[0] or not keeps(text, won):
+        return text
+    if won:
+        return text + " (통화 KRW)"
+    ko = re.search(r"[가-힣]", text)
+
+    def plain(m: "re.Match[str]") -> str:
+        n = m.group("n") or m.group("n2")
+        k = m.group("k") or m.group("k2") or ""
+        if k.lower() == "k":
+            n, k = i18n.number(float(n.replace(",", "")) * 1000), ""
+        return n + k + ("원" if ko else " won")
+    return _ABROAD.sub(plain, text) + f" (통화 {CODES[names.pop()]})"
+
+
+def prepare(text: str, lang: str, pays: Callable[[str, int], bool], keeps: Callable[[str, bool], bool] = lambda t, won: False) -> Prepared:
     """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether
     the wage at a place of the message is of a payslip."""
     ko = i18n.template_lang(lang) == "ko"
@@ -94,6 +121,8 @@ def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
         notes.append(f"‘{said}’은 {meant}원으로 읽었습니다." if ko else f"I read “{said}” as {meant} won.")
     out, more = _in_won(out, ko)
     notes += more
+    out = _FROM_KO.sub("", _FROM_EN.sub(r"\g<head> to", out))
+    out = _abroad(out, keeps)
     wage = _WAGE.search(out)
     if not wage or not pays(out, wage.start()):
         return Prepared(out, notes)
@@ -168,6 +197,7 @@ def strangers(t: str, known: Iterable[str], read: Callable[[str], Set[str]]) -> 
     all_ = None
     for a, b in zip(spots, spots[1:]):
         part = re.sub(_CUT.pattern + "$", "", t[a:b])
+        part = re.sub(r"\s+", " ", part)
         m = _GIVES.match(part) or _GIVES_EN.match(part)
         if not m:
             continue

@@ -221,7 +221,7 @@ def _moved(a: "Agent", t: str, say: Any) -> Any:
 _TAX = r"(?:부가세율?|부가 ?가치세|vat|세금|할인율?)"
 _WITHOUT = lazy(rf"^\W*(?P<name>{_TAX})(?:은|는|을|를)?\s*(?:없이|빼고|제외하고|제외한 ?(?:금액|값)?(?:으로|로)?|없는 ?걸로|별도로)\s*(?:다시\s*)?(?:계산)?\s*(?:해|하자|줘|부탁)[가-힣 ]*[.!]*$|^\W*(?P<name2>{_TAX})(?:은|는|을|를)?\s*(?:빼|제외해|없애|제거해)\s?(?:줘|주세요|자)\W*$"
                  r"|^\W*(?:please )?(?:remove|drop|leave out|take off|take out|exclude) (?:the )?(?P<en>vat|tax|discount)\W*$|^\W*(?:please )?(?:make it |do it |calculate (?:it )?)?without (?:the )?(?P<en2>vat|tax|discount)\W*$|^\W*no (?P<en3>vat|tax|discount)(?: please)?\W*$")
-_INCLUDED = lazy(r"(?:단가|가격|금액|개당 ?(?:가격|금액)?)(?:은|는|이|가|에)?\s*(?:이미\s*)?(?:부가세|부가 ?가치세|vat)(?:가|를|이)?\s*(?:이미\s*)?포함(?:된|한|이)?\s*(?:가격|금액|단가|값|것|거)?(?:이야|야|이에요|예요|입니다|됐어|되어 ?있어|돼 ?있어|이다|임)?[.!]*\s*$"
+_INCLUDED = lazy(r"^\W*(?:이건|이거|그거|그건|사실)?\s*(?:부가세|vat)(?:가|를|이)?\s*포함(?:된|한)?\s*(?:가격|금액|단가|값|거)(?:이야|야|이에요|예요|입니다|였어)?[.!]*\s*$|(?:단가|가격|금액|개당 ?(?:가격|금액)?)(?:은|는|이|가|에)?\s*(?:이미\s*)?(?:부가세|부가 ?가치세|vat)(?:가|를|이)?\s*(?:이미\s*)?포함(?:된|한|이)?\s*(?:가격|금액|단가|값|것|거)?(?:이야|야|이에요|예요|입니다|됐어|되어 ?있어|돼 ?있어|이다|임)?[.!]*\s*$"
                  r"|\b(?:unit )?prices? (?:already )?(?:includes?|is inclusive of|has|with) (?:the )?(?:vat|tax)\b|\bvat (?:is )?(?:already )?included in the (?:unit )?price\b")
 
 

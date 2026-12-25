@@ -8,8 +8,8 @@ import datetime
 import re
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
-from . import changed, days, i18n, inquiry, lists, log, notes, settled
-from .patterns import lazy
+from . import days, i18n, inquiry, lists, log, notes, settled
+from .patterns import later, lazy
 from .intake import MASK
 from .ontology import ASSUMPTION, Claim, State
 
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("facts")
+changed = later("changed")
 
 PREFIX = "fact."
 _TOLD = lazy(r"^\s*(?:참고로|그리고|아|음|저기)?[\s,]*(?P<name>(?:\d{1,4}\s?(?:번째|번|호점|호기|호|층|동|반|팀|분기)\s?)?[^\d,.?!=:]{2,30}?)(?:은|는|이|가)\s+(?P<value>[^?？\n]{1,80}?)\s*(?:(?:으로|로)\s*(?:정했|잡았|확정했|확정됐|결정했|결정됐|정해졌|정해짐|확정)(?:어요?|다|습니다|음)?|이야|야|입니다|이에요|예요|이다|이고|임|(?<=까지)|(?<=부터))(?:\s*기억해 ?(?:줘|둬|주세요))?\s*[.!]*\s*$")
@@ -62,7 +63,7 @@ def _shifted(day: datetime.date, m: "re.Match[str]") -> Optional[datetime.date]:
 
 def _changes(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words") -> Optional[List["Answer"]]:
     """A fact that became another one, a day that moved, and how long it is until one."""
-    got = changed.answer(a, text, n, state, _find, say, PREFIX) if not a.open_tasks() else None
+    got = changed.answer(a, text, n, state, _find, say, PREFIX) if notes.kept(state, PREFIX) and not a.open_tasks() else None
     if got is not None:
         return got
     t = text.lower()
@@ -171,8 +172,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         c = _find(state, re.sub(r"\s*(?:정보|내용|기록|값)(?:은|는|을|를)?$", "", m.group("name") or m.group("en")))
         if c is not None:
             return notes.keep(a, text, n, "facts", say(f"{i18n.josa(c.label, '을/를')} 지웠습니다.", f"I no longer keep the {c.label}."), drop=[c.id], snap=True)
-    q = changed.asked(text)
-    if q.first or q.when:
+    q = changed.asked(text) if notes.kept(state, PREFIX) else None
+    if q is not None and (q.first or q.when):
         name = next((g for g in (m.group("name") for m in [_ASKS_KO.match(q.text) or _ASKS_EN.match(q.text)] if m) if g), q.text)
         c = _find(state, re.sub(r"(?:은|는|이|가)?\W*$", "", name) if not name.isascii() else re.sub(r"^(?:the|our|my) |\W*$", "", name))
         if c is not None:

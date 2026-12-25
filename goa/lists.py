@@ -18,13 +18,14 @@ import re
 import zlib
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import arith, compare, days, i18n, links, listkinds, log, stages
+from . import arith, days, i18n, links, listkinds, log, stages
 from .listkinds import KINDS
-from .patterns import lazy
+from .patterns import later, lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, SUPERSEDED, Claim, State, same_value
 from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
+compare = later("compare")
 
 QUOTE, SPENT, SPLIT, PLAN, TABLE = "quote", "spent", "split", "plan", "table"
 MAX_ITEMS = 40
@@ -422,6 +423,8 @@ class ListSkill(SpecSkill):
     def names(self, cid: str) -> List[str]:
         if cid == self._prefix + "items":
             return ["항목", "items"]
+        if not cid.startswith(self._prefix) and cid not in self.work and cid not in self._items:
+            return []   # a claim of other work: a long conversation has many
         out = super().names(cid)
         if cid == self._prefix + "total" and self.kind in KINDS:
             out = [*out, *(w for w in ("합계", "총액", "총합", "total") if w not in out)]
@@ -674,6 +677,14 @@ def _body(text: str) -> Tuple[str, str]:
     return ("split" if re.search(r"냈|썼|\bpaid\b", t) and re.search(r"나눠|나누|정산|더치|\bsplit\b|\bsettle\b|\bevenly\b", t) else ""), text
 
 
+_MAY_COMPARE = lazy(r"비교|compar|\bvs\b|better|should i|나아|낫|좋|괜찮|추천|골라|선택", re.IGNORECASE)
+
+
+def compared(text: str) -> Any:
+    """The table of options a message begins (goa.compare), or None."""
+    return compare.read(text) if _MAY_COMPARE.search(text) else None
+
+
 def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]:
     """The list a message begins, or None when it begins none. `known` are the words a spec that owns the message has for
     its own inputs: "견적서: 수량 20개, 단가 15000원" is a quote of one item, which that spec makes."""
@@ -685,7 +696,7 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     got = _read_kind(head, body, known)
     if got is not None:
         return got
-    table = compare.read(text)
+    table = compared(text)
     if table is not None:
         return Read(listkinds.COMPARE, [Item(x) for x in table.options], {}, [], listkinds.Card(table.options, table.criteria, table.values, table.units))
     kind = next((k for k, pat in _KINDS if pat.search(head)), "")

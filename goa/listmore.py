@@ -54,7 +54,7 @@ def answer(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"])
 
 
 def _state(job: "inquiry.Job") -> Any:
-    return inquiry._finish(job.skill, job.state.copy())
+    return inquiry.done(job)
 
 
 def _budget(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:

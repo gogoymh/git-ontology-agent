@@ -8,16 +8,20 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, compare, derive, earlier, everyday, facts, finished, heard, history, i18n, inquiry, instant, language, limits, links, listask, listing, loans, log, measure, negation, notes, orders, ownformula, places, plans, removal, rounding, rules, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, derive, earlier, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, lists, log, measure, negation, notes, orders, ownformula, places, plans, removal, rounding, rules, settled, smalltalk, speech, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
+from .patterns import later
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("dialog")
+
+everyday, instant, loans, onward, plainsums, several, stats = map(later, (
+    "everyday", "instant", "loans", "onward", "plainsums", "several", "stats"))
 
 
 _tell = notes.tell
@@ -156,10 +160,13 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = removal.answer(a, text, n) or removal.undo(a, text, n)
     if got is not None:
         return got
-    got = rounding.answer(a, text, n) or derive.tax(a, text, n) or loans.answer(a, text, n) or derive.answer(a, text, n)
+    got = onward.answer(a, text, n) if a._jobs() else None
     if got is not None:
         return got
-    got = links.answer(a, text, n) or (plans.answer(a, text, n) if compare.read(text) is None else None) or listing.answer(a, text, n)
+    got = rounding.answer(a, text, n) or derive.tax(a, text, n) or (loans.answer(a, text, n) if a._jobs() else None) or derive.answer(a, text, n)
+    if got is not None:
+        return got
+    got = links.answer(a, text, n) or (plans.answer(a, text, n) if lists.compared(text) is None else None) or listing.answer(a, text, n)
     if got is not None:
         return got
     said = listask.once(text, a.lang)
@@ -197,7 +204,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     found = tables.answer(text, jobs, a.skills, a.lang) or several.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang)
+    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang) or (
+        None if ":" in text and settled.owners(a.skills, text) else plainsums.answer(text, a.lang))   # "견적서: ..." begins work
     if said is not None:
         return _tell(a, text, n, "sum", said)
     found = tables.derived(text, jobs, a.lang)

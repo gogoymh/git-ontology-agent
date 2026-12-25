@@ -13,7 +13,7 @@ from fractions import Fraction
 from typing import Any, List, Optional, Sequence, Tuple
 
 from . import i18n, inquiry, log, settled, speech, unplaced
-from .inquiry import Job, Reply, _finish, _number, _spoken, _Words
+from .inquiry import Job, Reply, _number, _spoken, _Words, done
 from .ontology import CONFIRMED, DECISION, State
 from .patterns import lazy
 from .skills import Skill
@@ -141,7 +141,7 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], lang: str) -
     for kind, read in (("over", _over), ("currency", None), ("share", _share), ("total", _total)):
         found: List[Tuple[Job, str]] = []
         for job in about:
-            state = _finish(job.skill, job.state.copy())
+            state = done(job)
             got = read(t, job, state, say) if read else _currency(text, t, job, state, say)
             if got:
                 found.append((job, got))

@@ -152,9 +152,10 @@ def _good_index(gitdir: str) -> bool:
     return raw[:4] == b"DIRC" and len(raw) >= 32 and (raw[-20:] == bytes(20) or hashlib.sha1(raw[:-20]).digest() == raw[-20:])
 
 
-def _complete(repo: "gitstore.Repo", sha: str) -> bool:
+def _complete(repo: "gitstore.Repo", sha: str, merged: bool = False) -> bool:
     """Whether a commit, its tree and every file in it read. policy.yaml is the same in every commit and is written again
-    with the next one, so no commit is given up for it."""
+    with the next one, so no commit is given up for it. The files of a `merged` one are looked up and not read: opening
+    reads none of them, a conversation has one such commit per request, and one that does not read is found when asked for."""
     try:
         kind, data = repo._object(repo._commit_info(sha)[0])
         if kind != "tree":
@@ -163,7 +164,9 @@ def _complete(repo: "gitstore.Repo", sha: str) -> bool:
         while i < len(data):
             nul = data.index(b"\0", i)
             if data[i:nul].partition(b" ")[2] != b"policy.yaml":
-                repo._object(data[nul + 1:nul + 21].hex())
+                blob = data[nul + 1:nul + 21]
+                if not merged or not repo._has_packed(blob):
+                    repo._object(blob.hex())
             i = nul + 21
         return True
     except (OSError, RuntimeError, ValueError):
@@ -189,10 +192,10 @@ def check(repo: "gitstore.Repo") -> str:
     if "main" not in heads and (heads or os.path.isdir(os.path.join(gitdir, "logs"))):
         return "main is gone"
     seen: Set[str] = set()
-    for name, sha in heads.items():
+    for name, sha in sorted(heads.items(), key=lambda x: x[0] != "main"):  # what main holds is known before the others
         if name.startswith("cancelled/"):  # opening reads none of these; one that is asked for later is looked at then
             continue
-        if not _complete(repo, str(sha)):
+        if not _complete(repo, str(sha), merged=sha in seen):
             return f"the latest commit of {name} does not read"
         stack = [str(sha)]
         while stack:

@@ -107,11 +107,20 @@ OPS: Dict[str, Tuple[str, ...]] = {
     "const": (), "ref": (), "sum": (), "mul": (), "sub": (), "min": (), "max": (), "count": (),
     "filter": ("where", "pick"), "join": ("sep",), "lookup": ("table", "default"),
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
-    "div": (), "ceil": (), "round": (), "pow": (),
+    "div": (), "ceil": (), "round": (), "pow": (), "money": (),
 }
 # op -> how it is computed, from its evaluated argument and the language: what only the work a conversation makes itself
 # is computed with (goa.lists, goa.ownformula). A spec file cannot name them.
 EXTRA: Dict[str, Callable[[Any, str], Any]] = {}
+SIGNS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CNY": "CN¥"}
+
+
+def _money(val: Any, lang: str) -> str:
+    """[amount, currency code or None] -> "₩330,000", "$407", "$18.50"."""
+    x, code = val
+    sign = SIGNS.get(str(code), "₩")
+    return sign + (f"{x:,.2f}" if code in ("USD", "EUR", "GBP") and abs(x - round(x)) > 0.004 else i18n.number(x))
+
 _WHERE = ("field", "has", "lte", "gte", "eq")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -400,7 +409,7 @@ def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
         return
     if op == "const":
         return
-    if op in ("sub", "lte", "gte", "eq", "div", "pow") and not (isinstance(arg, list) and len(arg) == 2):
+    if op in ("sub", "lte", "gte", "eq", "div", "pow", "money") and not (isinstance(arg, list) and len(arg) == 2):
         fail(f"{where}: `{op}` takes two values")
     if op == "round" and isinstance(arg, list) and not (
             len(arg) == 2 and type(arg[1]) is int and 0 <= arg[1] <= 10):
@@ -580,6 +589,8 @@ def evaluate(e: Any, env: Dict[str, Any], lang: str = "en") -> Any:
         return _tidy((min if op == "min" else max)(nums)) if nums else 0
     if op == "sub":
         return _tidy(_num(val[0]) - _num(val[1]))
+    if op == "money":
+        return _money(val, lang)
     if op in ("div", "pow"):
         return _calc(op, _num(val[0]), _num(val[1]))
     if op == "ceil":
@@ -995,6 +1006,13 @@ class SpecSkill(Skill):
         return word in text  # Korean and other scripts: particles attach to the word
 
     def owns(self, text: str) -> bool:
+        """Whether a message asks for this work; the last one is remembered, as many readers ask about the same message."""
+        last = getattr(self, "_owned", None)
+        if last is None or last[0] != text:
+            last = self._owned = (text, self._owns(text))
+        return last[1]
+
+    def _owns(self, text: str) -> bool:
         t = text.lower()
         for phrase in self.unless:
             t = t.replace(phrase, " ")
@@ -1402,6 +1420,12 @@ class SpecSkill(Skill):
     def unplaced(self, text: str, state: State) -> List[str]:
         """What to ask about a change that only says a number none of the inputs is counted in."""
         return self._doubts(text, state, bare=True)[1]
+
+    def left_out(self, text: str) -> List[str]:
+        """One sentence for each value a change gives that no input of this work took ("수량은 12로, 마진은 30으로 바꿔줘")."""
+        scan = self._numbers(text.lower())
+        return [f"‘{_clip(x)}’ 부분은 어느 값인지 알 수 없어 바꾸지 않았습니다." if self.lang == "ko" else
+                f"I can't tell which value “{_clip(x)}” is, so I did not change it." for x in [*scan.strange, *(w for w, _ in scan.loose)][:3]]
 
     def _why(self, cid: str, words: str, why: str, limit: Any) -> str:
         label, said = self.label(cid) if cid else "", _clip(words, 48)

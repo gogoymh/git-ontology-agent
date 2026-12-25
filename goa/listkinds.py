@@ -17,11 +17,12 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import arith, compare, i18n
+from . import arith, i18n
 from .ontology import DECISION, FINDING
-from .patterns import lazy
+from .patterns import later, lazy
 from .specskill import EXTRA
 
+compare = later("compare")
 SCORE, STOCK, VOTE, LEDGER, GPA, WEIGHTED, FLOW, CARD = "score", "stock", "vote", "ledger", "gpa", "weighted", "flow", "card"
 SHOPPING, SERIES, MEALS, WORKOUT, COMPARE = "shopping", "series", "meals", "workout", "compare"
 RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES = "recipe", "portfolio", "subscriptions", "risk", "agenda", "roster", "goal", "cost", "sizes"
@@ -282,7 +283,7 @@ KINDS: Dict[str, Kind] = {
     SERIES: Kind(_t("figures by period", "기간별 기록"), ["매출", "월별", "추세", "sales", "revenue"], lazy(r"매출|판매|방문자|가입자|이용자|주문|실적|월별|분기별|연도별|주별|일별|\b(?:sales|revenue|visitors|signups|users|orders|by (?:month|quarter|year|week|day))\b"), "a", {"a": _t("amount", "금액")}, _NONE, 0, _series),
     MEALS: Kind(_t("meals", "식단"), ["식단", "칼로리", "열량", "calories", "meals"], lazy(r"식단|칼로리|열량|먹은 ?(?:것|거)|\b(?:meals?|calories|food log|diet)\b"), "a", {"a": _t("calories", "열량"), "y": _t("unit", "단위")}, _t(" kcal", "kcal"), 0, _measured),
     WORKOUT: Kind(_t("workout log", "운동 기록"), ["운동", "러닝", "달리기", "workout", "running"], lazy(r"운동|러닝|달리기|걷기|수영|자전거|\b(?:workouts?|runs?|running|exercise|walks?|walking|swimming|cycling)\b"), "a", {"a": _t("amount", "운동량"), "y": _t("unit", "단위")}, _NONE, 0, _measured),
-    COMPARE: Kind(_t("comparison", "비교표"), ["비교", "비교표", "comparison"], lazy(r"(?!)"), "v", {"v": _t("value", "값")}, _NONE, None, compare.build),
+    COMPARE: Kind(_t("comparison", "비교표"), ["비교", "비교표", "comparison"], lazy(r"(?!)"), "v", {"v": _t("value", "값")}, _NONE, None, lambda *args: compare.build(*args)),
 }
 
 # --- reading an item --------------------------------------------------------------------------------------------------------------
