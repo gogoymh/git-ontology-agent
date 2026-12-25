@@ -121,6 +121,8 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
     if len(text) > 2000:
         return None
+    if smalltalk.only_thanks(text):
+        return _tell(a, text, n, *smalltalk.answer(text, a.skills, a._jobs, a.lang))  # type: ignore[misc]
     for read in (language.answer, places.answer, heard.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:

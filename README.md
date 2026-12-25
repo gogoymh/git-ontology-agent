@@ -297,7 +297,9 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | You say | What happens |
 | --- | --- |
 | "What if the quantity were 30?" | the results with 30 next to the ones now; nothing is stored |
-| "Compare 10 and 20 units" | both computed, side by side |
+| "What if the unit price goes up 10%?", "What if the quantity doubled?" | the ratio worked out on the value there is: ₩363,000 |
+| "Compare 10 and 20 units", "What is the total for 10, 20 and 30 units?" | each value with its result: ₩165,000, ₩330,000, ₩495,000 |
+| "Our competitor charges 12,000 won", "Should I raise the price to 18,000 won?" | noted as hearsay, or answered as a what-if; no value changes until you say so |
 | "How many units keep the total under 1,000,000 won?" | 60: a bounded search over one input, with the next value that breaks the limit |
 | "Why is the grand total 330,000?" | every value it is built on, with the request or default each came from |
 | "Raise the unit price by 10%", "double the quantity" | changes the value there is; for an input that is itself a percentage, asks whether you mean a ratio or points |
@@ -314,6 +316,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "bonus = if(sales > 1000, sales * 10%, 0), sales 1500" | `max` `min` `round` `ceil` `floor` `abs` `sqrt` `if` `^`, parsed (never run as code), with limits on size and depth |
 | "Show the formula for the grand total" | net amount + tax amount = 300,000 + 30,000 = 330,000 |
 | "What is the median of 3, 7, 9 and 12?", "What date is 100 days from today?" | worked out at once; a date says which day it counts from |
+| "Split 1,000,000 in a ratio of 3:2", "How many hours from 9 am to 6 pm?", "What is the probability of rolling a sum of 7 with two dice?" | 600,000 and 400,000; 9 hours; 1/6 (16.67%) |
 | "What is 15% of 80,000?", "What is 10% of the grand total?" | answered on the spot; nothing is stored |
 | "Show that as a table", "Export it as CSV", "Export as JSON", "Show a table of the total for 10, 20 and 30 units" | every value with where it came from, or one row per value tried |
 | "Which input affects the total the most?" | each input raised by 10% in turn, ranked by how far the total moves |
@@ -330,8 +333,13 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Quote: 4 chairs at 120,000 won each, 2 desks at 300,000 won each" | ₩1,080,000 before VAT, ₩1,188,000 with VAT; "Add 3 lamps at 20,000 won each" and "Remove the desks" follow |
 | "Quote: 3 laptops 1,500,000 won" | asks whether that is for each one or in total |
 | "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
+| "What share is lunch?", "What is the total without taxi?", "Which items are over 5000?", "Sort by amount" | 48%; 16,500; lunch and taxi; largest first. The list stays as it is |
+| "Add the quote total to the expenses", then "Change the quantity to 30" | one job follows another: only that expense and the totals are worked out again |
 | "Split the bill: Ann paid 30000, Ben paid 50000, Cho paid 10000" | 30,000 each: Cho → Ben 20,000 |
 | "Schedule: planning 3 days, build 2 weeks, test 5 days, start Jan 4, 2027, weekdays" | dates per stage, each starting after the one before; public holidays are not considered, and it says so |
+| "Delay build by 2 days", "Do build and test at the same time", "It must be finished by 2027-01-27" | moves what comes after; overlaps the two; holds back a change that would end later |
+| "When do we have to start to finish by 2027-01-29?", "What are we doing on January 8?" | the latest first day; the stage of that day |
+| "Scores: Kim 80, Lee 90, Park 70", "Stock: apples 10, pears 5", "Budget: income 3000000, rent 500000, food 400000" | "Who is first?" answers Lee; "Sold 3 apples" leaves 7; ₩2,100,000 left. Votes, grades, weighted averages, cash flow and vendor scorecards work the same way |
 | "To-do: write the report, send the mail", then "Write the report is done" | a to-do list for this conversation; done is a commit |
 
 A conversation whose Git files got damaged opens at its newest readable state, puts the damaged files aside and tells you which requests were lost.
@@ -381,7 +389,7 @@ goa tools --check-specs ~/my-specs                            # does each spec r
 
 Give a spec `examples` and it grades itself: `{"text": "행사 60명, 예산 200만원", "lang": "ko", "expect": {"event.guests": 60, "event.budget": 2000000}}` must read exactly those inputs and nothing else (add `"mentions": true` to require the spec notices the text). `goa tools --check-specs` prints the spec, the example, and got vs. expected for every mismatch. Numbers like `2,000,000`, `200만`, `2m` or `15k` bind one-to-one to the nearest keyword in the same clause; unit words (`원`, `won`, `명`, `%`) bind only to the number right before them. The test suite also grades every spec automatically: changing any one input recomputes exactly its transitive `depends_on` closure.
 
-Twenty-two built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, expense report, office move, product launch, customer onboarding, quote/invoice, loan repayment, meal plan, subscription break-even, inventory reorder, training course, household move, ad budget split, payroll, content schedule, bus charter, savings goal and room painting. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
+Thirty-eight built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, expense report, office move, product launch, customer onboarding, quote/invoice, loan repayment, meal plan, subscription break-even, inventory reorder, training course, household move, ad budget split, payroll, content schedule, bus charter, savings goal, room painting, profit and loss, depreciation, ROI, pricing, BMI, fuel cost, NPV, savings deposits, customer lifetime value, deposit-to-rent conversion, meeting cost, freelance withholding, card installments, conversion rate, travel time and staffing. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
 
 A claim's `value` can compute with `sum`, `sub`, `mul`, `div`, `min`, `max`, `ceil`, `round` and `pow` (`{"ceil": {"div": [61, 45]}}` is 2). Give a number input `min` and `max`, and `"currency": "KRW"` for money: a value outside them, `1/2` or `$250` is never replaced by the default. The answer says why it was not used, and the request stays open until you give another one. A division by zero or a non-finite result is never confirmed.
 

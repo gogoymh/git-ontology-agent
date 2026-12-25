@@ -68,6 +68,13 @@ class Online(unittest.TestCase):
                 self.say(text)
                 self.assertEqual(self.values(), before)
 
+    def test_a_thank_you_starts_no_work(self):
+        before = self.values()
+        for text in ("ㅋㅋㅋ", "정말 감사합니다 ㅎㅎ", "thanks a lot!"):
+            with self.subTest(text=text):
+                self.assertNotRegex(self.say(text), r"KTX|숙소")
+                self.assertEqual(self.values(), before)
+
     def test_a_city_the_demo_has_nothing_for_is_not_made_up(self):
         before = self.values()
         said = self.say("목포로 바꿔줘")

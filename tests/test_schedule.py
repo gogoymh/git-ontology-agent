@@ -57,6 +57,11 @@ class Changes(unittest.TestCase):
         talk.say("되돌려줘")
         self.assertEqual(self.days(talk)[2], ("03-12", "03-19"))
 
+    def test_side_by_side_in_english(self):
+        for text in ("Do design and coding at the same time", "Please run design and coding in parallel", "Do design and coding together"):
+            with self.subTest(text=text):
+                self.assertEqual(self.days(Talk(self, EN, text, lang="en"))[2], ("03-06", "03-13"))
+
     def test_what_follows_waits_for_the_longer_one(self):
         talk = Talk(self, PLAN, "조사하고 디자인을 동시에 진행해줘")
         self.assertEqual(self.days(talk), [("03-02", "03-05"), ("03-02", "03-07"), ("03-08", "03-15")])

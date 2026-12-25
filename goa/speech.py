@@ -66,6 +66,8 @@ _ADVICE = lazy(r"(?:좋|나|낫|될|되|할|바꿀|올릴|내릴|늘릴|줄일|�
                r"|\bshould (?:i|we|it|the)\b|\bdo you think\b|\bwhat do you think\b|\bis it (?:better|worth|wise|smart|ok|okay|a good idea|possible|reasonable)\b"
                r"|\bwould it be (?:better|wise|smart|ok|okay|a good idea|possible|reasonable)\b|\b(?:i['’]?m|we['’]?re|i am|we are|still) (?:thinking (?:of|about)|considering|wondering|not sure|unsure)\b"
                r"|\b(?:feasible|advisable)\b")
+# "do build and test at the same time" is an order, "do we have to ..." and "do planning and build overlap?" are questions
+_DO_IT = lazy(r"^\s*(?:please\s+)?do (?!i\b|we\b|you\b|they\b|it\b|the\b|any\b)[^?？]*$")
 _AMOUNT = lazy(r"\d|(?<![가-힣])[일이삼사오육칠팔구십백천만억 ]*[십백천만억] ?(?:원|개|명|건|시간|일|년|개월)|(?:두|세|네|다섯|열) ?(?:배|개|명|건|달|시간)|절반|\b(?:double|twice|half|triple|(?:" + numerals._EN_WORD + r"))\b")
 _HOW_FAR = lazy(r"몇|얼마|언제|며칠|최대|최소|\bhow (?:many|much|long|far)\b")
 _CLAUSE = lazy(r"(?<=[.!?。？])\s+|\n+|;\s*")
@@ -74,6 +76,11 @@ _CLAUSE = lazy(r"(?<=[.!?。？])\s+|\n+|;\s*")
 def asks(t: str) -> bool:
     """Whether `t` (lowercased) is a question or asks to be told something."""
     return bool("?" in t or "？" in t or re.search(_QUESTION, t) or re.search(_TELL, t) or _ASKS.search(t))
+
+
+def does(t: str) -> bool:
+    """Whether `t` (lowercased) opens as an order with "do", which reads as a question everywhere else."""
+    return _DO_IT.search(t) is not None
 
 
 def supposes(t: str) -> bool:

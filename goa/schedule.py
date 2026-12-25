@@ -26,7 +26,7 @@ _SPANS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "닷새": 5, "엿�
 _SPAN = lazy(r"(?<![가-힣])(?P<ko>" + "|".join(_SPANS) + r")|(?P<n>\d{1,4})\s?(?P<u>일|주일?|days?\b|weeks?\b)|(?<![가-힣])(?P<w>일|한|두|세)\s?주일?|\b(?P<en>a|an|one|two|three|four|five) (?P<eu>days?|weeks?)\b")
 _NUMBER = {"일": 1, "한": 1, "두": 2, "세": 3, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _ALL = lazy(r"일정|전체|전부|모두|모든|시작일?|프로젝트|\b(?:schedule|everything|all|whole|start|project|timeline)\b")
-_BESIDE = lazy(r"동시에|병렬|나란히|(?:같이|함께)\s*(?:진행|시작|하|해)|겹쳐|\b(?:in parallel|at the same time|simultaneously|concurrently|alongside|side by side)\b")
+_BESIDE = lazy(r"동시에|병렬|나란히|(?:같이|함께)\s*(?:진행|시작|하|해)|겹쳐|\b(?:in parallel|at the same time|simultaneously|concurrently|alongside|side by side)\b|^\s*(?:please )?(?:do|run|start) .*\btogether\b")
 _APART = lazy(r"순차|차례(?:로|대로)|순서대로|따로따로|하나씩|끝난 ?(?:뒤|다음|후)에? ?(?:시작|진행)|\b(?:one after (?:another|the other)|in sequence|sequentially|back to back)\b")
 _TO_END = lazy(r"(?:종료일?|마감일?|끝나는 ?날|납기)(?:을|를|은|는)?\s*\S{0,14}?\s*(?:으로|로|에)\s*(?:맞춰|바꿔|변경|옮겨|해|당겨|미뤄|늦춰|잡아)|까지\s*(?:끝나게|끝나도록|끝내게|끝내도록|맞춰)|역산|\b(?:set|move|change|make) (?:the )?(?:end|finish)(?: date)? (?:to|on|be)\b|\b(?:plan|work) backwards?\b|\bso (?:that )?it (?:ends|finishes) (?:on|by)\b")
 _TO_START = lazy(r"(?:시작일?|착수일?)(?:을|를|은|는)?\s*\S{0,14}?\s*(?:으로|로|에)|(?:부터|에)\s*시작(?:해|하)|\b(?:set|move|change|make) (?:the )?start(?: date)? (?:to|on|be)\b|\bstart (?:it )?on\b")
@@ -121,7 +121,7 @@ def answer(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Opti
             continue
         named = [(i, x) for i, x in job.skill.items if re.search((r"(?<![a-z])" if x.isascii() else r"(?<![가-힣])") + re.escape(x.lower()), t)]
         plan = _Plan(a, t, text, n, inquiry.Job(job.skill.on(state), job.state, job.ref), state, named, inquiry._Words(a.lang))
-        asks = "?" in t or "？" in t or speech.asks(t) or speech.supposes(t)
+        asks = not speech.does(t) and ("?" in t or "？" in t or speech.asks(t) or speech.supposes(t))
         for read in _ASKED if asks and not speech.ORDER.search(t) else _CHANGES if _DO.search(t) and not asks else _ASKED[3:4]:
             got = read(plan)
             if got is not None:

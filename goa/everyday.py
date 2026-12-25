@@ -12,8 +12,9 @@ from fractions import Fraction
 from typing import Any, List, Optional, Sequence, Tuple
 
 from . import days, i18n
-from .calculator import _A, _DAYS_EN, _DAYS_KO, _HEAD_EN, _TAIL_KO, _W, Answer, NeedsFact, _amt, _full, _n, _re, _result, _won
+from .calculator import MAX_CHARS, _A, _DAYS_EN, _DAYS_KO, _HEAD_EN, _TAIL_KO, _W, Answer, NeedsFact, _amt, _full, _n, _re, _result, _won
 from .calculator import answer as _answer
+from .patterns import lazy
 
 MAX_FACTORED = 10 ** 12
 MAX_CHOSEN = 1000        # things to choose from, and the largest factorial
@@ -553,8 +554,15 @@ def _chance(t: str) -> Optional[Answer]:
 _READERS = [_ratio, _proportion, _workers, _saved, _discount, _add_time, _between, _calendar, _speed, _shapes, _series, _common, _primes, _bases, _ways, _chance]
 
 
+# Two numbers, or a word one of the readers needs. Their patterns take 45 ms to compile, which "예산 50만원으로 해줘" need not wait for.
+_MAY_BE = lazy(r"\d\D+\d|얼마|몇|며칠|언제|요일|날짜|말일|무엇|뭐|소수|소인수|약수|배수|진수|팩토리얼|지름|변|넓이|둘레|부피|주사위|동전|확률|경우의|"
+               r"\b(?:what|when|how|which|is|are|prime|factors?|factorial|divisors?|binary|hex\w*|octal|decimal|radius|diameter|side|area|dice|die|coins?|probability|chance|ways|date|day)\b")
+
+
 def answer(text: str, lang: str) -> Optional[str]:
     """The answer to a question of one of these kinds, or None when `text` is something else."""
     if re.fullmatch(r"\s*(?:what(?:'s| is)\s+)?\d{1,18}\s?!\s*(?:=|은|는)?\s*[?？]?\s*", text.lower()):  # "5!" is no exclamation
         text = re.search(r"\d+", text).group() + " 팩토리얼"  # type: ignore[union-attr]
+    if len(text) > MAX_CHARS or not _MAY_BE.search(text.lower()):
+        return None
     return _answer(text, lang, _READERS)
