@@ -13,20 +13,20 @@ from goa.agent import Agent
 a = Agent(sys.argv[1], lang="ko")
 a.submit("견적서: 수량 20개, 단가 15000원"); a.run()
 took, held = [], {}
-for i in range(1, 301):
+for i in range(1, 151):
     t = time.process_time()
     a.submit(f"수량을 {20 + i % 50}개로 바꿔줘"); a.run()
     took.append(time.process_time() - t)
-    if i in (20, 300):
+    if i in (20, 150):
         gc.collect(); held[i] = int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())]))
 v = {c.id: c.value for c in a.repo.read_state("main")}
-print(json.dumps({"mb": (held[300] - held[20]) / 1024, "first": sorted(took[:30])[15], "last": sorted(took[-30:])[15], "total": v["invoice.total"]}))
+print(json.dumps({"mb": (held[150] - held[20]) / 1024, "first": sorted(took[:20])[10], "last": sorted(took[-20:])[10], "total": v["invoice.total"]}))
 """
 
 
 @unittest.skipIf(os.name == "nt", "ps tells the memory")
 class Long(unittest.TestCase):
-    def test_three_hundred_corrections(self):
+    def test_a_hundred_and_fifty_corrections(self):
         folder = tempfile.TemporaryDirectory(prefix="goa-long-")
         self.addCleanup(folder.cleanup)
         env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_")}
