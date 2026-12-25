@@ -117,8 +117,14 @@ _TOTAL_NAME = lazy(r"^합계|총액$|\btotal$")
 def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     """Where `t` (lowercased) names a value of `skill`, in the order said. A full name wins over a shorter one inside
     it; one word of a longer name ("합계" for "합계 금액") counts when no full name says it."""
-    ids = [c.id for c in state if c.type not in (REQUEST, PROGRESS) and "#" not in c.id and skill.names(c.id)]
-    rows = [(n.lower().strip(), cid) for cid in ids for n in skill.names(cid)]
+    known = getattr(state, "_names", None)   # of a state many readers of one message share (see `done`)
+    if known is None or known.get(skill.name, (None,))[0] is not skill:
+        ids = [c.id for c in state if c.type not in (REQUEST, PROGRESS) and "#" not in c.id and skill.names(c.id)]
+        rows = [(n.lower().strip(), cid) for cid in ids for n in skill.names(cid)]
+        if known is not None:
+            known[skill.name] = (skill, rows, ids)
+    else:
+        rows, ids = known[skill.name][1:]
     out: List[Said] = []
     left = t
 
@@ -209,11 +215,15 @@ def done(job: "Job") -> State:
     held = getattr(job.state, "_done", None)
     if held is None:
         held = (job.state.copy(), {})
+        held[0]._names = {}  # type: ignore[attr-defined]
         job.state._done = held  # type: ignore[attr-defined]
     view, seen = held
     if seen.get(job.skill.name) is not job.skill:
+        many = len(view.claims)
         _finish(job.skill, view)
         seen[job.skill.name] = job.skill
+        if len(view.claims) != many:
+            view._names.clear()  # type: ignore[attr-defined]
     return view
 
 

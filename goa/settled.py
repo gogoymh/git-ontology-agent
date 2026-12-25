@@ -227,7 +227,7 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
         out = [r for r in out if r.skill.name in said] or out
     if len(out) == 1 and out[0].claims:   # what the message says besides, and no input took, is said to be left out
         r = out[0]
-        out = [r._replace(refused=[*r.refused, *getattr(r.skill, "left_out", lambda _: [])(text)])]
+        out = [r._replace(refused=[*r.refused, *getattr(r.skill, "left_out", lambda *_: [])(text, r.claims)])]
     if not out and _BARE_CHANGE.match(t):
         out = [Reading(s, [], asked) for s in held for asked in [getattr(s, "unplaced", lambda *_: [])(text, state)] if asked][-1:]
     return out

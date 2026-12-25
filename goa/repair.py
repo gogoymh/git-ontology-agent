@@ -157,16 +157,17 @@ def _complete(repo: "gitstore.Repo", sha: str, merged: bool = False) -> bool:
     with the next one, so no commit is given up for it. The files of a `merged` one are looked up and not read: opening
     reads none of them, a conversation has one such commit per request, and one that does not read is found when asked for."""
     try:
-        kind, data = repo._object(repo._commit_info(sha)[0])
+        tree = repo._commit_info(sha)[0]
+        if merged and repo._has_packed(bytes.fromhex(tree)):
+            return True
+        kind, data = repo._object(tree)
         if kind != "tree":
             return False
         i = 0
         while i < len(data):
             nul = data.index(b"\0", i)
             if data[i:nul].partition(b" ")[2] != b"policy.yaml":
-                blob = data[nul + 1:nul + 21]
-                if not merged or not repo._has_packed(blob):
-                    repo._object(blob.hex())
+                repo._object(data[nul + 1:nul + 21].hex())
             i = nul + 21
         return True
     except (OSError, RuntimeError, ValueError):

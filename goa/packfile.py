@@ -20,7 +20,7 @@ import struct
 import tempfile
 import time
 import zlib
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from . import log
 
@@ -29,6 +29,7 @@ _KINDS = {1: "commit", 2: "tree", 3: "blob", 4: "tag"}
 _KIND_NO = {name: no for no, name in _KINDS.items()}
 _OFS_DELTA, _REF_DELTA = 6, 7
 _IDX_MAGIC = b"\377tOc"
+READ_WHOLE = 1 << 20  # a pack or an index up to this size is read: mapping a file takes a millisecond and more on macOS
 LOOSE_LIMIT = 256  # loose objects a conversation may pile up before they are bundled into a pack; 0 never packs
 _FOLD = 2  # a pack of whole objects under this many times the objects being packed is folded into the new pack
 _PACK_FILES = {".pack", ".idx", ".rev"}  # a pack with anything else next to it (.keep, .bitmap, .mtimes) stays
@@ -56,8 +57,10 @@ class _Pack:
         self._offsets = self._shas + self.count * 24  # after the shas and their CRC32s
         self._large = self._offsets + self.count * 4
 
-    def _map(self, path: str) -> mmap.mmap:
+    def _map(self, path: str) -> Union[bytes, mmap.mmap]:
         with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size <= READ_WHOLE:
+                return f.read()
             m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         self._files.append(m)
         return m
@@ -118,6 +121,10 @@ class _Pack:
         return kind, size, base, pos
 
     def inflate(self, pos: int, size: int) -> bytes:
+        d = zlib.decompressobj()
+        data = d.decompress(self.pack[pos:pos + size + 64])   # what nearly every object takes
+        if d.eof and len(data) == size:
+            return data
         d = zlib.decompressobj()
         out, step = [], max(size + 64, 4096)
         got = 0
@@ -284,7 +291,7 @@ def loose_over(objects: str, limit: int) -> List[str]:
     """The shas of the loose objects under `objects` when more than `limit` have piled up, else [].
     Shas spread evenly over the 256 fan-out folders, so far fewer folders than `limit` objects would fill
     means there are fewer objects: then no folder is listed, and opening a short conversation costs one
-    listdir instead of one per folder."""
+    listdir instead of one per folder. Packing leaves the folders there, so after it the first of them tell."""
     try:
         dirs = [d for d in os.listdir(objects) if len(d) == 2]
     except OSError:
@@ -292,7 +299,9 @@ def loose_over(objects: str, limit: int) -> List[str]:
     if len(dirs) < 0.9 * 256 * (1 - (255 / 256) ** limit):  # the folders `limit` objects fill, less a margin
         return []
     shas: List[str] = []
-    for d in dirs:
+    for k, d in enumerate(sorted(dirs)):
+        if k == 48 and limit >= 256 and len(shas) * len(dirs) / k < 0.6 * limit:   # these tell there are far fewer
+            return []
         try:
             shas += [d + f for f in os.listdir(os.path.join(objects, d)) if len(f) == 38]
         except OSError:

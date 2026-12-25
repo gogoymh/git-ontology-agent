@@ -49,6 +49,7 @@ class Lists(unittest.TestCase):
         for ask, want in (("간식 빼줘", "23,000"), ("커피 5000원 추가해줘", "28,000"), ("택시는 16000원이었어", "30,000")):
             with self.subTest(ask=ask):
                 self.assertIn(want, talk.say(ask))
+        self.assertNotIn("알 수 없어", talk.say("커피를 6000원으로 바꿔줘"))
         self.assertIn("16,000", talk.say("제일 큰 지출은?"))
 
     def test_a_bar_chart_fits_the_screen(self):

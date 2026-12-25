@@ -169,8 +169,10 @@ class ListSkill(SpecSkill):
         return {i: str(c.value) for i, c in got.items() if c is not None and c.value}
 
     def _shape(self, state: State) -> List[str]:
-        return [f for i, _ in self.items for f in "quadgwpoy" if state.get(f"{self._prefix}{f}{i}") is not None] + [
-            f"{c.id}={c.value}" for c in state if c.id.startswith(self._prefix + "c") and "#" not in c.id or re.search(r"\.got\d+$", c.id) and c.id.startswith(self._prefix) or c.id == self._prefix + "budget" and c.status != SUPERSEDED] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
+        p, held = self._prefix, state.claims
+        return [f for i, _ in self.items for f in "quadgwpoy" if f"{p}{f}{i}" in held] + [
+            f"{c.id}={c.value}" for cid, c in held.items() if cid.startswith(p) and (
+                cid.startswith(p + "c") and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         p, kind = self._prefix, self.kind

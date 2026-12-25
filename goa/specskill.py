@@ -1421,11 +1421,11 @@ class SpecSkill(Skill):
         """What to ask about a change that only says a number none of the inputs is counted in."""
         return self._doubts(text, state, bare=True)[1]
 
-    def left_out(self, text: str) -> List[str]:
+    def left_out(self, text: str, claims: Sequence[Claim]) -> List[str]:
         """One sentence for each value a change gives that no input of this work took ("수량은 12로, 마진은 30으로 바꿔줘")."""
-        scan = self._numbers(text.lower())
+        scan, took = self._numbers(text.lower()), [c.value for c in claims] if self.name.startswith("list") else []   # a list reads its items itself
         return [f"‘{_clip(x)}’ 부분은 어느 값인지 알 수 없어 바꾸지 않았습니다." if self.lang == "ko" else
-                f"I can't tell which value “{_clip(x)}” is, so I did not change it." for x in [*scan.strange, *(w for w, _ in scan.loose)][:3]]
+                f"I can't tell which value “{_clip(x)}” is, so I did not change it." for x in [*scan.strange, *(w for w, n in scan.loose if n.value not in took)][:3]]
 
     def _why(self, cid: str, words: str, why: str, limit: Any) -> str:
         label, said = self.label(cid) if cid else "", _clip(words, 48)
