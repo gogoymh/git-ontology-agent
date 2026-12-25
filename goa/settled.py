@@ -167,7 +167,7 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
     for s in held:
         claims = s.interpret(text, "probe", state, 0)
         refused = s.refused(text, state)
-        said = {c.id for c in claims if any(_at(n.lower(), t) for n in s.names(c.id))}
+        said = {c.id for c in claims if any(_at(n.lower(), t) for n in [*s.names(c.id), *s.called(c.id)])}
         there = {c.id for c in claims if state.get(c.id) is not None}
         # without a word of change, a value is a correction only when it is said with the name of an input main has;
         # with one, it is no correction when main never had that condition and nothing says it is one of this work

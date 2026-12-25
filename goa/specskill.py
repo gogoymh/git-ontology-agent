@@ -959,6 +959,11 @@ class SpecSkill(Skill):
         # an input's keyword that is a word of its label is its short name: "인원" for "참석 인원", never a unit
         return full + [k for k in item.get("keywords") or () if k.lower() in words and k not in full]
 
+    def called(self, cid: str) -> List[str]:
+        words = [w.lower() for w in self._items.get(cid, {}).get("keywords") or () if self._items[cid]["parse"] == "number"]
+        others = {w for other, ws in self._num_keywords for w in ws if other != cid}
+        return [w for w in words if len(w) > 1 and w not in UNITS and w not in others and not re.search(r"[%₩$]", w)]
+
     def _number_words(self, item: Dict[str, Any]) -> List[str]:
         words = [k.lower() for k in item["keywords"]]
         if item["id"] in self._items and {"%", "percent"} & set(words):
@@ -999,7 +1004,7 @@ class SpecSkill(Skill):
             refused: List[Tuple[str, str, str, Any]] = []
             left, beside = t, []  # type: str, List[str]
             if len(self._num_keywords) and not self.name.startswith(("own", "list")):
-                for x in unplaced.strangers(t, [w for w in self._mention_words if w not in UNITS], lambda text: set(bind_numbers(text, self._num_keywords))):
+                for x in unplaced.strangers(t, [*(w for w in self._mention_words if w not in UNITS), *self.part_names()], lambda text: set(bind_numbers(text, self._num_keywords))):
                     left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
                     beside.append(x.said)
             changes = self._relative(left)

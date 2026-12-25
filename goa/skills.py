@@ -139,6 +139,10 @@ class Skill:
         """What this skill calls the claim `cid`, in every language it speaks; [] when the claim is not its own."""
         return []
 
+    def called(self, cid: str) -> List[str]:
+        """More words that can only mean the input `cid`, besides its names ("할인" for "할인율"); no unit is one."""
+        return []
+
     def on(self, state: State) -> "Skill":
         """This skill as `state` needs it: work made of items (see goa.lists) has the items of that state."""
         return self
