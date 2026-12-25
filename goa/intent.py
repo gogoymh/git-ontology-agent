@@ -23,11 +23,13 @@ class SplitIntent:
     hint: str = ""    # "" | "cancel" | "correction" | "preserve" | "independent" | "progress"
 
 
+# Every blank here is read from where its run starts, so a message is split in one pass however many blanks it has.
+_GAP = r"(?:(?<!\s)\s+)?"
 _INTENT_BOUNDARY = re.compile(
-    r"(\s*;\s*(?:(?:by\s+the\s+way|btw|meanwhile|also|and\s+also),?\s+|(?:그리고\s*별도로|그리고\s*근데|근데|그와\s*별개로|또\s*하나,?|참고로)\s+)?"
-    r"|\s*,?\s+(?:and\s+also|also,|by\s+the\s+way,?|btw,?|meanwhile,)\s+"
-    r"|\s*,?\s*(?:그리고\s*별도로|그리고\s*근데|그와\s*별개로|또\s*하나,?)\s+"
-    r"|(?:[,.;]\s*|\s+)(?:근데|참고로)\s+)",
+    rf"({_GAP};\s*(?:(?:by\s+the\s+way|btw|meanwhile|also|and\s+also),?\s+|(?:그리고\s*별도로|그리고\s*근데|근데|그와\s*별개로|또\s*하나,?|참고로)\s+)?"
+    rf"|(?:{_GAP},\s+|(?<!\s)\s+)(?:and\s+also|also,|by\s+the\s+way,?|btw,?|meanwhile,)\s+"
+    rf"|{_GAP}(?:,\s*)?(?:그리고\s*별도로|그리고\s*근데|그와\s*별개로|또\s*하나,?)\s+"
+    r"|(?:[,.;]\s*|(?<!\s)\s+)(?:근데|참고로)\s+)",
     re.IGNORECASE,
 )
 
@@ -36,16 +38,11 @@ _INDEP_BOUNDARY_RE = re.compile(
     re.IGNORECASE,
 )
 
-_EN_CANCEL_PIVOT = re.compile(
-    r"^(.*?\b(?:cancel|stop|abort|drop|never\s*mind|forget)\b.*?)"
-    r"\s*,?\s*\b(?:and\s+instead|but\s+instead|and\s+then|instead)\b,?\s+"
-    r"(.+)$",
-    re.IGNORECASE,
-)
-
+_EN_CANCEL = re.compile(r"\b(?:cancel|stop|abort|drop|never\s*mind|forget)\b", re.IGNORECASE)
+_EN_PIVOT = re.compile(r"\b(?:and\s+instead|but\s+instead|and\s+then|instead)\b,?\s+(?=\S)", re.IGNORECASE)
 _KO_CANCEL_PIVOT = re.compile(
-    r"^(.*?(?:(?:취소|중단)(?:하고|해\s*주고)|그만(?:하고|두고)|멈추고))(?![가-힣])\s*(?:[,.;]\s*)?대신\s+(.+)$"
-    r"|^(.*?(?:취소|중단|멈춰|멈추|그만)[^\s,.;]*)\s*[,.;]\s*대신\s+(.+)$"
+    r"(?P<a>(?:(?:취소|중단)(?:하고|해\s*주고)|그만(?:하고|두고)|멈추고)(?![가-힣]))\s*(?:[,.;]\s*)?대신\s+(?=\S)"
+    r"|(?P<b>(?:취소|중단|멈춰|멈추|그만)[^\s,.;]{0,20})\s*[,.;]\s*대신\s+(?=\S)"
 )
 
 _EN_QUESTION_PREFIX = re.compile(
@@ -121,15 +118,18 @@ class IntentSplitter:
     def _split_cancel_pivot(self, clause: str) -> Optional[List[SplitIntent]]:
         if _EN_QUESTION_PREFIX.match(clause):
             return None
-        m = _EN_CANCEL_PIVOT.match(clause)
+        off = _EN_CANCEL.search(clause)
+        m = _EN_PIVOT.search(clause, off.end()) if off else None
         if m:
-            left, right = m.group(1).strip(" ,.;"), m.group(2).strip(" ,.;")
+            left, right = clause[:m.start()], clause[m.end():]
         else:
-            m_ko = _KO_CANCEL_PIVOT.match(clause)
+            m_ko = _KO_CANCEL_PIVOT.search(clause)
             if not m_ko:
                 return None
-            left = (m_ko.group(1) or m_ko.group(3) or "").strip(" ,.;")
-            right = (m_ko.group(2) or m_ko.group(4) or "").strip(" ,.;")
+            left, right = clause[:m_ko.end("a" if m_ko.group("a") else "b")], clause[m_ko.end():]
+        if "\n" in left or "\n" in right:
+            return None
+        left, right = left.strip(" ,.;"), right.strip(" ,.;")
         if len(left) < 3 or len(right) < 3:
             return None
         if _CANCEL_RE.search(left) and not _CANCEL_RE.search(right):

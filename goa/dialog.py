@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, heard, history, i18n, inquiry, language, limits, listing, log, negation, notes, ownformula, plans, settled, several, smalltalk, speech, stats, tables, todo
+from . import calculator, earlier, facts, finished, heard, history, i18n, inquiry, language, limits, listing, log, measure, negation, notes, ownformula, places, plans, settled, several, smalltalk, speech, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -121,7 +121,7 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
     if len(text) > 2000:
         return None
-    for read in (language.answer, heard.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
+    for read in (language.answer, places.answer, heard.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:
             return got
@@ -163,6 +163,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if got is not None:
         return got
     jobs = a._jobs()
+    found = earlier.compare(text, a.skills, a.repo, main, _open_pieces(a), a.lang)
+    if found is not None:
+        return _tell(a, text, n, "compare", *found)
+    found = measure.answer(text, jobs, a.skills, a.lang)
+    if found is not None:
+        return _tell(a, text, n, found.kind, found.text, found.ref)
     found = tables.answer(text, jobs, a.skills, a.lang) or several.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)

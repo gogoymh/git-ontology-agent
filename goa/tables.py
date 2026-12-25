@@ -252,10 +252,5 @@ def derived(text: str, jobs: Sequence[Job], lang: str) -> Optional[Reply]:
         got = calculator.answer(re.sub(r"\bthe (?=\d)", "", put) + "?", lang)
         if got:
             say = _Words(lang)
-            first = re.search(r"\d[\d,]*(?:\.\d+)?", got)
-            exact = first.group() if first else ""
-            ko, en = f"{', '.join(names)} 기준", f"Based on {i18n.join(names, 'en')}"
-            if exact and "." not in exact:  # a whole result says so: nothing was rounded off
-                ko, en = f"{ko}이고, 소수점까지 쓰면 {exact}.0", f"{en}; to one decimal it is {exact}.0"
-            return Reply("derived", f"{got} " + say(f"{ko}입니다.", f"{en}."), job.ref)
+            return Reply("derived", f"{got} " + say(f"{', '.join(names)} 기준입니다.", f"Based on {i18n.join(names, 'en')}."), job.ref)
     return None

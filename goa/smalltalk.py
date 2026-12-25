@@ -14,7 +14,7 @@ from .skills import Skill
 from .specskill import SpecSkill
 
 HELP_CHARS = 850      # what an answer to "what can you do?" takes at most
-_FILL = r"(?:아|어|음|저기|혹시|근데|그럼|그런데|goa|hey|hi|ok|okay|so|well|please|좀|너|넌|네가|니가|여기서|이거|이 ?앱|you)"
+_FILL = r"(?:[ㄱ-ㅎㅏ-ㅣ]+|아|어|음|저기|혹시|근데|그럼|그런데|goa|hey|hi|ok|okay|so|well|please|좀|너|넌|네가|니가|여기서|이거|이 ?앱|you)"
 _HELP = lazy(rf"^\W*(?:{_FILL}[\s,]+)*(?:(?:뭘|뭐|무엇을?|무슨 ?(?:일|걸?)을?|어떤 ?(?:일|걸|것)을?)\s*(?:할|도와|해 ?줄|처리할)\s*(?:수|줄)?\s*(?:있|주|알)?[가-힣 ]*"
                    r"|(?:도움말|사용법|기능|할 ?수 ?있는 ?(?:일|것|거))(?:을|를|이|은)?\s*(?:좀 )?(?:뭐야|뭐가 ?있어|알려 ?줘|보여 ?줘|알려 ?주세요)?|어떻게 (?:써|쓰는|사용)[가-힣 ]*"
                    r"|what (?:can|do|could) you (?:do|help(?: me)? with|handle|support)[a-z ]*|help(?: me)?|how do(?:es)? (?:i use you|you work|this work|it work)|what are you able to do|your features)\W*$")
@@ -23,6 +23,20 @@ _HELLO = lazy(r"^\W*(?:안녕(?:하세요|하십니까)?|반가워(?:요)?|반�
 _BYE = lazy(r"^\W*(?:잘 ?가|안녕히[가-힣 ]*|다음에 ?(?:봐|보자)|bye|goodbye|see you(?: later)?)\W*$")
 _SUMMARY = lazy(r"^\W*(?:(?:지금까지|여태|전체|현재|지금|이제|좀|내용|결과|상황|대화|이거|일|한|작업|값)(?:의|을|를|은)?\s*)*(?:요약|정리)\s?(?:좀 ?)?(?:해|부탁|하면|보여)?\s*(?:줘|주세요|줄래|봐|해)?(?:요)?\W*$"
                       r"|^\W*(?:please )?(?:summari[sz]e|sum up|recap|give me (?:a|the) (?:summary|recap)|summary)(?: (?:it|this|that|everything|the (?:work|results?|conversation)|so far|what (?:we|you) (?:have|did)[a-z ]*))?(?: please)?\W*$")
+
+
+_LAUGH = lazy(r"[ㅋㅎㅠㅜ]{2,}|\^\^+|[ㅋㅎ](?=\s|$)")
+_SUM_UP = lazy(r"^\W*(?:(?:이|그|저|지금|현재|방금|만든|아까|우리)\s+)*(?P<what>[^?？]{1,30}?)(?:을|를|의|은|는|도)?\s*(?:내용|결과|상황|값)?(?:을|를|만|도)?\s*(?:좀|간단히|간단하게|짧게|한 ?줄로|한번|한 ?번)?\s*(?:요약|정리)\s?(?:좀 ?)?(?:해|부탁|하면|본)?\s*(?:줘|주세요|줄래|봐|해)?(?:요)?\W*$")
+_SUM_UP_EN = lazy(r"^\W*(?:please |can you |could you )?(?:summari[sz]e|sum up|recap)(?: (?:the|this|that|my|our))? (?P<what>[a-z ]{2,30}?)(?: please| for me)?\W*$")
+
+
+def _calls(what: str, job: Job) -> bool:
+    """Whether `what` is the name of the work of `job` and nothing else."""
+    about = {*getattr(job.skill, "triggers", ()), *job.skill.title_on("", job.state).lower().split(), "작업", "업무", "일", "건"}
+    left = re.sub(r"(?:을|를|의)$", "", what.strip())
+    for w in sorted(about, key=len, reverse=True):
+        left = left.replace(w, " ")
+    return not left.strip()
 
 
 def _titles(skills: Sequence[Skill]) -> List[str]:
@@ -89,7 +103,7 @@ def summary(jobs: Sequence[Job], lang: str) -> str:
 
 def answer(text: str, skills: Sequence[Skill], jobs: Any, lang: str) -> Optional[Tuple[str, str]]:
     """(kind, answer), or None when `text` is about work. `jobs` is called only for a summary."""
-    t = " ".join(text.lower().split())
+    t = _LAUGH.sub(" ", " ".join(text.lower().split())).strip()
     if not t or len(t) > 80:
         return None
     say = _Words(lang)
@@ -97,6 +111,13 @@ def answer(text: str, skills: Sequence[Skill], jobs: Any, lang: str) -> Optional
         return "help", help_text(skills, lang)
     if _SUMMARY.match(t):
         return "summary", summary(jobs(), lang)
+    if _LAUGH.search(text) and not t:
+        return "talk", say("네, 더 바꾸거나 계산할 것이 있으면 말씀해 주세요.", "Sure. Tell me if there is more to change or work out.")
+    m = _SUM_UP.match(t) or _SUM_UP_EN.match(t)
+    if m and not re.search(r"\d", t):  # "이 견적 요약해줘": the work it calls by name, and no new piece of it
+        there = [j for j in jobs() if _calls(m.group("what"), j)]
+        if there:
+            return "summary", summary(there, lang)
     if _HELLO.match(t):
         return "talk", say("안녕하세요. 견적, 급여, 대출 같은 계산을 맡겨 주세요. ‘뭘 할 수 있어?’라고 물으면 할 수 있는 일을 보여 드립니다.",
                            "Hello! Hand me a quote, a payslip or a loan to work out. Ask “What can you do?” to see everything.")

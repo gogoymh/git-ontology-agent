@@ -342,6 +342,42 @@ def _difference(t: str, skill: Skill, base: State, now: Dict[str, Any], then: Di
                 f"The {label} goes {'up' if by > 0 else 'down'} by {size}{f' ({part})' if part else ''}.")]
 
 
+_MOVED = lazy(r"(?:왜|이유|어째서).{0,30}(?:바뀌|바뀐|달라|올랐|오른|늘었|늘어|줄었|줄어|내렸|내린|떨어|커졌|작아|변했|변한)|(?:바뀌|바뀐|달라|올랐|오른|늘었|늘어난|줄었|줄어든|내린|커진|작아진|변한).{0,12}(?:왜|이유|때문)"
+              r"|\bwhy\b.{0,40}\b(?:change[ds]?|go up|go down|went|increase[ds]?|decrease[ds]?|drop(?:ped)?|r[io]se|fall|fell|differ\w*)\b")
+
+
+def _why_moved(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
+    """"왜 합계가 바뀌었어?": the request that moved it last and the conditions that request changed."""
+    t, skill = text.lower(), job.skill
+    if not isinstance(skill, SpecSkill) or not _MOVED.search(t) or settled.CHANGE.search(re.sub(r"바뀌|내리|\bchanged?\b", " ", t)):
+        return None
+    state = _finish(skill, job.state.copy())
+    ids = [cid for cid in dict.fromkeys(s.cid for s in _spoken(t, skill, state))] or [c for c in skill.produces if state.get(c) is not None and state.get(c).type == DECISION and _number(state.get(c).value)][-1:]
+    if not ids:
+        return None
+    lines = _lines(repo, job.ref, _owned_ids(job))
+    out = []
+    for cid in ids[:MAX_JOBS]:
+        values = lines.get(cid) or []
+        label = state.get(cid).label or cid
+        if len(values) < 2:
+            out.append(say(f"{i18n.josa(label, '은/는')} 바뀐 적이 없습니다. 처음부터 {say.exact(skill, cid, state.get(cid).value)}입니다.",
+                           f"The {label} has not changed: it has been {say.exact(skill, cid, state.get(cid).value)} from the start."))
+            continue
+        old, new = values[-2], values[-1]
+        causes = [(k, v) for k, v in lines.items() if k not in skill.produces and len(v) > 1 and k != cid and v[-1].from_ == new.from_ or k not in skill.produces and k != cid and len(v) > 1 and v[-1].at == new.at]
+        because = ", ".join(f"{v[-1].label or k} {say.value(skill, k, v[-2].value)} → {say.value(skill, k, v[-1].value)}" for k, v in causes)
+        if not because:
+            later = [(k, v) for k, v in lines.items() if k in skill._items and len(v) > 1] if isinstance(skill, SpecSkill) else []
+            later.sort(key=lambda r: r[1][-1].at)
+            because = ", ".join(f"{v[-1].label or k} {say.value(skill, k, v[-2].value)} → {say.value(skill, k, v[-1].value)}" for k, v in later[-1:])
+            causes = later[-1:]
+        nth = say.nth(causes[0][1][-1].from_ if causes else new.from_)
+        out.append(say(f"{i18n.josa(label, '은/는')} {say.value(skill, cid, old.value)}에서 {i18n.josa(say.value(skill, cid, new.value), '으로/로')} 바뀌었습니다." + (f" {nth}에서 {because}으로 바꾼 것이 이유입니다." if because else f" {nth}에서 바꿨습니다."),
+                       f"The {label} went from {say.value(skill, cid, old.value)} to {say.value(skill, cid, new.value)}" + (f" because of {nth}: {because}." if because else f" in {nth}.")))
+    return " ".join(out)
+
+
 def _source(c: Claim, skill: Skill, say: _Words) -> str:
     if c.id in skill.produces:
         return ""
@@ -796,7 +832,7 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
     if not own:
         among = [j for j in among if settled.named(text, [j.skill], j.state)] or among
     say = _Words(lang)
-    for kind, read in (("history", lambda j: _nth_piece(text, j, say, repo)), ("history", lambda j: _changes(text, j, say, repo)),
+    for kind, read in (("history", lambda j: _nth_piece(text, j, say, repo)), ("why", lambda j: _why_moved(text, j, say, repo)), ("history", lambda j: _changes(text, j, say, repo)),
                        ("history", lambda j: _original(text, j, say, repo)), ("why", lambda j: _why(text, j, say)),
                        ("limit", lambda j: _limit(text, j, say)), ("compare", lambda j: _compare(text, j, say)),
                        ("what-if", lambda j: _what_if(text, j, say)), ("check", lambda j: _is_it(text, j, say)),

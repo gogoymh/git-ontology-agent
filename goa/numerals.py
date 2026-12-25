@@ -20,7 +20,7 @@ _TENS = {"열": 10, "스물": 20, "스무": 20, "서른": 30, "마흔": 40, "쉰
 _COUNTED = (r"개월|개|명|건|대|편|회|시간|주(?![가-힣]{2}|년|말|일|소|변|문|간|로)|인분|인승|층|세션|좌석|박스|세트|킬로|km")
 _NATIVE = lazy(rf"(?<![가-힣\d])([일이삼사오육칠팔구]?백)?((?:{'|'.join(_TENS)})?(?:{'|'.join(_ONES)})?)"
                      rf"(?=\s?(?:{_COUNTED}|살|달))")
-_SINO = lazy(r"(?:(?<![가-힣\d])|(?<=\d[만억]))[일이삼사오육칠팔구십백천만억]{1,24}(?:\s[일이삼사오육칠팔구십백천만]{2,20})?")
+_SINO = lazy(r"(?:(?<![가-힣\d])|(?<=\d[만억]))[일이삼사오육칠팔구십백천만억]{1,24}(?:\s(?:[일이삼사오육칠팔구십백천만]{2,20}|(?<![이일]\s)[십백천만]|[일이삼사오육칠팔구](?=\s?[십백천만]))){0,4}")
 _SINO_UNIT = lazy(rf"\s?(?:원|won|krw|달러|유로|퍼센트|프로(?![가-힣]{{2}})|%|㎡|년|일(?![가-힣]{{2}})|{_COUNTED})")
 _SINO_END = lazy(r"(?:으로|로|이고|이면|이라면|에서|까지|을|를|은|는|이야|입니다)?\s*(?:$|[\s,.;!?])")
 _VAGUE = lazy(r"(?<![가-힣])(?:(?:몇|수)\s?[십백천만억]+|(?:열|스물|서른|마흔|쉰|[이삼사오육칠팔구]?십)\s?몇)(?=\s?(?:원|"
@@ -71,6 +71,9 @@ def find(t: str) -> List[Word]:
         if t[max(0, m.start() - 2):m.start()].rstrip()[-1:].isdigit():  # "200 만": the scale of the digits before it
             continue
         unit = _SINO_UNIT.match(t, end)
+        if unit and " " in word and sino(word) is None:  # "만 오천 칠천원": no one number, and its end alone would be a wrong one
+            out.append(Word(m.start(), end, None, ""))
+            continue
         if not unit and " " in word:  # "이천 이사": only its first word may be one
             word = word.split(" ")[0]
             end = m.start() + len(word)
@@ -185,12 +188,20 @@ def _power(m: "re.Match[str]") -> str:
     return _written(x) if 1e-6 <= x <= LIMIT or not x else m.group()
 
 
+_DOTTED = lazy(r"(?<![\w.,])[1-9]\d{0,2}(?:\.\d{3}){1,4}(?=\s?(?:원|won\b|krw\b))|(?<=₩)[1-9]\d{0,2}(?:\.\d{3}){1,4}(?![\d.])", re.IGNORECASE)
+
+
+def dotted(text: str) -> List[str]:
+    """The amounts of won written with a dot between thousands ("16.000원"): won have no fraction, so nothing else is meant."""
+    return [m.group() for m in _DOTTED.finditer(text)]
+
+
 def digits(text: str) -> str:
     """`text` with the numbers no single run of digits and one scale word writes as plain digits: "3천5백원" is "3500원",
     "한 다스" is "12개" and "1e3" is "1000". One this cannot be sure of stays as it is written."""
     if not re.search(r"\d", text) and not re.search(r"다스|타스|dozen", text, re.IGNORECASE):
         return text
-    out = _POWER.sub(_power, text)
+    out = _DOTTED.sub(lambda m: m.group().replace(".", ","), _POWER.sub(_power, text))
     if re.search(r"다스|타스|dozen", out, re.IGNORECASE):
         out = _DOZEN_EN.sub(_dozen, _DOZEN.sub(_dozen, out))
     return _MIXED.sub(_mixed, out) if re.search(r"\d\s?[십백천만억조]", out) else out

@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -721,11 +721,12 @@ class Agent:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
         pay = next((s for s in self.skills if s.name == "payroll"), None)
         got = unplaced.prepare(text, self.lang, lambda t: pay is not None and (pay.owns(t) or self.repo.read_state("main").get("payroll.base") is not None))
-        self._notices += got.notices
-        if got.text == text:
+        put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
+        self._notices += got.notices + typed
+        if put == text:
             return text
-        _log.info("read as: %s", got.text)
-        return Message(got.text, whole(text), getattr(text, "redacted", False))
+        _log.info("read as: %s", put)
+        return Message(put, whole(text), getattr(text, "redacted", False))
 
     def _intake_notices(self, taken: Taken) -> List[str]:
         """What the user is told about how the message was taken: a key was masked, or only its first part is read."""

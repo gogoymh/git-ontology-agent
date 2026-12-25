@@ -65,6 +65,7 @@ Built-in specs live in goa/specs/*.json; GOA_SPECS adds folders of the user's ow
 """
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
@@ -823,9 +824,15 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tup
     hits = [h for h in hits if not any(n.start < h[1] and h[0] < n.end for n in every)]
     marks = sorted({(n.start, n.end) for n in every} | {(h[0], h[1]) for h in hits})
     cands = []  # (rank, gap, number index, input id)
+    starts, longest = [h[0] for h in hits], max((h[1] - h[0] for h in hits), default=0)
     for ni, num in enumerate(nums):
         s, e = num.start, num.end
-        for ks, ke, cid, unit in hits:
+        # what stands past the next number or keyword on either side can not be meant: only those near are looked at
+        at = bisect.bisect_left(marks, (e, 0))
+        after = min((b for _, b in marks[at:at + 1]), default=len(t))
+        at = bisect.bisect_left(marks, (s, 0))
+        before = max((a for a, b in marks[max(0, at - 2):at] if b <= s), default=0)
+        for ks, ke, cid, unit in hits[bisect.bisect_left(starts, before - longest):bisect.bisect_right(starts, after)]:
             if ks >= e:
                 gap_s, gap_e = e, ks
             elif ke <= s and not unit:
