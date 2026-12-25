@@ -12,7 +12,7 @@
     {"id": "bus.empty", "type": "Finding", "label": {"en": "empty seats", "ko": "빈 좌석"}, "depends_on": ["bus.count", "bus.seats", "bus.riders"], "value": {"sub": [{"mul": [{"ref": "bus.count"}, {"ref": "bus.seats"}]}, {"ref": "bus.riders"}]}},
     {"id": "bus.cost", "type": "Finding", "label": {"en": "charter cost", "ko": "대절 비용"}, "depends_on": ["bus.count", "bus.fare"], "value": {"mul": [{"ref": "bus.count"}, {"ref": "bus.fare"}]}},
     {"id": "bus.per_rider", "type": "Finding", "label": {"en": "cost per rider", "ko": "1인당 비용"}, "depends_on": ["bus.cost", "bus.riders"], "value": {"round": {"div": [{"ref": "bus.cost"}, {"ref": "bus.riders"}]}}},
-    {"id": "bus.plan", "type": "Decision", "label": {"en": "dispatch plan", "ko": "배차 계획"}, "depends_on": ["bus.count", "bus.riders", "bus.cost", "bus.per_rider"], "value": {"format": "{n} buses for {r} riders, ₩{c} (₩{p} each)", "args": {"n": {"ref": "bus.count"}, "r": {"ref": "bus.riders"}, "c": {"ref": "bus.cost"}, "p": {"ref": "bus.per_rider"}}}}
+    {"id": "bus.plan", "type": "Decision", "label": {"en": "dispatch plan", "ko": "배차 계획"}, "depends_on": ["bus.count", "bus.riders", "bus.cost", "bus.per_rider"], "value": {"format": {"en": "{n} buses for {r} riders, ₩{c} (₩{p} each)", "ko": "{r}명에 버스 {n}대, ₩{c}(1인당 ₩{p})"}, "args": {"n": {"ref": "bus.count"}, "r": {"ref": "bus.riders"}, "c": {"ref": "bus.cost"}, "p": {"ref": "bus.per_rider"}}}}
   ],
   "examples": [
     {"text": "버스 배차: 61명, 45인승, 요금 70만원", "lang": "ko", "expect": {"bus.riders": 61, "bus.seats": 45, "bus.fare": 700000}},

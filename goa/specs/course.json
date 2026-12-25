@@ -5,7 +5,7 @@
   "inputs": [
     {"id": "course.hours", "type": "Constraint", "label": {"en": "total hours", "ko": "총 교육 시간"}, "default": 24, "parse": "number", "keywords": ["hours", "hour", "시간"], "min": 1, "max": 2000},
     {"id": "course.learners", "type": "Constraint", "label": {"en": "learners", "ko": "수강생"}, "default": 18, "parse": "number", "keywords": ["learners", "students", "명", "수강생"], "min": 1, "max": 10000},
-    {"id": "course.format", "type": "Assumption", "label": {"en": "format", "ko": "수업 방식"}, "default": "Hybrid", "parse": "choice", "options": ["Hybrid", "Online", "Classroom"]}
+    {"id": "course.format", "type": "Assumption", "label": {"en": "format", "ko": "수업 방식"}, "default": "Hybrid", "parse": "choice", "options": ["Hybrid", "Online", "Classroom"], "option_names": {"ko": {"Hybrid": "혼합", "Online": "온라인", "Classroom": "대면"}}}
   ],
   "claims": [
     {"id": "course.session_hours", "type": "Finding", "label": {"en": "hours per session", "ko": "회차당 시간"}, "depends_on": ["course.format"], "value": {"lookup": {"ref": "course.format"}, "table": {"Hybrid": 3, "Online": 2, "Classroom": 4}, "default": 3}},
@@ -13,7 +13,7 @@
     {"id": "course.groups", "type": "Finding", "label": {"en": "groups", "ko": "분반 수"}, "depends_on": ["course.learners"], "value": {"ceil": {"div": [{"ref": "course.learners"}, 12]}}},
     {"id": "course.teaching", "type": "Finding", "label": {"en": "teaching hours", "ko": "강의 시수"}, "depends_on": ["course.hours", "course.groups"], "value": {"mul": [{"ref": "course.hours"}, {"ref": "course.groups"}]}},
     {"id": "course.assistants", "type": "Finding", "label": {"en": "assistants", "ko": "조교"}, "depends_on": ["course.learners"], "value": {"ceil": {"div": [{"ref": "course.learners"}, 20]}}},
-    {"id": "course.plan", "type": "Decision", "label": {"en": "course plan", "ko": "과정안"}, "depends_on": ["course.sessions", "course.format", "course.groups", "course.teaching"], "value": {"format": "{s} {f} sessions in {g} groups, {h} teaching hours", "args": {"s": {"ref": "course.sessions"}, "f": {"ref": "course.format"}, "g": {"ref": "course.groups"}, "h": {"ref": "course.teaching"}}}}
+    {"id": "course.plan", "type": "Decision", "label": {"en": "course plan", "ko": "과정안"}, "depends_on": ["course.sessions", "course.format", "course.groups", "course.teaching"], "value": {"format": {"en": "{s} {f} sessions in {g} groups, {h} teaching hours", "ko": "{f} 수업 {s}회, {g}개 반, 강의 {h}시간"}, "args": {"s": {"ref": "course.sessions"}, "f": {"ref": "course.format"}, "g": {"ref": "course.groups"}, "h": {"ref": "course.teaching"}}}}
   ],
   "examples": [
     {"text": "교육 과정 설계: 30시간, 수강생 25명", "lang": "ko", "expect": {"course.hours": 30, "course.learners": 25}},

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from . import log
+from .intake import SECRET_PATTERNS, redact
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, REQUEST,
                        SUPERSEDED, Claim, State, _wildcards, same_value)
 
@@ -598,21 +599,10 @@ def sanitize_external_input(text: str, source: str = "external") -> Dict[str, An
 
 # --- Secret Scanning & Redaction (Git & Logs) --------------------------------
 
-_SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
-    ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
-    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
-    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-    ("generic_secret_assign", re.compile(r"(?i)\b(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|PASSWORD)\s*=\s*['\"]?([A-Za-z0-9_./+=-]{12,})['\"]?")),
-)
-
-
 def scan_secrets(text: str) -> List[Dict[str, str]]:
     """Return list of secret findings detected in `text` without exposing the secret value."""
     findings: List[Dict[str, str]] = []
-    for kind, pat in _SECRET_PATTERNS:
+    for kind, pat in SECRET_PATTERNS:
         for m in pat.finditer(text or ""):
             findings.append({"kind": kind, "preview": m.group(0)[:6] + "…[REDACTED]"})
     return findings
@@ -620,19 +610,13 @@ def scan_secrets(text: str) -> List[Dict[str, str]]:
 
 def redact_secrets(text: str) -> str:
     """Redact known secret patterns from log lines or messages."""
-    out = text or ""
-    for kind, pat in _SECRET_PATTERNS:
-        if kind == "generic_secret_assign":
-            out = pat.sub(lambda m: m.group(0).replace(m.group(1), "[REDACTED]"), out)
-        else:
-            out = pat.sub("[REDACTED_SECRET]", out)
-    return out
+    return redact(text)
 
 
 def redact_value_secrets(val: Any) -> Any:
     """Recursively redact secret strings inside str, list, tuple, and dict values."""
     if isinstance(val, str):
-        return redact_secrets(val) if scan_secrets(val) else val
+        return redact(val)
     if isinstance(val, list):
         return [redact_value_secrets(item) for item in val]
     if isinstance(val, tuple):
@@ -651,6 +635,7 @@ def redact_claim_secrets(claim: Claim) -> Claim:
     claim.prev = redact_value_secrets(claim.prev)
     if claim.alternatives:
         claim.alternatives = [redact_value_secrets(alt) for alt in claim.alternatives]
+    claim.label, claim.source_ref = redact(claim.label), redact(claim.source_ref)
     return claim
 
 

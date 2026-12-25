@@ -64,7 +64,7 @@
     "Korea",
     "Japan",
     "USA"
-   ]
+   ], "option_names": {"ko": {"Korea": "한국", "Japan": "일본", "USA": "미국"}}
   }
  ],
  "claims": [
@@ -194,7 +194,7 @@
     "launch.marketing"
    ],
    "value": {
-    "format": "{m}: ₩{r} revenue, ₩{t} tax, ₩{k} marketing",
+    "format": {"en": "{m}: ₩{r} revenue, ₩{t} tax, ₩{k} marketing", "ko": "{m}: 매출 ₩{r}, 세금 ₩{t}, 마케팅 ₩{k}"},
     "args": {
      "m": {
       "ref": "launch.market"

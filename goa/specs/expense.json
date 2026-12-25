@@ -147,7 +147,7 @@
     "expense.transport"
    ],
    "value": {
-    "format": "Attach receipts for ₩{m} meals and ₩{t} transport",
+    "format": {"en": "Attach receipts for ₩{m} meals and ₩{t} transport", "ko": "식비 ₩{m}, 교통비 ₩{t} 영수증 첨부"},
     "args": {
      "m": {
       "ref": "expense.meals"
@@ -181,8 +181,8 @@
        }
       ]
      },
-     "team lead approves",
-     "finance must approve"
+     {"en": "team lead approves", "ko": "팀장 결재"},
+     {"en": "finance must approve", "ko": "재무팀 결재 필요"}
     ]
    }
   },
@@ -199,7 +199,7 @@
     "expense.approval"
    ],
    "value": {
-    "format": "₩{t} spent, ₩{c} reimbursed; {a}",
+    "format": {"en": "₩{t} spent, ₩{c} reimbursed; {a}", "ko": "사용 ₩{t}, 정산 ₩{c}, {a}"},
     "args": {
      "t": {
       "ref": "expense.total"

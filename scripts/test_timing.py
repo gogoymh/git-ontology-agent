@@ -14,7 +14,11 @@ Two limits apply to each module:
     python scripts/test_timing.py                 # limit 30 s per module, plus the budgets
     python scripts/test_timing.py --limit 5 --top 10
     python scripts/test_timing.py --module tests.test_benchmark
+    python scripts/test_timing.py --jobs 4        # four modules at a time, each in its own process
     python scripts/test_timing.py --limit 1000 --record-budgets
+
+With --jobs N, each module runs in a process of its own, N at a time, the one with the largest budget first.
+The limits stay per module: each process measures its own wall clock and CPU time, its children included.
 
 Exit status: 0 when every test passes and every module is under both limits, 1 otherwise.
 """
@@ -22,10 +26,13 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,6 +85,64 @@ def group_by_module(suite):
     return groups
 
 
+def run_modules(groups):
+    """(tests run, [(seconds, module, tests, cpu)], failures, errors, printed report) of `groups` in this process."""
+    result = unittest.TextTestResult(unittest.runner._WritelnDecorator(sys.stderr), True, 0)
+    timings = []
+    result.startTestRun()
+    for mod, tests in groups.items():
+        t0, c0 = time.perf_counter(), _cpu()
+        unittest.TestSuite(tests).run(result)  # a top-level run: tears down this module's fixtures itself
+        result._previousTestClass = None  # so the next module does not tear them down a second time
+        result._moduleSetUpFailed = False
+        timings.append((time.perf_counter() - t0, mod, len(tests), _cpu() - c0))
+    result.stopTestRun()
+    result.printErrors()
+    return (result.testsRun, timings, [t.id() for t, _ in result.failures], [t.id() for t, _ in result.errors],
+            not result.wasSuccessful())
+
+
+def run_parallel(groups, jobs, top, budgets):
+    """The same as `run_modules`, each module in a process of its own and `jobs` of them at a time."""
+    def one(mod):
+        with tempfile.TemporaryDirectory(prefix="test-timing-") as tmp:
+            report = os.path.join(tmp, "report.json")
+            done = subprocess.run([sys.executable, os.path.abspath(__file__), "--worker", report, "--top", top,
+                                   "--module", mod], cwd=os.getcwd(), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            text = done.stdout.decode("utf-8", "replace")
+            try:
+                with open(report, encoding="utf-8") as f:
+                    ran, timings, failures, errors, failed = json.load(f)
+            except (OSError, ValueError):  # the process died: that is a failure of the module, never a pass
+                text += "\n%s: the test process ended with status %s and no report\n" % (mod, done.returncode)
+                ran, timings, failures, errors, failed = 0, [(0.0, mod, 0, 0.0)], [], [mod], True
+            return ran, timings, failures, errors, failed, text
+
+    order = sorted(groups, key=lambda m: -(budgets or {}).get(m, 0))  # the long ones first, so none is left at the end
+    ran, timings, failures, errors, failed = 0, [], [], [], False
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for n, times, fails, errs, bad, text in pool.map(one, order):
+            ran, failed = ran + n, failed or bad
+            timings += [tuple(t) for t in times]
+            failures += fails
+            errors += errs
+            if bad:
+                print(text, file=sys.stderr)
+    return ran, timings, failures, errors, failed
+
+
+def worker(report, top, mod):
+    """Run one module and write what `run_modules` returns as JSON: the process behind --jobs."""
+    if top not in sys.path:
+        sys.path.insert(0, top)
+    groups = group_by_module(unittest.defaultTestLoader.loadTestsFromName(mod))
+    out = run_modules(OrderedDict([(mod, [t for tests in groups.values() for t in tests])]))
+    with open(report, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+    return 1 if out[-1] else 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--limit", type=float, default=DEFAULT_LIMIT, help="seconds allowed per test module (default: %(default)s)")
@@ -87,9 +152,16 @@ def main(argv=None):
     p.add_argument("--budgets", default=None, help="per-module CPU budget table (default: <top>/%s)" % BUDGETS)
     p.add_argument("--record-budgets", action="store_true", help="write the budget table from this run's CPU times")
     p.add_argument("--show", type=int, default=5, help="how many of the slowest modules to list (default: 5)")
+    p.add_argument("--jobs", type=int, default=1, help="modules to run at a time, each in its own process "
+                   "(default: 1, all in this process)")
+    p.add_argument("--worker", default="", metavar="REPORT", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.jobs < 1:
+        p.error("--jobs must be 1 or more")
 
     top = str(Path(args.top).resolve())
+    if args.worker:
+        return worker(args.worker, top, args.module[0])
     if top not in sys.path:
         sys.path.insert(0, top)
     start = Path(args.start)
@@ -116,25 +188,18 @@ def main(argv=None):
                   file=sys.stderr)
             return 1
 
-    result = unittest.TextTestResult(unittest.runner._WritelnDecorator(sys.stderr), True, 0)
-    timings = []
     t_all = time.perf_counter()
-    result.startTestRun()
-    for mod, tests in groups.items():
-        t0, c0 = time.perf_counter(), _cpu()
-        unittest.TestSuite(tests).run(result)  # a top-level run: tears down this module's fixtures itself
-        result._previousTestClass = None  # so the next module does not tear them down a second time
-        result._moduleSetUpFailed = False
-        timings.append((time.perf_counter() - t0, mod, len(tests), _cpu() - c0))
-    result.stopTestRun()
+    if args.jobs > 1:
+        ran, timings, failures, errors, failed = run_parallel(groups, args.jobs, top, budgets)
+    else:
+        ran, timings, failures, errors, failed = run_modules(groups)
     total = time.perf_counter() - t_all
 
-    result.printErrors()
     timings.sort(reverse=True)
     slow = [t for t in timings if t[0] > args.limit]
     over_budget = [t for t in timings if budgets is not None and t[1] in budgets and t[3] > budgets[t[1]]]
     print("test_timing: %d tests in %d modules, %.1fs total, limit %.1fs per module (wall clock; cpu includes child processes)%s"
-          % (result.testsRun, len(timings), total, args.limit,
+          % (ran, len(timings), total, args.limit,
              "; cpu budgets from %s" % budgets_path.name if budgets is not None else ""), file=sys.stderr)
     flagged = {t[1] for t in slow + over_budget}
     for secs, mod, n, cpu in [t for i, t in enumerate(timings) if i < args.show or t[1] in flagged]:
@@ -144,9 +209,9 @@ def main(argv=None):
         print("  %6.2fs  %s (%d tests, cpu %.2fs)%s" % (secs, mod, n, cpu, mark), file=sys.stderr)
 
     ok = True
-    if not result.wasSuccessful():
-        failed = ", ".join(test.id() for test, _ in result.failures + result.errors)
-        print("test_timing: FAILED (failures=%d, errors=%d): %s" % (len(result.failures), len(result.errors), failed),
+    if failed:
+        print("test_timing: FAILED (failures=%d, errors=%d): %s" % (
+            len(failures), len(errors), ", ".join(failures + errors)),
               file=sys.stderr)
         ok = False
     if slow:

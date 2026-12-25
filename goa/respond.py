@@ -294,7 +294,7 @@ class Responder:
                 s += f" {i18n.josa(redo, '을/를')} 다시 찾고 있습니다."
             if work:
                 s += f" 지금 {i18n.josa(work, '을/를')} 진행하는 중입니다."
-            return s.strip()
+            return (f"{f['undone']} 요청의 정정을 되돌렸습니다. {s}" if f.get("undone") else s).strip()
         s = " ".join([f"Changed {_the(l)} to {n}." for l, o, n in ch] + added
                      + [_cap(f"{_the(l)} is already {v}.") for l, v in same])
         redo = _the(*f.get("redoing") or [])
@@ -304,7 +304,7 @@ class Responder:
             s += f" Redoing {redo}."
         if work:
             s += f" Still working on {_the(*f['working_on'])}."
-        return s.strip()
+        return (f"I took back the correction in your {f['undone']} request. {s}" if f.get("undone") else s).strip()
 
     def _independent(self, f, ko):
         ans = " ".join(f"{i18n.josa(l, '은/는')} {v}입니다." if ko else f"{l} is {v}." for l, v in f["answer"])
@@ -622,8 +622,15 @@ class Responder:
 
     def _final(self, f, ko):
         picked = self._picked(f, ko)
-        out = self._final_body(f, ko)
+        out = " ".join(p for p in (self._final_body(f, ko), self._defaults(f, ko)) if p)
         return f"{picked} {out}" if picked else out
+
+    def _defaults(self, f, ko) -> str:
+        """The inputs nobody set, in one line: the result stands on them."""
+        rows = ", ".join(f"{label} {v}" for label, v in f.get("defaults") or [])
+        if not rows:
+            return ""
+        return f"말씀하지 않은 항목은 기본값으로 계산했습니다: {rows}." if ko else f"You did not set these, so I used the defaults: {rows}."
 
     def _created_missions_sentence(self, f, ko: bool) -> str:
         created = f.get("created_missions") or []

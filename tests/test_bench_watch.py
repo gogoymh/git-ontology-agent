@@ -24,6 +24,20 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import bench_watch  # noqa: E402
 
 
+_env = mock.patch.dict(os.environ)
+
+
+def setUpModule():
+    """A session of the app names its own work branch in PRECONQUER_*: these repositories have another one."""
+    _env.start()
+    for name in [k for k in os.environ if k.startswith("PRECONQUER_")]:
+        del os.environ[name]
+
+
+def tearDownModule():
+    _env.stop()
+
+
 def sh(cwd, *args):
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
