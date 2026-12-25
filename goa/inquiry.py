@@ -121,10 +121,11 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     if known is None or known.get(skill.name, (None,))[0] is not skill:
         ids = [c.id for c in state if c.type not in (REQUEST, PROGRESS) and "#" not in c.id and skill.names(c.id)]
         rows = [(n.lower().strip(), cid) for cid in ids for n in skill.names(cid)]
+        parts_of = skill.part_names() if isinstance(skill, SpecSkill) else {}
         if known is not None:
-            known[skill.name] = (skill, rows, ids)
+            known[skill.name] = (skill, rows, ids, parts_of)
     else:
-        rows, ids = known[skill.name][1:]
+        rows, ids, parts_of = known[skill.name][1:]
     out: List[Said] = []
     left = t
 
@@ -144,7 +145,7 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     for name in sorted(by_name, key=lambda n: (-len(n), n)):
         take(name, by_name[name])
     if isinstance(skill, SpecSkill):
-        for word, cid in skill.part_names().items():
+        for word, cid in parts_of.items():
             if cid in ids:
                 take(word, [cid])
     # parts of names: results only (an input's short names are its keywords), a decision before a finding

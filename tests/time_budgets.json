@@ -83,6 +83,7 @@
   "tests.test_openrouter_fixes": 4.0,
   "tests.test_own_formulas": 12.0,
   "tests.test_pack_write": 17.0,
+  "tests.test_packed_commits": 5.0,
   "tests.test_pick_replies": 4.0,
   "tests.test_plain_words": 20.0,
   "tests.test_preference_supplement": 6.0,

@@ -76,7 +76,7 @@ import os
 import re
 import sys
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 try:
     from re import _constants as _sre, _parser as _sre_parse  # Python 3.11+

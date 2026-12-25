@@ -746,7 +746,7 @@ class Agent:
             if self.pending:
                 return [raw]
             open_ = self.open_tasks()
-            if not open_ and self.repo.read_state("main").held():
+            if not open_ and self._held("main")[1].held():
                 return [raw]
         if self.offline and listing.begins(raw, self.skills):
             return [raw]
@@ -1770,7 +1770,7 @@ class Agent:
         Each conflict asked about is a neutral choice: k1 picks neither value, k2 the earlier, k3 the later.
         A pick at the relation threshold or above settles it on a new req/<n> branch; a pick below it asks
         again and changes nothing. None when the message picks nothing: it is a request of its own."""
-        held = self.repo.read_state("main").held()
+        held = self._held("main")[1].held()
         if not held:
             return None
         questions: Dict[str, Any] = {}
@@ -3131,9 +3131,9 @@ class Agent:
         later answer went to the same request or a newer one (the reply was handled)."""
         later = 0
         # requests taken beside a waiting question are no reply to it
-        asides = {tr["Request"] for tr in (_trailers(body) for _, body in answered) if tr.get("Aside")}
-        for sha, body in answered:
-            tr = _trailers(body)
+        said = [(sha, _trailers(body)) for sha, body in answered]
+        asides = {tr["Request"] for _, tr in said if tr.get("Aside")}
+        for sha, tr in said:
             nums = [_req_num(r.strip()) for r in tr.get("Request", "").split(",") if r.strip() not in asides]
             n = max(nums, default=0)
             if tr.get("Clarify") and n:
