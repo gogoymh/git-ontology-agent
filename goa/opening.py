@@ -59,9 +59,9 @@ def _alone(skill: Any, t: str) -> bool:
     if not words or len(words) > 6:
         return False
     if t.isascii():
-        return not re.search(r"\b(?:i|we|he|she|they|it|my|is|are|am|the .* (?:is|are))\b", t)
+        return not re.search(r"\b(?:i|we|he|she|they|it|my|me|us|him|her|them|is|are|am|was|were|has|had|makes?|feels?|looks?|sounds?|seems?|the .* (?:is|are))\b", t)
     last = words[-1]
-    ends = re.search(r"(?:다|요|어|아|야|네|지|해|까|죠|음|서|고|면|데|군|래|냐|니)$", last) and not any(last.endswith(w) for w in (*getattr(skill, "triggers", ()), "출장", "여행", "예산안", "보고서", "순서"))
+    ends = re.search(r"(?:다|요|어|아|야|네|지|해|까|죠|음|서|고|면|데|군|래|냐|니|워|돼|겨|쳐|져|려|써)$", last) and not any(last.endswith(w) for w in (*getattr(skill, "triggers", ()), "출장", "여행", "예산안", "보고서", "순서"))
     return not ends
 
 

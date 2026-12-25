@@ -14,7 +14,7 @@ from .calculator import Answer, _full, _n, _re
 
 MAX_DEGREE = 4      # while folding; what is left has to be of the second degree or less
 _SIDE = r"[\d.,\s+\-−*×/÷^²()a-z]{1,120}"
-_TAIL = (r"(?:을|를|의)?\s*(?:(?:방정식(?:을|를)?|식(?:을|를)?)\s*)?(?:(?:이면|면|이라면|일 ?때|에서)\s*,?\s*)?(?:[a-z]\s*(?:의\s*)?(?:값|해|근)?\s*(?:은|는|이|가|을|를)?\s*)?"
+_TAIL = (r"(?:을|를|의)?\s*(?:(?:방정식(?:을|를)?|식(?:을|를)?)\s*)?(?:(?:이면|면|이라면|일 ?때|에서)\s*,?\s*)?(?:(?<![\da-z)])[a-z]\s*(?=[의값해근은는이가을를])(?:의\s*)?(?:값|해|근)?\s*(?:은|는|이|가|을|를)?\s*)?"
          r"(?:(?:해|근|답|값)(?:은|는|이|가|을|를)?\s*)?(?:(?:좀\s*)?(?:풀어|풀이|구해|계산해|알려|얼마|몇|뭐|무엇)[가-힣 ]{0,10})?")
 _TOO_HARD = Answer("미지수가 하나이고 분모나 지수에 없는 이차 이하의 방정식만 풀 수 있습니다.",
                    "I can only solve equations in one unknown, up to the second degree, with the unknown in no denominator or exponent.")

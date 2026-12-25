@@ -325,6 +325,13 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Answer in Korean" | the rest of this conversation is in Korean; every number stays |
 | "The door code is 4417", then "What is the door code?" | kept as a claim of this conversation, with the request it came from |
 | Two jobs in one message | each runs on its own branch with its own values |
+| "If the quantity is 100 or more, give a 10% discount", then "Change the quantity to 100" | the rule is a claim: 10% off at 100, back to none below it; "What if the quantity were 100?" follows it too |
+| "Round the unit price to the nearest 1,000", "How many units do I need for the total to be at least 500,000?" | stored rounded; 31, with what 30 would give |
+| "Delete the quote", then "Undo that" | the work leaves `main` and comes back; its commits stay |
+| "Quote for Acme: 10 units at 10,000 won each", then "What is the total of the Acme quote?" | a piece of work is called by the name you gave it |
+| A pasted mail: "> Change the quantity to 50" | pasted text is no order: it says what the mail asks for and waits for "Apply it" |
+| "We might change the quantity to 30 later", "My payroll was late this month" | no value is stored and no work is made up for something only mentioned |
+| "What is the margin if I buy at 3000 and sell at 10000?", "Solve 2x + 5 = 17", "What time is it in London when it is 9 am in Seoul on 2026-07-01?" | 70%; x = 6; 1:00 AM, summer time included |
 
 **Lists of named items** · each item has claims of its own, so changing one recomputes that item and the totals only
 
@@ -340,6 +347,9 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Delay build by 2 days", "Do build and test at the same time", "It must be finished by 2027-01-27" | moves what comes after; overlaps the two; holds back a change that would end later |
 | "When do we have to start to finish by 2027-01-29?", "What are we doing on January 8?" | the latest first day; the stage of that day |
 | "Scores: Kim 80, Lee 90, Park 70", "Stock: apples 10, pears 5", "Budget: income 3000000, rent 500000, food 400000" | "Who is first?" answers Lee; "Sold 3 apples" leaves 7; ₩2,100,000 left. Votes, grades, weighted averages, cash flow and vendor scorecards work the same way |
+| "Recipe for 4: flour 200 g, sugar 100 g, eggs 2", then "Make it for 6" | 300 g, 150 g and 3 eggs |
+| "Expenses: lunch 12000, taxi 8500", then "The budget is 30000" | 9,500 left, worked out again with every change |
+| "Agenda: budget 20 minutes, hiring 30 minutes", "Subscriptions: Netflix 17000, YouTube 14900", "Portfolio: stocks 6000000, bonds 3000000, cash 1000000" | "If we start at 10 am, when does it end?" answers 10:50; ₩382,800 a year; 60%, 30% and 10%. Risks, rosters, goals, cost sheets, unit prices and checklists work the same way |
 | "To-do: write the report, send the mail", then "Write the report is done" | a to-do list for this conversation; done is a commit |
 
 A conversation whose Git files got damaged opens at its newest readable state, puts the damaged files aside and tells you which requests were lost.
@@ -356,6 +366,7 @@ goa demo --delay 0                            # no pauses between turns (default
 goa login claude                              # sign in with your Claude plan (or: goa login codex)
 goa                                           # the terminal UI: talk to it while it works
 goa ask "Plan my Busan business trip next week"   # one shot for scripts; --json for JSON lines
+goa ask --verbose "Quote: 20 units at 15,000 won each"   # every step; without it only the start, long steps and the result
 goa log                                       # the conversation as a git graph
 goa state                                     # inspect ontology claims, branches, and policy
 goa resume                                    # earlier conversations; goa resume 1 reopens the newest
@@ -389,7 +400,7 @@ goa tools --check-specs ~/my-specs                            # does each spec r
 
 Give a spec `examples` and it grades itself: `{"text": "행사 60명, 예산 200만원", "lang": "ko", "expect": {"event.guests": 60, "event.budget": 2000000}}` must read exactly those inputs and nothing else (add `"mentions": true` to require the spec notices the text). `goa tools --check-specs` prints the spec, the example, and got vs. expected for every mismatch. Numbers like `2,000,000`, `200만`, `2m` or `15k` bind one-to-one to the nearest keyword in the same clause; unit words (`원`, `won`, `명`, `%`) bind only to the number right before them. The test suite also grades every spec automatically: changing any one input recomputes exactly its transitive `depends_on` closure.
 
-Thirty-eight built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, expense report, office move, product launch, customer onboarding, quote/invoice, loan repayment, meal plan, subscription break-even, inventory reorder, training course, household move, ad budget split, payroll, content schedule, bus charter, savings goal, room painting, profit and loss, depreciation, ROI, pricing, BMI, fuel cost, NPV, savings deposits, customer lifetime value, deposit-to-rent conversion, meeting cost, freelance withholding, card installments, conversion rate, travel time and staffing. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
+Fifty-seven built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, expense report, office move, product launch, customer onboarding, quote/invoice, loan repayment, meal plan, subscription break-even, inventory reorder, training course, household move, ad budget split, payroll, content schedule, bus charter, savings goal, room painting, profit and loss, depreciation, ROI, pricing, BMI, fuel cost, NPV, savings deposits, customer lifetime value, deposit-to-rent conversion, meeting cost, freelance withholding, card installments, conversion rate, travel time, staffing, severance pay, electricity bill, stock profit, brokerage fee, capital gain, tiles, basal metabolic rate, refund, overtime pay, weekly holiday pay, server cost, ad results, A/B test, average order value, rental yield, import duty, concrete, reading plan and uptime. Those that simplify a legal formula, such as severance pay, say so in the answer. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
 
 A claim's `value` can compute with `sum`, `sub`, `mul`, `div`, `min`, `max`, `ceil`, `round` and `pow` (`{"ceil": {"div": [61, 45]}}` is 2). Give a number input `min` and `max`, and `"currency": "KRW"` for money: a value outside them, `1/2` or `$250` is never replaced by the default. The answer says why it was not used, and the request stays open until you give another one. A division by zero or a non-finite result is never confirmed.
 

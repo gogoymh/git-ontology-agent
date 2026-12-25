@@ -95,6 +95,8 @@ def name_in(text: str, skill: Skill) -> str:
     """Whose piece of work a message begins: "A사" of "A사 견적: 수량 10개"; "" when it names nobody."""
     for w in sorted(getattr(skill, "triggers", ()), key=len, reverse=True):
         m = w in text.lower() and re.match(rf"^\W*(?P<name>[^\s:：,.\d][^\s:：,.]{{0,20}}(?:\s[^\s:：,.]{{1,20}})?)(?:의|용)?\s+{re.escape(w)}(?:서|표)?(?:\s?(?:계산|작성))?\s*[:：]", text, re.IGNORECASE)
+        if not m and w in text.lower() and w.isascii():
+            m = re.match(rf"^\W*(?:(?:an?|the|new)\s)?{re.escape(w)}\s+for\s+(?P<name>[^\s:,.\d][^\s:,.]{{0,20}}(?:\s[^\s:,.]{{1,20}})?)\s*:", text, re.IGNORECASE)   # "Quote for Acme: 10 units"
         if m:
             name = m.group("name").strip()
             own = " ".join([*getattr(skill, "_mention_words", ()), *(str(v).lower() for v in skill.spec["title"].values())]) if isinstance(skill.spec.get("title"), dict) else ""
