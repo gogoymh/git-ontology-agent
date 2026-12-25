@@ -804,7 +804,7 @@ def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill
         tr = trailers(body)
         req = tr.get("Request", "")
         if tr.get("Undoes"):
-            undone.add(tr["Undoes"])
+            undone.update(x.strip() for x in tr["Undoes"].split(","))
             return None
         if not req or req in undone or opening and not tr.get("Corrects"):
             return None

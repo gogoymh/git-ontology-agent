@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, log, negation, notes, ownformula, settled, smalltalk, tables, todo
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, log, negation, notes, ownformula, plans, settled, smalltalk, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -133,6 +133,11 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = todo.answer(a, text, n)
     if got is not None:
         return got
+    got = plans.answer(a, text, n)
+    if got is not None:
+        return got
+    if history.times_asked(text):
+        return _back_times(a, text, n, history.times_asked(text))
     if history.first_asked(text):
         got = _back_to_first(a, text, n)
         if got is not None:
@@ -233,15 +238,46 @@ def _redo(a: "Agent", text: str, n: int) -> List["Answer"]:
     return a._correct_open(task, claims, text, n, {"Redoes": found.undo})
 
 
+def _back_times(a: "Agent", text: str, n: int, times: int) -> List["Answer"]:
+    """The last `times` corrections taken back at once, with one new correction; all of them when there are fewer."""
+    say = inquiry._Words(a.lang)
+    open_ = a.open_tasks()
+    taken = history.in_effect(a.repo, [(t.branch, t.base, t.skill) for t in open_], a.skills)
+    own = {s.name for s in settled.owners(a.skills, text)}
+    if own:
+        taken = [x for x in taken if x.skill.name in own]
+    if not taken:
+        return _tell(a, text, n, "undo", say("되돌릴 정정이 없습니다. 값은 그대로입니다.", "There is no correction to take back, so nothing was changed."))
+    last = taken[:times]
+    if len({(x.ref, x.skill.name) for x in last}) > 1:
+        main = a.repo.read_state("main")
+        titles = list(dict.fromkeys(x.skill.title_on("", main) for x in last))
+        return _tell(a, text, n, "which", say(f"말씀하신 정정이 여러 작업에 걸쳐 있습니다: {', '.join(titles)}. ‘{titles[0]} 한 번 전으로 되돌려줘’처럼 작업을 하나씩 말씀해 주세요. 바꾼 것은 없습니다.",
+                                              f"Those corrections belong to several pieces of work: {i18n.join(titles, 'en')}. Name one, like “{titles[0]}: undo the last one change”. Nothing was changed."))
+    first = last[-1]
+    back = history.first_values(a.repo, first.skill, a.repo.read_state(first.ref), a.repo.read_state(f"{first.sha}^"), first.ref,
+                                request=", ".join(x.request for x in last))
+    if back is None:
+        return _tell(a, text, n, "undo", say("그때의 값이 지금과 같습니다. 바꾼 것은 없습니다.", "The values were the same then, so nothing was changed."))
+    if times > len(taken):
+        a._notices.append(say(f"바꾼 적이 {len(taken)}번뿐이라 처음 상태로 되돌렸습니다.", f"There were only {len(taken)} corrections, so this is the first state."))
+    _log.info("req.%d takes back %s", n, back.request)
+    claims = [c.clone() for _, c in back.before if c is not None and c.value is not None]
+    if first.ref == "main":
+        return a._correct_main(settled.Reading(back.skill, claims, []), text, n, bool(open_), back)
+    return a._correct_open(next(t for t in open_ if t.branch == first.ref), claims, text, n, {"Undoes": back.request}, back)
+
+
 def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """Every value back to what it was when the work was first done, with one new correction."""
     say = inquiry._Words(a.lang)
     own = {s.name for s in settled.owners(a.skills, text)}
     found = []
+    only = {cid for j in a._jobs() for cid in _inputs_named(text.lower(), j)}  # "수량만": the rest stays as it is now
     for t in a.open_tasks():
         if t.skill.settled and not t.corrects and (not own or t.skill.name in own):
             commits = a.repo.log(f"{t.base}..refs/heads/{t.branch}", n=inquiry.MAX_COMMITS)
-            back = history.first_values(a.repo, t.skill, a.repo.read_state(t.branch), a.repo.read_state(commits[-1][0]), t.branch) if commits else None
+            back = history.first_values(a.repo, t.skill, a.repo.read_state(t.branch), a.repo.read_state(commits[-1][0]), t.branch, sorted(only)) if commits else None
             if back:
                 found.append((back, t))
     busy = {t.skill.name for t in a.open_tasks()}
@@ -249,7 +285,7 @@ def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     held = [s for s in settled.jobs(a.skills, main) if s.name not in busy and (not own or s.name in own)]
     for s in held:
         first = _first_state(a, s)
-        back = history.first_values(a.repo, s, main, first, "main") if first is not None else None
+        back = history.first_values(a.repo, s, main, first, "main", sorted(only)) if first is not None else None
         if back:
             found.append((back, None))
     if not found:
@@ -265,6 +301,13 @@ def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if task is None:
         return a._correct_main(settled.Reading(back.skill, claims, []), text, n, bool(a.open_tasks()), back)
     return a._correct_open(task, claims, text, n, {}, back)
+
+
+def _inputs_named(t: str, job: "inquiry.Job") -> List[str]:
+    """The inputs of `job` that `t` names, by their labels or else by another name of two letters or more."""
+    items = {i["id"]: job.skill.label(i["id"]).lower() for i in getattr(job.skill, "inputs", ())}
+    full = [cid for cid, label in items.items() if label and settled._at(label, t)]
+    return full or [s.cid for s in inquiry._spoken(t, job.skill, job.state) if s.cid in items and s.end - s.start > 1]
 
 
 def _first_state(a: "Agent", skill: Any) -> Optional[State]:

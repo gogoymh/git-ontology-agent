@@ -2015,7 +2015,8 @@ class Agent:
                  "new": [(c.label or c.id, c.value) for c in added],
                  "unchanged": [(o.label or o.id, o.value) for o in same]}
         if trailers.get("Undoes"):
-            facts["undone"] = i18n.ordinal(_req_num(trailers["Undoes"]), i18n.template_lang(self.lang))
+            lang = i18n.template_lang(self.lang)
+            facts["undone"] = i18n.join([i18n.ordinal(_req_num(r.strip()), lang) for r in reversed(trailers["Undoes"].split(","))], lang)
         if any(c.id in ("csv.regular.email", "csv.admin.email") for c, _ in fixed):
             order = state.get("csv.sort.order")
             if order and order.status == CONFIRMED:
