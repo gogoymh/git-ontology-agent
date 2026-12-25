@@ -14,6 +14,7 @@ from .patterns import lazy
 
 _log = log.get("unplaced")
 
+MAX_WON = 10 ** 15
 MONTH_HOURS = 209     # paid hours of a month of 40-hour weeks, the weekly paid holiday included
 _NUM = r"\d[\d,]*(?:\.\d+)?"
 _WAGE = lazy(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wage|pay|rate))(?P<josa>\s*(?:은|는|이|을|를|:|=|of|is|to|at)?\s*)₩?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?\s?(?P<won>원|won\b)?"
@@ -68,6 +69,8 @@ def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
 
     def won(m: "re.Match[str]") -> str:
         n = float((m.group("n") or m.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((m.group("k") or m.group("k2") or "").lower(), 1)
+        if not n * rate <= MAX_WON:
+            return m.group()  # said as it is: the reader of the value refuses it
         name, out = currency(m.group("s") or m.group("c")), i18n.number(round(n * rate))
         en = {"달러": "dollars", "유로": "euros", "엔": "yen", "위안": "yuan", "파운드": "pounds"}[name]
         notes.append(f"{i18n.number(n)}{i18n.josa(name, '은/는')} 말씀하신 환율 {i18n.number(rate)}원으로 {out}원입니다." if ko else
@@ -91,6 +94,8 @@ def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
     if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out, wage.start()):
         return Prepared(out, notes)
     n = float((wage.group("n") or wage.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((wage.group("k") or "").lower(), 1)
+    if not n <= MAX_WON:
+        return Prepared(out, notes)
     week = _WEEK.search(out)
     hours = float(next(g for g in week.groups() if g).replace(",", "")) if week else 40.0
     month = _month_hours(hours)

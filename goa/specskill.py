@@ -777,13 +777,15 @@ _TOOK_BACK = (r"(?:(?:으로|로)?\s*(?:(?:바꿔|해|변경해|고쳐)\s?(?:줘
 
 
 def _without_dropped(t: str, words: List[str]) -> str:
-    """`t` with the amounts it turns down blanked out: "20개 말고 30개", "not 20 but 30", "30 instead of 20"."""
-    unit = r"\s*(?:" + "|".join(sorted(map(re.escape, set(words) | UNITS), key=len, reverse=True)) + r")?"
+    """`t` with the amounts it turns down blanked out: "20개 말고 30개", "not 20 but 30", "30 instead of 20".
+
+    The blanks are bounded: three runs of them side by side would try every way to share out a long one."""
+    unit = r"\s{0,8}(?:" + "|".join(sorted(map(re.escape, set(words) | UNITS), key=len, reverse=True)) + r")?"
     for num in _tokens(t):
-        after = re.match(unit + rf"\s*{_KO_JOSA}\s*(?:말고|아니라|아니고|대신(?:에)?)", t[num.end:])
+        after = re.match(unit + rf"\s{{0,8}}{_KO_JOSA}\s{{0,8}}(?:말고|아니라|아니고|대신(?:에)?)", t[num.end:])
         lead = t[max(0, num.start - _LOOK_BACK):num.start]
         before = re.search(r"(?:(?<!why )\bnot|\binstead of|\brather than)\s+$", lead)
-        taken_back = None if after or before else re.match(unit + r"\s*" + _TOOK_BACK, t[num.end:])
+        taken_back = None if after or before else re.match(unit + r"\s{0,8}" + _TOOK_BACK, t[num.end:])
         if taken_back and re.search(r"\d", re.split(r"[.!?\n](?:\s|$)", t[num.end + taken_back.end():])[0]):
             after = taken_back
         if not after and not before:

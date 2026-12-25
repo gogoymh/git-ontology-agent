@@ -161,13 +161,15 @@ def _split(t: str) -> Optional[Answer]:
 
 
 def _average(t: str) -> Optional[Answer]:
-    many = rf"({_A}(?:\s?점)?(?:(?:\s*,\s*|\s+and\s+|\s*(?:와|과|랑|이랑|하고)\s*|\s+){_A}(?:\s?점)?)+)"
-    m = _full(rf"{many}(?:의)?\s*(평균|합계?|총합)(?:은|는|이|을|를)?{_TAIL_KO}", t) \
-        or _full(rf"{_HEAD_EN}(?:the )?(average|mean|sum|total) of {many}", t)
+    m = _full(rf"(\d.*?)\s*(?:의)?\s*(평균|합계?|총합)(?:은|는|이|을|를)?{_TAIL_KO}", t) \
+        or _full(rf"{_HEAD_EN}(?:the )?(average|mean|sum|total) of (\d.*)", t)
     if not m:
         return None
     a, b = m.groups()
     kind, said = (a, b) if a in ("average", "mean", "sum", "total") else (b, a)
+    # the amounts first and what is between them after: one pattern for both would try every way to cut "1만 1만 1만"
+    if not _full(r"#(?:\s?점)?(?:(?:\s*,\s*|\s+and\s+|\s*(?:와|과|랑|이랑|하고)\s*|\s+)#(?:\s?점)?)+", _re(_A).sub("#", _re(r"(?<=\d),(?=\s|\d{1,2}(?!\d)|\d{4})").sub(" , ", said)).replace("# , #", "#, #")):
+        return None
     nums = [_amt(x.group()) for x in re.finditer(_A, _re(r"(?<=\d),(?=\s|\d{1,2}(?!\d)|\d{4})").sub(" ; ", said))]
     if len(nums) < 2:  # "100,200,300": one number or three, which `stats` reads
         return None

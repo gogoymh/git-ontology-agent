@@ -345,7 +345,7 @@ class ListSkill(SpecSkill):
         return getattr(self, "_basis", "") in ("weekdays", "평일")
 
     def _numbers(self, t: str) -> Any:
-        return super()._numbers(_ISO.sub(lambda m: " " * len(m.group()), t) if self.kind == PLAN else t)
+        return super()._numbers(_ISO.sub(lambda m: "_" * len(m.group()), t) if self.kind == PLAN else t)
 
     def interpret(self, text: str, req: str, state: State, at: int) -> List[Claim]:
         self._seen(state)
