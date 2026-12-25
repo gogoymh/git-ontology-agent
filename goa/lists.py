@@ -92,6 +92,18 @@ def _singular(name: str) -> str:
     return name[:-1] if re.fullmatch(r"[a-z ]{3,}[^s]s", name) else name
 
 
+def items_name(lang: str) -> str:
+    return "항목" if i18n.template_lang(lang) == "ko" else "list of items"
+
+
+def basis_in(value: Any, lang: str) -> Any:
+    """How days are counted ("평일", "calendar days"), in the words of `lang`."""
+    for words in _BASIS.values():
+        if value in words:
+            return _BASIS["ko" if i18n.template_lang(lang) == "ko" else "en"][words.index(value)]
+    return value
+
+
 class ListSkill(SpecSkill):
     """One list, as a spec whose items come from the state."""
 
@@ -460,7 +472,15 @@ def _named(m: "re.Match[str]") -> str:
 
 
 def _ok(m: "re.Match[str]") -> bool:
+    if re.search(r"[-−]\s*$", m.group("name")):  # "수량 -5개": a number below zero, not a name with a dash
+        return False
     return bool(re.search(r"[^\W\d_]", m.group("name"))) and not _NO_ITEM.match(_named(m)) and len(_named(m)) <= 30
+
+
+_ASKED_KO = re.compile(r"^(?P<body>[^\n]*\d[^\n]*?)(?:에 ?대한|으로|로|의)?\s+(?P<head>견적서?|청구서|인보이스)(?:를|을)?\s*(?:좀\s*)?(?:내|뽑아?|작성해?|만들어|써|부탁해?|해)?\s*(?:줘요?|주세요|줄래요?|요)?\s*[.!]*$")
+_ASKED_EN = re.compile(r"^(?:please\s+)?(?:(?:make|give me|write|prepare|create|i need|draft)\s+)?(?:an?\s+)?(?P<head>quote|quotation|invoice|estimate)\s+(?:for\s+|of\s+)?(?P<body>\d[^\n]*)$", re.IGNORECASE)
+# "의자 20개, 단가 15000원": the price belongs to the item before it
+_PRICE_OF = re.compile(r"(?<=[^\W\d_]),\s*(?=(?:단가|개당|대당|하나당|unit price|price)\b)", re.IGNORECASE)
 
 
 def _body(text: str) -> Tuple[str, str]:
@@ -468,6 +488,9 @@ def _body(text: str) -> Tuple[str, str]:
     if m:
         return m.group("head").lower(), m.group("body")
     t = text.lower()
+    m = _ASKED_KO.match(text.strip()) or _ASKED_EN.match(text.strip())
+    if m:  # "모니터 5대 개당 30만원 견적 내줘", "Quote for 5 monitors at 300,000 won each"
+        return m.group("head").lower(), m.group("body")
     return ("split" if re.search(r"냈|썼|\bpaid\b", t) and re.search(r"나눠|나누|정산|더치|\bsplit\b|\bsettle\b|\bevenly\b", t) else ""), text
 
 
@@ -484,6 +507,8 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
         kind = SPLIT
     if kind == PLAN:
         body = dates(body)
+    if kind == QUOTE:
+        body = _PRICE_OF.sub(" ", body)
     items: List[Item] = []
     options: Dict[str, Any] = {}
     unread: List[str] = []
@@ -515,7 +540,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
         elif re.search(r"\d", part) and not _WEEKDAYS.fullmatch(part):
             unread.append(part)
     owned = [x for x in items if any(x.name.lower() == k.lower() for k in known)]
-    if len(items) < 2 or owned and (kind == QUOTE or len(owned) == len(items)):
+    # one item with a name is a quote too ("견적서: 모니터 5대 30만원"); without one, the quote of a quantity and a price is made
+    alone = kind == QUOTE and len(items) == 1 and not unread and (items[0].q is not None and items[0].u is not None or each == "all")
+    if len(items) < 2 and not alone or owned and (kind == QUOTE or len(owned) == len(items)):
         return None
     if kind == PLAN and options.get("basis"):
         items = [x._replace(d=x.d / 7 * 5 if re.match(r"주|week", x.unclear.lower()) else x.d) for x in items]
@@ -531,7 +558,7 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
     """The claims that begin a list."""
     ko, out = i18n.template_lang(lang) == "ko", []
     titles = [x.name for x in r.items]
-    out.append(Claim(name + ".items", CONSTRAINT, ", ".join(titles), req, label="항목" if ko else "list of items", source_ref=f"{r.kind}:{' '.join(map(str, range(1, len(titles) + 1)))}"))
+    out.append(Claim(name + ".items", CONSTRAINT, ", ".join(titles), req, label=items_name(lang), source_ref=f"{r.kind}:{' '.join(map(str, range(1, len(titles) + 1)))}"))
     for i, x in enumerate(r.items, 1):
         out += item_claims(x, name, i, req, lang)
     if r.kind == QUOTE:

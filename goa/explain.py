@@ -81,7 +81,7 @@ def rule(skill: Skill, state: State, cid: str, ko: bool) -> str:
 
     def named(x: str) -> str:
         c = state.get(x)
-        return skill.label(x) if skill.names(x) else (c.label if c is not None and c.label else x)
+        return c.label if c is not None and c.label else skill.label(x)
 
     def held(x: str) -> str:
         c = state.get(x)

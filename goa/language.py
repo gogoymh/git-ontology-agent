@@ -7,9 +7,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, List, Optional
 
-from . import i18n, inquiry, log, notes, settled
+from . import inquiry, lists, log, notes, settled
 from .ontology import CONFIRMED, CONSTRAINT, INVALID, Claim, State
-from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
@@ -70,13 +69,16 @@ def use(a: "Agent", code: str) -> None:
 
 def _again(a: "Agent", state: State) -> None:
     """The names and the sentences of the work on `state`, in the language of `a`. Numbers, sources and times stay."""
+    a._relink([state])  # the lists and the formulas of this conversation, in the new language too
     for skill in settled.jobs(a.skills, state):
         skill = skill.on(state)
         mine = [c for c in state if "#" not in c.id and skill.names(c.id) and not c.id.startswith(("own.", "req.", "step."))]
         for c in mine:
             if hasattr(skill, "label"):
-                c.label = skill.label(c.id) or c.label
-        words = [c for c in mine if isinstance(skill, SpecSkill) and c.id in skill.work and isinstance(c.value, str) and c.status == CONFIRMED]
+                named = skill.label(c.id)
+                c.label = lists.items_name(a.lang) if c.id.endswith(".items") else c.label if named in ("", c.id) else named
+            c.value = lists.basis_in(c.value, a.lang) if c.id.endswith(".basis") else c.value
+        words = [c for c in mine if c.id in skill.produces and isinstance(c.value, str) and c.status == CONFIRMED]
         if not words:
             continue
         trial = state.copy()

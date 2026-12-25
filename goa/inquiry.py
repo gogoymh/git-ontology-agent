@@ -128,6 +128,10 @@ class Said(NamedTuple):
     cid: str
 
 
+_TOTAL = re.compile(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total)\b")
+_TOTAL_NAME = re.compile(r"^합계|총액$|\btotal$")
+
+
 def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     """Where `t` (lowercased) names a value of `skill`, in the order said. A full name wins over a shorter one inside
     it; one word of a longer name ("합계" for "합계 금액") counts when no full name says it."""
@@ -167,6 +171,12 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
         decided = [c for c in cids if state.get(c).type == DECISION and _number(state.get(c).value)]
         if len(cids) == 1 or len(decided) == 1:
             take(word, cids if len(cids) == 1 else decided)
+    m = _TOTAL.search(left)
+    if m:  # "총액", "총 금액": the result a person calls the total, by whatever name the work has for it
+        totals = list(dict.fromkeys(cid for name, cid in rows if cid in skill.produces and _TOTAL_NAME.search(name) and _number(state.get(cid).value)))
+        totals = [c for c in totals if state.get(c).type == DECISION] or totals
+        if len(totals) == 1:
+            out.append(Said(m.start(), m.end(), totals[0]))
     return sorted(out)
 
 
