@@ -14,11 +14,12 @@ from .patterns import lazy
 
 _log = log.get("unplaced")
 
+MAX_WON = 10 ** 15
 MONTH_HOURS = 209     # paid hours of a month of 40-hour weeks, the weekly paid holiday included
-_NUM = r"\d[\d,]*(?:\.\d+)?"
+_NUM = r"\d[\d,]{0,39}(?:\.\d{1,20})?"   # bounded, and begun only where a number begins: 20,000 digits took two seconds
 _WAGE = lazy(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wage|pay|rate))(?P<josa>\s*(?:은|는|이|을|를|:|=|of|is|to|at)?\s*)₩?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?\s?(?P<won>원|won\b)?"
-                   rf"|₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
-_WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
+                   rf"|(?<!\d)₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
+_WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?<!\d)(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?<!\d)(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
 
 
 class Prepared(NamedTuple):
@@ -33,15 +34,68 @@ def _month_hours(week: float) -> int:
     return round(week * (1.2 if week >= 15 else 1) * 365 / 7 / 12)
 
 
-def prepare(text: str, lang: str, pays: Callable[[str], bool]) -> Prepared:
-    """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether the
-    message is about a payslip."""
-    out = numerals.digits(text)
-    wage = _WAGE.search(out)
-    if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out):
-        return Prepared(out, [])
+_FOREIGN = {"달러": "달러", "불": "달러", "유로": "유로", "엔": "엔", "위안": "위안", "파운드": "파운드", "dollar": "달러", "usd": "달러", "euro": "유로", "eur": "유로",
+            "yen": "엔", "jpy": "엔", "yuan": "위안", "cny": "위안", "pound": "파운드", "gbp": "파운드", "$": "달러", "€": "유로", "£": "파운드", "¥": "엔"}
+MONEY = r"달러|불(?![가-힣]{2})|유로|엔(?![가-힣]{2})|위안|파운드|dollars?\b|usd\b|euros?\b|eur\b|yen\b|jpy\b|yuan\b|cny\b|pounds?\b|gbp\b"
+_RATE = lazy(rf"(?:환율(?:은|이|을|를|:)?|\bexchange rate(?: is| of|:)?)\s*(?:1\s?(?:{MONEY})\s?(?:에|당|는|은|=|per|is)?\s*)?₩?(?P<n>{_NUM})\s?(?:원|won\b)?(?:이야|야|이고|인데|으로|로|이면|일 ?때|기준|에)?[\s,.]*"
+             rf"|(?:1\s?(?:{MONEY})\s?(?:에|당|는|은|=)\s*)(?P<n2>{_NUM})\s?원(?:이야|이고|인데|으로|이면|일 ?때|기준)?[\s,.]*"
+             rf"|\bat (?P<n3>{_NUM}) won (?:per|a|to the) (?:{MONEY})[\s,.]*", re.IGNORECASE)
+_ABROAD = lazy(rf"(?P<s>[$€£¥])\s?(?P<n>{_NUM})\s?(?P<k>천|만|k\b)?|(?<!\d)(?P<n2>{_NUM})\s?(?P<k2>천|만|k\b)?\s?(?P<c>{MONEY})", re.IGNORECASE)
+
+
+def rate_in(text: str) -> Tuple[float, str]:
+    """(won for one of another currency, the message without the words that say it) when `text` gives an exchange rate; 0 when not."""
+    m = _RATE.search(text)
+    if not m:
+        return 0.0, text
+    return float((m.group("n") or m.group("n2") or m.group("n3")).replace(",", "")), text[:m.start()] + " " + text[m.end():]
+
+
+def currency(word: str) -> str:
+    """The Korean name of a currency a message calls "$", "USD" or "불"."""
+    word = word.lower()
+    return _FOREIGN.get(word) or _FOREIGN.get(word.rstrip("s"), "")
+
+
+def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
+    """Amounts of another currency in won, at the rate the message gives, and never the rate itself as an amount. A question
+    ("100달러는 몇 원이야? 환율 1400원") is left to what answers it."""
+    if re.search(r"[?？]|얼마|몇|바꾸면|환산|how much|convert", text, re.IGNORECASE):
+        return text, []
+    rate, left = rate_in(text)
+    if not rate or not _ABROAD.search(left):
+        return text, []
+    notes: List[str] = []
+
+    def won(m: "re.Match[str]") -> str:
+        n = float((m.group("n") or m.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((m.group("k") or m.group("k2") or "").lower(), 1)
+        if not n * rate <= MAX_WON:
+            return m.group()  # said as it is: the reader of the value refuses it
+        name, out = currency(m.group("s") or m.group("c")), i18n.number(round(n * rate))
+        en = {"달러": "dollars", "유로": "euros", "엔": "yen", "위안": "yuan", "파운드": "pounds"}[name]
+        notes.append(f"{i18n.number(n)}{i18n.josa(name, '은/는')} 말씀하신 환율 {i18n.number(rate)}원으로 {out}원입니다." if ko else
+                     f"{i18n.number(n)} {en} is {out} won at the rate of {i18n.number(rate)} you gave.")
+        return out + ("원" if re.search(r"[가-힣]", text) else " won") + (" " if re.match(r"[a-z]|\s[a-z]", left[m.end():], re.IGNORECASE) else "")
+
+    return " ".join(_ABROAD.sub(won, left).split()), notes
+
+
+def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
+    """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether
+    the wage at a place of the message is of a payslip."""
     ko = i18n.template_lang(lang) == "ko"
+    out, notes = numerals.digits(text), []
+    for said in numerals.dotted(text)[:3]:
+        meant = said.replace(".", ",")
+        notes.append(f"‘{said}’은 {meant}원으로 읽었습니다." if ko else f"I read “{said}” as {meant} won.")
+    out, more = _in_won(out, ko)
+    notes += more
+    wage = _WAGE.search(out)
+    if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out, wage.start()):
+        return Prepared(out, notes)
     n = float((wage.group("n") or wage.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((wage.group("k") or "").lower(), 1)
+    if not n <= MAX_WON:
+        return Prepared(out, notes)
     week = _WEEK.search(out)
     hours = float(next(g for g in week.groups() if g).replace(",", "")) if week else 40.0
     month = _month_hours(hours)
@@ -61,7 +115,7 @@ def prepare(text: str, lang: str, pays: Callable[[str], bool]) -> Prepared:
         note = f"I took {said} won an hour over {month} paid hours a month ({at} hours a week) as a base pay of {pay} won."
         if hours > 40:
             note += " Hours over 40 a week are not in it: tell me the overtime hours."
-    return Prepared(out, [note])
+    return Prepared(out, [*notes, note])
 
 
 _CUT = lazy(r",(?!\d{3}(?!\d))|[;\n]|(?<=\s)(?:그리고|및|and|with|plus)(?=\s)|(?<=[가-힣])(?:하고|이고)(?=\s)|[:：]")

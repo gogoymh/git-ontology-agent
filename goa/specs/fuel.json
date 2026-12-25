@@ -1,0 +1,25 @@
+{
+  "name": "fuel",
+  "title": {"en": "Fuel economy", "ko": "연비"},
+  "triggers": ["fuel economy", "gas mileage", "fuel efficiency", "연비"],
+  "inputs": [
+    {"id": "fuel.distance", "type": "Constraint", "label": {"en": "distance (km)", "ko": "주행 거리(km)"}, "default": 500, "parse": "number", "keywords": ["distance", "km", "주행 거리", "주행거리", "거리"], "min": 0, "max": 10000000},
+    {"id": "fuel.liters", "type": "Constraint", "label": {"en": "fuel used (L)", "ko": "주유량(L)"}, "default": 40, "parse": "number", "keywords": ["fuel used", "fuel", "liters", "litres", "주유량", "리터", "연료량"], "min": 0.1, "max": 1000000},
+    {"id": "fuel.price", "currency": "KRW", "type": "Constraint", "label": {"en": "price per liter", "ko": "리터당 가격"}, "default": 1700, "parse": "number", "keywords": ["price per liter", "per liter", "per litre", "리터당 가격", "리터당", "기름값", "유가"], "min": 0, "max": 1000000}
+  ],
+  "claims": [
+    {"id": "fuel.per_liter", "type": "Decision", "label": {"en": "km per liter", "ko": "리터당 주행 거리"}, "depends_on": ["fuel.distance", "fuel.liters"], "value": {"round": [{"div": [{"ref": "fuel.distance"}, {"ref": "fuel.liters"}]}, 2]}},
+    {"id": "fuel.cost", "type": "Decision", "label": {"en": "fuel cost", "ko": "주유비"}, "depends_on": ["fuel.liters", "fuel.price"], "value": {"round": {"mul": [{"ref": "fuel.liters"}, {"ref": "fuel.price"}]}}},
+    {"id": "fuel.per_km", "type": "Finding", "label": {"en": "cost per km", "ko": "km당 비용"}, "depends_on": ["fuel.distance", "fuel.cost"], "value": {"if": [{"lte": [{"ref": "fuel.distance"}, 0]}, 0, {"round": [{"div": [{"ref": "fuel.cost"}, {"ref": "fuel.distance"}]}, 1]}]}},
+    {"id": "fuel.per_hundred", "type": "Finding", "label": {"en": "liters per 100 km", "ko": "100km당 연료(L)"}, "depends_on": ["fuel.distance", "fuel.liters"], "value": {"if": [{"lte": [{"ref": "fuel.distance"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "fuel.liters"}, 100]}, {"ref": "fuel.distance"}]}, 2]}]}},
+    {"id": "fuel.summary", "type": "Decision", "label": {"en": "fuel summary", "ko": "연비 요약"}, "depends_on": ["fuel.per_liter", "fuel.cost", "fuel.per_km"], "value": {"format": {"en": "{e} km per liter, ₩{c} in fuel, ₩{k} a km", "ko": "리터당 {e}km, 주유비 ₩{c}, km당 ₩{k}"}, "args": {"e": {"ref": "fuel.per_liter"}, "c": {"ref": "fuel.cost"}, "k": {"ref": "fuel.per_km"}}}}
+  ],
+  "examples": [
+    {"text": "연비 계산: 주행 거리 600km, 주유량 48리터, 리터당 1650원", "lang": "ko", "expect": {"fuel.distance": 600, "fuel.liters": 48, "fuel.price": 1650}},
+    {"text": "Fuel economy: distance 300 km, fuel used 20 liters", "lang": "en", "expect": {"fuel.distance": 300, "fuel.liters": 20}},
+    {"text": "연비 봐줘. 주유량은 35리터야", "lang": "ko", "expect": {"fuel.liters": 35}},
+    {"text": "Gas mileage over 420 km", "lang": "en", "expect": {"fuel.distance": 420}},
+    {"text": "내 차 연비 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Fuel economy: what is the fuel cost", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

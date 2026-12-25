@@ -140,6 +140,27 @@ def written(text: str) -> str:
     return _ODD.sub("\ufffd", text) if _ODD.search(text) else text
 
 
+_FENCED = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_BLANKS = re.compile(r"\s{40,}")
+
+
+def squeezed(text: str) -> str:
+    """`text` with every run of 40 blanks or more as one blank, or as an empty line with the indentation after it when the
+    run has line ends. Fenced code and ordinary indentation stay as they were sent."""
+    if not _BLANKS.search(text):
+        return text
+
+    def short(m: "re.Match[str]") -> str:
+        head, end, tail = m.group().rpartition("\n")
+        return " " if not end else ("\n\n" if "\n" in head else "\n") + (tail if len(tail) < 40 else " ")
+
+    out, at = [], 0
+    for m in _FENCED.finditer(text):
+        out += [_BLANKS.sub(short, text[at:m.start()]), m.group()]
+        at = m.end()
+    return "".join([*out, _BLANKS.sub(short, text[at:])])
+
+
 class Taken(NamedTuple):
     text: str        # what is interpreted (a Message when it was cut)
     redacted: bool   # a key was masked
@@ -152,7 +173,8 @@ def take(raw: str) -> Taken:
     clean = redact(full)
     redacted = clean != full or getattr(raw, "redacted", False)
     if isinstance(raw, Message):  # taken before, by `Agent.split_intents`
-        return Taken(Message(redact(written(str(raw))).strip(), clean, redacted), redacted, True)
-    if len(clean) <= READ_CHARS:
-        return Taken(clean, redacted, False)
-    return Taken(Message(clean[:READ_CHARS].strip(), clean, redacted), redacted, True)
+        return Taken(Message(squeezed(redact(written(str(raw)))).strip(), clean, redacted), redacted, len(squeezed(clean)) > READ_CHARS)
+    read = squeezed(clean)
+    if len(read) <= READ_CHARS:
+        return Taken(clean if read == clean else Message(read, clean, redacted), redacted, False)
+    return Taken(Message(read[:READ_CHARS].strip(), clean, redacted), redacted, True)

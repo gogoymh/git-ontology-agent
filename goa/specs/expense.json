@@ -1,6 +1,7 @@
 {
  "name": "expense",
- "title": {
+ "unless": ["operating expenses", "operating expense"],
+  "title": {
   "en": "Monthly expense report",
   "ko": "월 경비 보고"
  },

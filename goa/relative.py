@@ -10,22 +10,22 @@ from .patterns import lazy
 
 UP, DOWN, ADD, TIMES, PERCENT, RATIO = "up", "down", "add", "times", "percent", "ratio"
 
-_KO_UP = r"늘려|늘리|늘릴|늘렸|늘어|올려|올리|올릴|올렸|높여|높이|높일|인상|증가|더해|키워|키우"
-_KO_DOWN = r"줄여|줄이|줄일|줄였|낮춰|낮추|낮출|내려|내리|내릴|내렸|깎아|깎으|깎을|인하|감소|덜어"
+_KO_UP = r"늘려|늘리|늘릴|늘렸|늘어|올려|올리|올릴|올렸|높여|높이|높일|인상|증가|더해|키워|키우|오르|오른|올랐|올라|뛰|상승|늘(?=$|면|어|었|[\s?])"
+_KO_DOWN = r"줄여|줄이|줄일|줄였|낮춰|낮추|낮출|내려|내리|내릴|내렸|깎아|깎으|깎을|인하|감소|덜어|떨어|하락|빠지|줄(?=$|면|어|었|[\s?])"
 _KO_POINT = r"%\s?p(?![a-z])|%\s?포인트|퍼센트\s?포인트|(?:percentage )?points?(?![a-z])"
 _PERCENT = r"%|퍼센트|프로(?![가-힣]{2})|percent(?![a-z])"
 _KO_AFTER = lazy(rf"\s*(?P<ratio>비율로\s*)?(?:만큼|정도|쯤|씩|을|를|만)?\s*(?:추가로\s*)?(?P<more>더|덜)?\s*"
                        rf"(?:(?P<up>{_KO_UP})|(?P<down>{_KO_DOWN})|(?P<less>싸게|적게|작게|짧게|낮게)"
                        rf"|(?P<add>추가)(?!로)|(?P<plain>많이|크게|길게|높게|넣|해|주세요|줘|$|[\s.!?]))")
-_EN_UP = r"rais|increas|bump|grow|extend|add|up(?![a-z])"
-_EN_DOWN = r"lower|reduc|decreas|cut|drop|shrink|trim|shorten"
+_EN_UP = r"rais|increas|ris|go(?:es|ing)? up|went up|bump|grow|extend|add|up(?![a-z])"
+_EN_DOWN = r"fall|go(?:es|ing)? down|went down|lower|reduc|decreas|cut|drop|shrink|trim|shorten"
 _EN_VERB = lazy(rf"(?<![a-z])(?:(?P<up>{_EN_UP})|(?P<down>{_EN_DOWN}))[a-z]*")
 _EN_MORE = lazy(r"\s*(?:(?P<up>more|extra|additional|higher)|(?P<down>fewer|less|lower))(?![a-z])(?!\s+or\b)")
-_KO_TIMES = lazy(r"(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?|두|세|네|다섯|열)\s?배(?=로|만큼|\s|$|[.!?]|늘|올|더|면|이면)")
+_KO_TIMES = lazy(r"(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?|두|세|네|다섯|열)\s?배(?=로|만큼|\s|$|[.!?]|늘|올|더|면|이면|가|이|인상|오르|뛰)")
 _KO_N = {"두": 2, "세": 3, "네": 4, "다섯": 5, "열": 10}
-_KO_HALF = lazy(r"(?:절반|(?<![가-힣])반)(?=\s?(?:$|으로|만|만큼|이면|줄|낮|깎|내))")
-_EN_TIMES = lazy(r"(?<![a-z])(?:(?P<two>doubl(?:e|ed|ing)|twice)|(?P<three>tripl(?:e|ed|ing))"
-                       r"|(?P<half>halv(?:e|ed|ing)|in half|by half|half)|(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?)\s?(?:times|x))(?![a-z])")
+_KO_HALF = lazy(r"(?:절반|(?<![가-힣])반)(?=\s?(?:$|으로|만|만큼|이면|이 ?되|줄|낮|깎|내))")
+_EN_TIMES = lazy(r"(?<![a-z])(?:(?P<two>doubl(?:es|ed|e|ing)|twice)|(?P<three>tripl(?:es|ed|e|ing))"
+                       r"|(?P<half>halv(?:es|ed|e|ing)|in half|by half|half)|(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?)\s?(?:times|x))(?![a-z])")
 _BREAK = lazy(r"[,;!?\n]|\.(?:\s|$)|그리고|\band\b|\bbut\b")
 _TO = lazy(r"(?<![a-z])(?:to|at|under|below|within|of|from|over|above|than)\s*[₩$]?\s*$")
 

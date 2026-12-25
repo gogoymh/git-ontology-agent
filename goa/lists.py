@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import datetime
 import re
+import zlib
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import arith, i18n, log
+from . import arith, days, i18n, links, listkinds, log, stages
+from .listkinds import KINDS
 from .patterns import lazy
-from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, Claim, State, same_value
-from .specskill import EXTRA, CalcError, SpecSkill
+from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, SUPERSEDED, Claim, State, same_value
+from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
 
@@ -29,29 +31,11 @@ MAX_ITEMS = 40
 MAX_DAYS = 3650
 _NAME = lazy(r"list\d+$")
 _CLAIM = lazy(r"(list\d+)\.[a-z]+\d*$")
+_RESULT = lazy(r"list\d+\.[sberk]\d+$")   # what is computed for one item, or one category
 _ISO = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 
 
 # --- what the results are computed with ---------------------------------------------------------------------------------------
-def _day(val: Any, lang: str) -> str:
-    """[first day, days to go on, "weekdays" or another basis] -> the day. The last day counts: 3 days from the 4th end on the 6th."""
-    start, n, basis = val
-    try:
-        day, left = datetime.date.fromisoformat(str(start)), int(n)
-        if basis in ("weekdays", "평일"):
-            while day.weekday() > 4:
-                day += datetime.timedelta(1)
-            weeks, left = divmod(left, 5)
-            day += datetime.timedelta(7 * weeks)
-            while left:
-                day += datetime.timedelta(1)
-                left -= day.weekday() < 5
-            return day.isoformat()
-        return (day + datetime.timedelta(left)).isoformat()
-    except (ValueError, OverflowError) as e:
-        raise CalcError("range") from e
-
-
 def _transfers(val: Any, lang: str) -> str:
     """[[name, what each paid], ...] -> who sends whom how much, so that all have paid the same."""
     ko, share = lang == "ko", sum(p for _, p in val) / len(val)
@@ -68,7 +52,7 @@ def _transfers(val: Any, lang: str) -> str:
     return ", ".join(out) or ("보낼 돈이 없습니다" if ko else "nobody owes anything")
 
 
-EXTRA.update({"day": _day, "transfers": _transfers})
+EXTRA.update({"transfers": _transfers})
 
 
 # --- the skill of one list ----------------------------------------------------------------------------------------------------
@@ -83,6 +67,20 @@ _ALSO = {"q": ("개수", "count", "qty"), "u": ("가격", "price"), "a": ("비�
 _TITLES = {QUOTE: _t("quote", "견적"), SPENT: _t("expenses", "지출 목록"), SPLIT: _t("shared bill", "정산"), PLAN: _t("schedule", "일정"), TABLE: _t("table", "표")}
 _TRIGGERS = {QUOTE: ["견적", "청구서", "인보이스", "quote", "quotation", "invoice", "estimate"], SPENT: ["지출", "가계부", "expenses", "expense", "spending"],
              SPLIT: ["정산", "더치페이", "shared bill"], PLAN: ["일정", "스케줄", "schedule", "timeline"], TABLE: ["목록", "the list"]}
+_TITLES.update({k: v.title for k, v in KINDS.items()})
+_TRIGGERS.update({k: v.triggers for k, v in KINDS.items()})
+_NOT_DIGITS = str.maketrans("0123456789", "ⓐⓑⓒⓓⓔⓕⓖⓗⓘⓙ")   # a name with digits ("2월") is no number in what is read
+_DIGITS = str.maketrans("ⓐⓑⓒⓓⓔⓕⓖⓗⓘⓙ", "0123456789")
+CATEGORY = "k"     # `list1.k<crc>`: the sum of the items one category has (see goa.listask)
+
+
+def field_word(kind: str, field: str) -> Dict[str, str]:
+    """What the value `field` of an item is called in a list of this kind."""
+    return KINDS[kind].words.get(field, _FIELD.get(field, {})) if kind in KINDS else _FIELD[field]
+
+
+def category_id(name: str, category: str) -> str:
+    return f"{name}.{CATEGORY}{zlib.crc32(category.lower().encode())}"
 
 
 def _ref(cid: str) -> Dict[str, str]:
@@ -129,16 +127,42 @@ class ListSkill(SpecSkill):
         skill = self
         if (now.value, now.source_ref) != getattr(self, "_as", None) or self._shape(state) != self._shaped:
             skill = ListSkill(state, self.name, self.lang, self.more)
+        for c in state:  # a result of an item that is gone, or of a category no item has: it comes back as one to compute
+            if c.id not in skill.work and c.status != SUPERSEDED and _RESULT.match(c.id) and c.id.startswith(self._prefix):
+                c.status, c.depends_on = SUPERSEDED, []
         off = [cid for cid, w in skill.work.items() if state.get(cid) is not None and state.get(cid).status != INVALID
                and set(state.get(cid).depends_on) != set(w.get("depends_on", []))]
         for cid in off:
             state.get(cid).status = INVALID
         if off:
             state.invalidate(off)
+        skill.peers = self.peers  # type: ignore[method-assign]
+        links.heal(skill, state)
         return skill
 
+    @property
+    def takes_amounts(self) -> bool:
+        """Whether an item can be an amount on its own."""
+        return self.kind in (QUOTE, SPENT, TABLE, listkinds.LEDGER)
+
+    @property
+    def _TITLE_WORDS(self) -> List[str]:
+        return [str(v) for v in _TITLES[self.kind].values()]
+
+    @property
+    def unit(self) -> str:
+        """What an amount of an item is counted in, after the number: "점", " days"."""
+        word = "ko" if i18n.template_lang(self.lang) == "ko" else "en"
+        return KINDS[self.kind].unit[word] if self.kind in KINDS else {"ko": "일", "en": " days"}[word] if self.kind == PLAN else ""
+
+    def categories(self) -> Dict[int, str]:
+        """Item number -> the category it was put in."""
+        got = {i: self._from.get(f"{self._prefix}c{i}") for i, _ in self.items}
+        return {i: str(c.value) for i, c in got.items() if c is not None and c.value}
+
     def _shape(self, state: State) -> List[str]:
-        return [f for i, _ in self.items for f in "quad" if state.get(f"{self._prefix}{f}{i}") is not None]
+        return [f for i, _ in self.items for f in "quadgw" if state.get(f"{self._prefix}{f}{i}") is not None] + [
+            f"{c.id}={c.value}" for c in state if c.id.startswith(self._prefix + "c") and "#" not in c.id] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         p, kind = self._prefix, self.kind
@@ -148,10 +172,12 @@ class ListSkill(SpecSkill):
         claims: List[Dict[str, Any]] = []
 
         def ask(field: str, i: int, name: str, **more: Any) -> str:
-            words = [f"{n} {w}" for n in dict.fromkeys((name.lower(), _singular(name.lower()))) for w in (*_FIELD[field].values(), *_ALSO[field])]
-            if field in "ad":
-                words = [name.lower(), _singular(name.lower()), *words]
-            inputs.append({"id": f"{p}{field}{i}", "type": ASSUMPTION, "label": {k: f"{name} {w}" for k, w in _FIELD[field].items()},
+            called = field_word(kind, field)
+            low = name.lower().translate(_NOT_DIGITS)
+            words = [f"{n} {w}" for n in dict.fromkeys((low, _singular(low))) for w in (*called.values(), *_ALSO.get(field, ()))]
+            if field in "adg":
+                words = [low, _singular(low), *words]
+            inputs.append({"id": f"{p}{field}{i}", "type": ASSUMPTION, "label": {k: f"{name} {w}" for k, w in called.items()},
                            "parse": "number", "keywords": list(dict.fromkeys(words)), "min": 0, **more})
             return f"{p}{field}{i}"
 
@@ -163,21 +189,11 @@ class ListSkill(SpecSkill):
             return {k: f"{name} {w}" for k, w in _FIELD[field].items()}
 
         if kind == PLAN:
-            start = p + "start"
-            inputs.append({"id": start, "type": ASSUMPTION, "label": _t("start date", "시작일"), "parse": "pattern", "pattern": r"(\d{4}-\d{2}-\d{2})", "keywords": ["시작일", "start date"]})
-            basis = p + "basis"
-            inputs.append({"id": basis, "type": ASSUMPTION, "label": _t("days counted", "날짜 기준"), "parse": "choice", "options": [*_BASIS["en"], *_BASIS["ko"]]})
-            before, parts, args = "", [], {}
-            for i, name in self.items:
-                d = ask("d", i, name, max=MAX_DAYS)
-                b = make(f"b{i}", label(name, "b"), [before or start, basis], {"day": [_ref(before or start), 1 if before else 0, _ref(basis)]})
-                before = make(f"e{i}", label(name, "e"), [b, d, basis], {"day": [_ref(b), {"max": [0, {"sub": [{"ceil": _ref(d)}, 1]}]}, _ref(basis)]})
-                parts.append(f"{_braced(name)} {{b{i}}}~{{e{i}}}")
-                args[f"b{i}"], args[f"e{i}"] = _ref(b), _ref(before)
-            make("end", _t("end date", "종료일"), [before], _ref(before))
-            text = ", ".join(parts)
-            make("total", _t("schedule", "일정표"), [v["ref"] for v in args.values()],
-                 {"format": _t(text + " (public holidays not considered)", text + " (공휴일은 반영하지 않음)"), "args": args}, DECISION)
+            stages.build(state, p, self.items, inputs, ask, make, [*_BASIS["en"], *_BASIS["ko"]], MAX_DAYS)
+            return inputs, claims
+        if kind in KINDS:
+            self._of_kind(state, inputs, ask, make)
+            self._sums(state, make)
             return inputs, claims
         parts_of = []
         for i, name in self.items:
@@ -205,11 +221,58 @@ class ListSkill(SpecSkill):
                  {"format": _t("₩{net} before VAT, ₩{total} with VAT", "공급가액 ₩{net}, 부가세 포함 ₩{total}"), "args": {"net": _ref(net), "total": _ref(p + "total")}}, DECISION)
         else:
             make("total", _t("total", "총액" if kind == TABLE else "합계"), parts_of, whole, DECISION)
+        self._sums(state, make)
         return inputs, claims
+
+    def _of_kind(self, state: State, inputs: List[Dict[str, Any]], ask: Any, make: Any) -> None:
+        """The values and results of a list whose kind is a row of `listkinds.KINDS`."""
+        kind, p = KINDS[self.kind], self._prefix
+        values: Dict[str, List[str]] = {f: [] for f in kind.fields}
+        self.criteria = []
+        crit = state.get(p + "crit")
+        if crit is not None:
+            self.criteria = list(enumerate(str(crit.value).split(", "), 1))
+            for i, name in self.items:
+                for j, of in self.criteria:
+                    label = f"{name} {of}"
+                    inputs.append({"id": f"{p}v{i}x{j}", "type": ASSUMPTION, "label": _t(label, label), "parse": "number", "keywords": [label.lower().translate(_NOT_DIGITS)], "min": 0})
+                    values["v"].append(f"{p}v{i}x{j}")
+            for j, of in self.criteria:
+                inputs.append({"id": f"{p}w{j}", "type": ASSUMPTION, "label": {k: f"{of} {w}" for k, w in kind.words["w"].items()}, "parse": "number", "unit": "%",
+                               "keywords": [f"{of} {w}".lower() for w in kind.words["w"].values()] + [of.lower()], "min": 0, "max": 1000})
+                values["w"].append(f"{p}w{j}")
+        else:
+            for i, name in self.items:
+                for f in kind.fields:
+                    more: Dict[str, Any] = {"max": 10 ** 12}
+                    if f != "w" and kind.low is None:
+                        more["min"] = -10 ** 12
+                    if f == "w" and self.kind == listkinds.WEIGHTED:
+                        more["unit"] = "%"
+                    values[f].append(ask(f, i, name, **more))
+        kind.build(listkinds.Build(self.items, values, lambda cid, label, deps, value, type_=FINDING: make(cid, label, deps, value, type_), self.criteria))
+
+    def _sums(self, state: State, make: Any) -> None:
+        """One claim for each category: the sum of its items, built on them and on what puts them there."""
+        of = self.categories()
+        for category in dict.fromkeys(of.values()):
+            rows = [(i, cid) for i in of if of[i] == category for cid in [self._amount_id(state, i)] if cid]
+            if rows:
+                make(category_id(self.name, category).partition(".")[2], _t(f"{category} total", f"{category} 합계"), [x for i, cid in rows for x in (cid, f"{self._prefix}c{i}")],
+                     {"sum": [_ref(cid) for _, cid in rows]})
+
+    def _amount_id(self, state: State, i: int) -> str:
+        """The claim that is the amount of item `i`: its subtotal, else the value it was given."""
+        p = self._prefix
+        if state.get(f"{p}q{i}") is not None or self.kind == listkinds.CARD:
+            return f"{p}s{i}"
+        return next((f"{p}{f}{i}" for f in "adg" if state.get(f"{p}{f}{i}") is not None), "")
 
     # what a message says of it
     def _clear(self, text: str) -> str:
         """`text` with the value of an item said in full: "모니터를 4대로" is "모니터 수량를 4로"."""
+        if self.kind == listkinds.CARD:
+            return self._clear_card(text)
         if self.kind == PLAN:
             work, every = _BASIS["ko" if i18n.template_lang(self.lang) == "ko" else "en"]
             text = _WEEKDAYS.sub(work, dates(text))
@@ -241,7 +304,7 @@ class ListSkill(SpecSkill):
                 out.append(name + ("" if named else " " + _FIELD["d"]["ko"]) + seg if m else text[a:b] + seg)
                 continue
             if f"{self._prefix}q{i}" not in self._items:
-                out.append((name if m else text[a:b]) + _uncounted(seg))
+                out.append((name.translate(_NOT_DIGITS) if m else text[a:b]) + _uncounted(seg))
                 continue
             money = bool(m and (re.match(r"\s?(?:원|won|krw)", (m.group("unit") or "").lower()) or re.search(r"[천만억km]$|[₩$]", m.group().strip().lower())))
             count = bool(m and m.group("unit") and not money and not re.match(r"\s?(?:%|퍼센트|percent)", m.group("unit")))
@@ -259,12 +322,30 @@ class ListSkill(SpecSkill):
             out.append((name if m else text[a:b]) + seg)
         return "".join(out) + text[last:]
 
+    def _clear_card(self, text: str) -> str:
+        """"가중치를 가격 40%, 품질 60%로" is "가격 가중치 40%, 품질 가중치 60%로"; "A업체 가격 8점, 품질 7점" is said for each."""
+        t, vendor, weights = text.lower(), "", bool(re.search(r"가중치|비중|\bweight", text.lower()))
+        spots = sorted((m.start(), m.end(), kind, name) for kind, names in (("v", [x for _, x in self.items]), ("c", [x for _, x in self.criteria]))
+                       for name in names for m in re.finditer(re.escape(name.lower()), t))
+        out, last = [], 0
+        for a, b, kind, name in spots:
+            if a < last:
+                continue
+            out.append(text[last:a])
+            last = b
+            if kind == "v":
+                vendor = name.translate(_NOT_DIGITS)
+                continue
+            out.append(f"{name} {listkinds.KINDS[self.kind].words['w']['ko']}" if weights or not vendor else f"{vendor} {name}")
+        rest = "".join(out) + text[last:]
+        return re.sub(r"^\W*(?:가중치|비중|weights?)(?:을|를|은|는)?\s*", "", rest) if weights else rest
+
     @property
     def _weekdays(self) -> bool:
         return getattr(self, "_basis", "") in ("weekdays", "평일")
 
     def _numbers(self, t: str) -> Any:
-        return super()._numbers(_ISO.sub(lambda m: " " * len(m.group()), t) if self.kind == PLAN else t)
+        return super()._numbers(_ISO.sub(lambda m: "_" * len(m.group()), t) if self.kind == PLAN else t)
 
     def interpret(self, text: str, req: str, state: State, at: int) -> List[Claim]:
         self._seen(state)
@@ -273,7 +354,7 @@ class ListSkill(SpecSkill):
     def refused(self, text: str, state: Optional[State] = None) -> List[str]:
         if state is not None:
             self._seen(state)
-        return super().refused(self._clear(text), state)
+        return [x.translate(_DIGITS) for x in super().refused(self._clear(text), state)]
 
     def percent_doubt(self, text: str, state: State) -> Any:
         return super().percent_doubt(self._clear(text), state)
@@ -282,7 +363,7 @@ class ListSkill(SpecSkill):
         return super().blamed(self._clear(text))
 
     def unplaced(self, text: str, state: State) -> List[str]:
-        return super().unplaced(self._clear(text), state)
+        return [x.translate(_DIGITS) for x in super().unplaced(self._clear(text), state)]
 
     def _seen(self, state: State) -> None:
         c = state.get(self._prefix + "basis")
@@ -292,10 +373,18 @@ class ListSkill(SpecSkill):
         if cid == self._prefix + "items":
             return ["항목", "items"]
         out = super().names(cid)
-        m = re.fullmatch(re.escape(self._prefix) + r"([auqs])(\d+)", cid)
+        if self.kind == PLAN and not out and self._from.get(cid) is not None and re.fullmatch(re.escape(self._prefix) + r"(?:(?:with|lag)\d+|finish)", cid):
+            return [self._from.get(cid).label]  # a dependence of a stage is no input, and can be taken back like one
+        m = re.fullmatch(re.escape(self._prefix) + r"([auqsgc])(\d+)", cid)
+        if m and m.group(1) == "s" and self.kind == listkinds.CARD:
+            name = dict(self.items).get(int(m.group(2)), "")
+            return [*out, f"{name} 점수", f"{name} 총점"] if self.lang == "ko" else [*out, f"{name} score"]
+        if m and m.group(1) == "c":
+            name = dict(self.items).get(int(m.group(2)), "")
+            return [f"{name} 분류", f"{name} category"] if name and self._from.get(cid) is not None else []
         if m:
             name = dict(self.items).get(int(m.group(2)), "")
-            alone = {"a": True, "s": True}.get(m.group(1), False)
+            alone = {"a": True, "s": True, "g": True}.get(m.group(1), False)
             out = [n for n in out if " " in n] + ([name] if name and alone else [])
             out += [f"{name} {w}" for w in _ALSO.get(m.group(1), ()) if name and f"{name} {w}" not in out]
         return out
@@ -308,13 +397,13 @@ class ListSkill(SpecSkill):
         """(claim id, name, amount) of each item, in order."""
         out = []
         for i, name in self.items:
-            cid = next((x for x in (f"{self._prefix}{f}{i}" for f in ("s", "a", "d")) if state.get(x) is not None), "")
-            if cid:
+            cid = self._amount_id(state, i)
+            if cid and state.get(cid) is not None:
                 out.append((cid, name, state.get(cid).value))
         return out
 
 
-_VALUE = lazy(rf"[₩$]?(?P<n>{arith.AMOUNT})(?P<unit>\s?(?:%|퍼센트|percent|원|won\b|krw\b|개월|개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|일|주(?:일)?|units?\b|pcs\b|pieces?\b|sets?\b|boxes\b|days?\b|weeks?\b))?", re.IGNORECASE)
+_VALUE = lazy(rf"[₩$]?(?P<n>{arith.AMOUNT})(?P<unit>\s?(?:%|퍼센트|percent|원|won\b|krw\b|개월|개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|일|주(?:일)?|점|표|학점|points?\b|votes?\b|credits?\b|units?\b|pcs\b|pieces?\b|sets?\b|boxes\b|days?\b|weeks?\b))?", re.IGNORECASE)
 
 
 def _uncounted(seg: str) -> str:
@@ -351,7 +440,8 @@ def skills(states: Sequence[State], lang: str) -> List[ListSkill]:
 
 
 def signature(states: Sequence[State]) -> Tuple[Any, ...]:
-    return tuple((c.id, c.value if c.id.endswith(".items") else "", c.source_ref if c.id.endswith(".items") else "", c.at if c.id.endswith(".items") else 0)
+    kept = lambda c: c.id.endswith((".items", ".crit")) or re.search(r"\.c\d+$", c.id)  # noqa: E731 - what its spec is made of
+    return tuple((c.id, c.value if kept(c) else "", c.source_ref if kept(c) else "", c.at if kept(c) else 0)
                  for s in states for c in s if c.id.startswith("list") and _CLAIM.match(c.id) and "#" not in c.id)
 
 
@@ -362,14 +452,17 @@ class Item(NamedTuple):
     u: Any = None
     a: Any = None
     d: Any = None
+    g: Any = None          # a grade or a value that is weighed, and its weight
+    w: Any = None
     unclear: str = ""      # its words, when they can mean each or all together
 
 
 class Read(NamedTuple):
     kind: str
     items: List[Item]
-    options: Dict[str, Any]      # "discount", "vat", "start", "basis"
+    options: Dict[str, Any]      # "discount", "vat", "start", "finish", "basis"
     unread: List[str]            # parts with a number that are no item
+    card: Optional[listkinds.Card] = None
 
 
 _COLON = lazy(r"^(?P<head>[^:：\n\d]{1,40})[:：\n]\s*(?P<body>.+)$", re.DOTALL)
@@ -390,6 +483,7 @@ _KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?
 _EN_ITEM = lazy(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _AMOUNT = lazy(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
 _STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
+_FINISH = lazy(r"종료|마감|까지|끝|완료|역산|거꾸로|납기|\b(?:end|finish|done|due|by|deadline|backwards?)\b")
 _START = lazy(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")
 _WEEKDAYS = lazy(r"평일|영업일|주말(?:은|을)? ?(?:제외|빼)|\b(?:weekdays|working days|business days)\b", re.IGNORECASE)
 _NO_ITEM = lazy(r"^(?:총액?|합계|총|소계|시작일?|종료일?|마감일?|예산|한도|total|sum|start|end|budget|deadline|discount|vat|tax|할인율?|부가세율?)$", re.IGNORECASE)
@@ -398,6 +492,7 @@ _NO_ITEM = lazy(r"^(?:총액?|합계|총|소계|시작일?|종료일?|마감일?
 def dates(text: str, today: Optional[datetime.date] = None) -> str:
     """`text` with its dates written as 2027-01-04; one without a year is the next such day."""
     today = today or datetime.date.today()
+    text = days.iso(text, today)
 
     def iso(m: "re.Match[str]") -> str:
         g = m.groupdict()
@@ -435,6 +530,9 @@ def _money(text: str) -> Any:
 def item(part: str, kind: str, each: str = "") -> Optional[Item]:
     """One item of a list, or None: also for an amount too large to count with."""
     try:
+        if kind in KINDS:
+            got = listkinds.entry(part, kind, 0)
+            return Item(_braced(got[0])[:30], **got[1]) if got else None
         return _item(part, kind, each)
     except arith.ParseError:
         return None
@@ -501,6 +599,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     if len(text) > 4000 or not re.search(r"\d", text):
         return None
     head, body = _body(text)
+    got = _read_kind(head, body, known)
+    if got is not None:
+        return got
     kind = next((k for k, pat in _KINDS if pat.search(head)), "")
     if not kind or _OTHER_WORK.search(head):
         return None
@@ -513,6 +614,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     items: List[Item] = []
     options: Dict[str, Any] = {}
     unread: List[str] = []
+    said = _ISO.search(dates(head)) if kind == PLAN and _START.search(head) else None
+    if said:  # "오늘부터 일정 짜줘: ..."
+        options["start"] = said.group()
     if kind == PLAN and _WEEKDAYS.search(text):
         options["basis"] = "weekdays"
     for part in _PART.split(body):
@@ -520,6 +624,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
         if not part:
             continue
         low = part.lower()
+        if kind == PLAN and _ISO.search(part) and _FINISH.search(low) and not _START.search(low):
+            options["finish"] = _ISO.search(part).group()  # type: ignore[union-attr]
+            continue
         if kind == PLAN and _ISO.search(part) and (_START.search(low) or _ISO.sub("", part).strip(" ,") == ""):
             options["start"] = _ISO.search(part).group()  # type: ignore[union-attr]
             left = re.sub(r"시작일?(?:은|는|:)?|착수일?|부터|(?:에|으로)?\s*시작(?:해|하는)?\S*|\bstart(?:s|ing)?(?: date)?\b|\bfrom\b|\bon\b", " ", _ISO.sub(" ", part), flags=re.IGNORECASE).strip()
@@ -543,6 +650,7 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     owned = [x for x in items if any(x.name.lower() == k.lower() for k in known)]
     # one item with a name is a quote too ("견적서: 모니터 5대 30만원"); without one, the quote of a quantity and a price is made
     alone = kind == QUOTE and len(items) == 1 and not unread and (items[0].q is not None and items[0].u is not None or each == "all")
+    alone = alone or kind == SPENT and len(items) == 1 and not unread and bool(re.search(r"목록|\blist\b", head))   # a list that has only begun
     if len(items) < 2 and not alone or owned and (kind == QUOTE or len(owned) == len(items)):
         return None
     if kind == PLAN and options.get("basis"):
@@ -555,22 +663,59 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     return Read(kind, items, options, unread)
 
 
+def _read_kind(head: str, body: str, known: Sequence[str]) -> Optional[Read]:
+    """A list of one of the kinds of `listkinds`, or None."""
+    kind = next((k for k, v in KINDS.items() if head and v.head.search(head)), "")
+    if not kind or re.search(r"[?？]|얼마|몇 ", body):
+        return None
+    parts = [p.strip() for p in _PART.split(body) if p and p.strip()]
+    if kind == listkinds.CARD:
+        card = listkinds.card(parts)
+        return Read(kind, [Item(x) for x in card.vendors], {}, [], card) if card else None
+    items: List[Item] = []
+    unread: List[str] = []
+    for part in parts:
+        try:
+            got = listkinds.entry(part, kind, len(items))
+        except arith.ParseError:
+            got = None
+        if got and not _NO_ITEM.match(got[0]) and all(x.name.lower() != got[0].lower() for x in items) and None not in got[1].values():
+            items.append(Item(_braced(got[0])[:30], **got[1]))
+        elif re.search(r"\d", part):
+            unread.append(part)
+    if len(items) < 2 or len(unread) >= len(items) or any(x.name.lower() == k.lower() for x in items for k in known):
+        return None
+    if kind == listkinds.LEDGER and not any(listkinds.income(x.name) for x in items):
+        return None  # a list of what was spent
+    return Read(kind, items, {}, unread)
+
+
 def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
     """The claims that begin a list."""
     ko, out = i18n.template_lang(lang) == "ko", []
     titles = [x.name for x in r.items]
     out.append(Claim(name + ".items", CONSTRAINT, ", ".join(titles), req, label=items_name(lang), source_ref=f"{r.kind}:{' '.join(map(str, range(1, len(titles) + 1)))}"))
     for i, x in enumerate(r.items, 1):
-        out += item_claims(x, name, i, req, lang)
+        out += item_claims(x, name, i, req, lang, r.kind)
+    if r.card is not None:
+        out.append(Claim(name + ".crit", CONSTRAINT, ", ".join(r.card.criteria), req, label="평가 기준" if ko else "criteria"))
+        for i, vendor in enumerate(r.card.vendors, 1):
+            out += [Claim(f"{name}.v{i}x{j}", ASSUMPTION, v, req, label=f"{vendor} {of}") for j, (of, v) in enumerate(zip(r.card.criteria, r.card.values[i - 1]), 1)]
+        word = KINDS[r.kind].words["w"]["ko" if ko else "en"]
+        out += [Claim(f"{name}.w{j}", ASSUMPTION, w, req, label=f"{of} {word}") for j, (of, w) in enumerate(zip(r.card.criteria, r.card.weights), 1)]
     if r.kind == QUOTE:
         for key, default, label in (("discount", 0, _t("discount", "할인율")), ("vat", 10, _t("VAT", "부가세율"))):
             out.append(Claim(f"{name}.{key}", ASSUMPTION, r.options.get(key, default), req, label=label["ko" if ko else "en"], source_ref="" if key in r.options else "default"))
     if r.kind == PLAN:
-        out.append(Claim(name + ".start", ASSUMPTION, r.options.get("start"), req, label="시작일" if ko else "start date"))
+        if r.options.get("finish") and not r.options.get("start"):
+            out.append(Claim(name + ".finish", CONSTRAINT, r.options["finish"], req, label="맞출 종료일" if ko else "finish by"))
+        else:
+            out.append(Claim(name + ".start", ASSUMPTION, r.options.get("start"), req, label="시작일" if ko else "start date"))
         out.append(Claim(name + ".basis", ASSUMPTION, _BASIS["ko" if ko else "en"][0 if r.options.get("basis") else 1], req, label="날짜 기준" if ko else "days counted"))
     return out
 
 
-def item_claims(x: Item, name: str, i: int, req: str, lang: str) -> List[Claim]:
+def item_claims(x: Item, name: str, i: int, req: str, lang: str, kind: str = TABLE) -> List[Claim]:
     word = "ko" if i18n.template_lang(lang) == "ko" else "en"
-    return [Claim(f"{name}.{f}{i}", ASSUMPTION, v, req, CONFIRMED, [], f"{x.name} {_FIELD[f][word]}") for f, v in (("q", x.q), ("u", x.u), ("a", x.a), ("d", x.d)) if v is not None]
+    return [Claim(f"{name}.{f}{i}", ASSUMPTION, v, req, CONFIRMED, [], f"{x.name} {field_word(kind, f)[word]}")
+            for f, v in (("q", x.q), ("u", x.u), ("a", x.a), ("d", x.d), ("g", x.g), ("w", x.w)) if v is not None]

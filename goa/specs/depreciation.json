@@ -1,0 +1,26 @@
+{
+  "name": "depreciation",
+  "title": {"en": "Depreciation", "ko": "감가상각"},
+  "triggers": ["depreciation", "감가상각"],
+  "inputs": [
+    {"id": "depreciation.cost", "currency": "KRW", "type": "Constraint", "label": {"en": "cost", "ko": "취득가"}, "default": 10000000, "parse": "number", "keywords": ["cost", "purchase price", "취득가", "취득가액", "취득원가"], "min": 0, "max": 1000000000000},
+    {"id": "depreciation.life", "type": "Constraint", "label": {"en": "useful life", "ko": "내용연수"}, "default": 5, "parse": "number", "keywords": ["useful life", "years", "내용연수", "년"], "min": 1, "max": 100},
+    {"id": "depreciation.salvage", "currency": "KRW", "type": "Constraint", "label": {"en": "salvage value", "ko": "잔존가치"}, "default": 0, "parse": "number", "keywords": ["salvage value", "salvage", "residual value", "잔존가치", "잔존가액"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "depreciation.base", "type": "Finding", "label": {"en": "depreciable amount", "ko": "상각 대상 금액"}, "depends_on": ["depreciation.cost", "depreciation.salvage"], "value": {"max": [0, {"sub": [{"ref": "depreciation.cost"}, {"ref": "depreciation.salvage"}]}]}},
+    {"id": "depreciation.yearly", "type": "Decision", "label": {"en": "yearly depreciation", "ko": "연 감가상각비"}, "depends_on": ["depreciation.base", "depreciation.life"], "value": {"round": {"div": [{"ref": "depreciation.base"}, {"ref": "depreciation.life"}]}}},
+    {"id": "depreciation.monthly", "type": "Finding", "label": {"en": "monthly depreciation", "ko": "월 감가상각비"}, "depends_on": ["depreciation.yearly"], "value": {"round": {"div": [{"ref": "depreciation.yearly"}, 12]}}},
+    {"id": "depreciation.rate", "type": "Finding", "label": {"en": "yearly rate (%)", "ko": "연 상각률(%)"}, "depends_on": ["depreciation.life"], "value": {"round": [{"div": [100, {"ref": "depreciation.life"}]}, 2]}},
+    {"id": "depreciation.after_one", "type": "Finding", "label": {"en": "book value after a year", "ko": "1년 뒤 장부가"}, "depends_on": ["depreciation.cost", "depreciation.yearly"], "value": {"sub": [{"ref": "depreciation.cost"}, {"ref": "depreciation.yearly"}]}},
+    {"id": "depreciation.summary", "type": "Decision", "label": {"en": "depreciation summary", "ko": "상각 요약"}, "depends_on": ["depreciation.yearly", "depreciation.life", "depreciation.salvage"], "value": {"format": {"en": "₩{y} a year for {n} years, straight line, down to ₩{s}", "ko": "정액법으로 {n}년 동안 매년 ₩{y}, 마지막에 ₩{s} 남음"}, "args": {"y": {"ref": "depreciation.yearly"}, "n": {"ref": "depreciation.life"}, "s": {"ref": "depreciation.salvage"}}}}
+  ],
+  "examples": [
+    {"text": "감가상각 계산: 취득가 2400만원, 내용연수 8년, 잔존가치 400만원", "lang": "ko", "expect": {"depreciation.cost": 24000000, "depreciation.life": 8, "depreciation.salvage": 4000000}},
+    {"text": "Depreciation: cost 6000000, useful life 3 years, salvage value 600000", "lang": "en", "expect": {"depreciation.cost": 6000000, "depreciation.life": 3, "depreciation.salvage": 600000}},
+    {"text": "감가상각을 내용연수 4년으로 봐줘", "lang": "ko", "expect": {"depreciation.life": 4}},
+    {"text": "Depreciation over 10 years", "lang": "en", "expect": {"depreciation.life": 10}},
+    {"text": "차량 감가상각 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Depreciation: check the book value after a year", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

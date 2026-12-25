@@ -1,0 +1,25 @@
+{
+  "name": "pricing",
+  "title": {"en": "Selling price", "ko": "판매가 계산"},
+  "triggers": ["selling price", "retail price", "판매가 계산", "판매가 정", "판매가격 계산", "판매 가격 계산", "판매 가격 정"],
+  "inputs": [
+    {"id": "pricing.cost", "currency": "KRW", "type": "Constraint", "label": {"en": "unit cost", "ko": "원가"}, "default": 7000, "parse": "number", "keywords": ["unit cost", "cost", "원가", "매입가"], "min": 0, "max": 1000000000000},
+    {"id": "pricing.margin", "unit": "%", "type": "Constraint", "label": {"en": "margin (%)", "ko": "마진율(%)"}, "default": 30, "parse": "number", "keywords": ["margin", "마진율", "마진", "이익률"], "min": 0, "max": 99}
+  ],
+  "claims": [
+    {"id": "pricing.share", "type": "Finding", "label": {"en": "cost share of the price (%)", "ko": "원가 비중(%)"}, "depends_on": ["pricing.margin"], "value": {"sub": [100, {"ref": "pricing.margin"}]}},
+    {"id": "pricing.price", "type": "Decision", "label": {"en": "price", "ko": "판매 금액"}, "depends_on": ["pricing.cost", "pricing.share"], "value": {"round": {"div": [{"mul": [{"ref": "pricing.cost"}, 100]}, {"ref": "pricing.share"}]}}},
+    {"id": "pricing.profit", "type": "Finding", "label": {"en": "profit per unit", "ko": "개당 이익"}, "depends_on": ["pricing.price", "pricing.cost"], "value": {"sub": [{"ref": "pricing.price"}, {"ref": "pricing.cost"}]}},
+    {"id": "pricing.markup", "type": "Finding", "label": {"en": "markup on cost (%)", "ko": "원가 대비 가산율(%)"}, "depends_on": ["pricing.cost", "pricing.profit"], "value": {"if": [{"lte": [{"ref": "pricing.cost"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "pricing.profit"}, 100]}, {"ref": "pricing.cost"}]}, 2]}]}},
+    {"id": "pricing.with_vat", "type": "Finding", "label": {"en": "price with VAT", "ko": "부가세 포함 금액"}, "depends_on": ["pricing.price"], "value": {"round": {"mul": [{"ref": "pricing.price"}, 1.1]}}},
+    {"id": "pricing.summary", "type": "Decision", "label": {"en": "price summary", "ko": "가격 요약"}, "depends_on": ["pricing.price", "pricing.margin", "pricing.with_vat"], "value": {"format": {"en": "₩{p} for a {m}% margin, ₩{v} with 10% VAT", "ko": "마진율 {m}%면 ₩{p}, 부가세 10%를 더하면 ₩{v}"}, "args": {"p": {"ref": "pricing.price"}, "m": {"ref": "pricing.margin"}, "v": {"ref": "pricing.with_vat"}}}}
+  ],
+  "examples": [
+    {"text": "판매가 계산: 원가 12000원, 마진율 40%", "lang": "ko", "expect": {"pricing.cost": 12000, "pricing.margin": 40}},
+    {"text": "Selling price: unit cost 9000, margin 25%", "lang": "en", "expect": {"pricing.cost": 9000, "pricing.margin": 25}},
+    {"text": "마진율 35%로 판매가 정해줘", "lang": "ko", "expect": {"pricing.margin": 35}},
+    {"text": "Retail price for a cost of 5,000 won", "lang": "en", "expect": {"pricing.cost": 5000}},
+    {"text": "신제품 판매가 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Selling price: show the markup", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

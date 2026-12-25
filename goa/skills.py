@@ -139,6 +139,10 @@ class Skill:
         """What this skill calls the claim `cid`, in every language it speaks; [] when the claim is not its own."""
         return []
 
+    def called(self, cid: str) -> List[str]:
+        """More words that can only mean the input `cid`, besides its names ("할인" for "할인율"); no unit is one."""
+        return []
+
     def on(self, state: State) -> "Skill":
         """This skill as `state` needs it: work made of items (see goa.lists) has the items of that state."""
         return self
@@ -568,7 +572,7 @@ class TripSkill(Skill):
     PIPELINE = produces = ("plan.train", "hotel.candidates", "plan.hotel", "plan.total")
 
     def owns(self, text):
-        t = text.lower()
+        t = re.sub(r"\btravel times?\b", " ", text.lower())
         if self._city(t) is None and not re.search(_TRIP, t):
             return False
         # a question about anything else ("is the trip refundable?", "how far is Busan from Seoul?"), or a request
@@ -767,7 +771,7 @@ class CalendarSkill(Skill):
     produces = ("meeting.tomorrow",)
 
     # what a meeting leaves behind, where it is, and meetings of other days: the demo calendar holds none of it
-    _OTHER = re.compile(r"회의(?:록|실|자료)|회의 ?(?:내용|결과|참석자)|미팅 ?(?:노트|내용|결과)|(?:지난|저번|어제|그제|모레|다음 ?주|다음 ?달|이번 ?달)[^.?!]{0,12}(?:회의|미팅)"
+    _OTHER = re.compile(r"회의(?:록|실|자료)|회의 ?비(?:용)?|회의 (?:총비용|요약)|\bmeeting costs?\b|\bcost of (?:a|the) meeting\b|회의 ?(?:내용|결과|참석자)|미팅 ?(?:노트|내용|결과)|(?:지난|저번|어제|그제|모레|다음 ?주|다음 ?달|이번 ?달)[^.?!]{0,12}(?:회의|미팅)"
                         r"|\bmeeting (?:room|notes?|minutes|summary)\b|\b(?:last|yesterday|next (?:week|month))\b[^.?!]{0,20}\bmeeting\b|\bmeeting\b[^.?!]{0,20}\b(?:yesterday|last week|next week)\b")
 
     def owns(self, text):

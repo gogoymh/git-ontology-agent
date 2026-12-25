@@ -37,12 +37,15 @@ why and the work built on it waits for a new value. `"unit": "%"` marks an input
 "raise it 10%" is asked about: ten percent of it, or ten points.
 
 `"convert": {"개월": [1, 12]}` lets a number be said in another unit: 240개월 is 240 × 1 / 12 years. A word that stands
-before its number works too ("연봉 6000만원" for a monthly pay). A number in a unit an input neither has nor converts
+before its number works too ("연봉 6000만원" for a monthly pay). `"counts": ["hours"]` names units a number may carry
+that do not find it: "workload 120 hours, 8 hours a day" has two of them. A number in a unit an input neither has nor converts
 ("3박스" of a quantity), money for a percentage ("할인 3만원"), a bare 0.035 for one, and two numbers for one input ("20개
 아니면 30개") are asked about.
 
 A change may be said against the value there is: "10개 늘려줘", "raise it by 10%", "두 배로", "절반으로" (see
 `relative_changes`). "10개로 늘려줘" names the new value. Korean number words ("스무 개", "만오천원") are read like digits.
+
+Optional `unless` lists phrases a trigger does not count in: "operating expenses" is no "expenses" report.
 
 Optional `examples` say how the spec should read its own sentences; `goa tools --check-specs` checks them (never the
 loader, so loading costs nothing more). Each text must read exactly the inputs its `expect` names and nothing else;
@@ -65,6 +68,7 @@ Built-in specs live in goa/specs/*.json; GOA_SPECS adds folders of the user's ow
 """
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
@@ -78,7 +82,7 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_constants as _sre  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-from . import i18n, log, numerals, relative, unplaced
+from . import i18n, links, log, numerals, relative, unplaced
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
@@ -152,6 +156,9 @@ def check_spec(spec: Any, name: str = "spec") -> None:
     triggers = spec.get("triggers")
     if not isinstance(triggers, list) or not triggers or not all(isinstance(t, str) and t.strip() for t in triggers):
         fail("`triggers` must be a non-empty list of words")
+    unless = spec.get("unless", [])
+    if not isinstance(unless, list) or not all(isinstance(t, str) and t.strip() for t in unless):
+        fail("`unless` must be a list of phrases")
     inputs, claims = spec.get("inputs", []), spec.get("claims")
     if not isinstance(inputs, list) or not isinstance(claims, list) or not claims:
         fail("`inputs` must be a list and `claims` a non-empty list")
@@ -255,7 +262,7 @@ def _finite(v: Any) -> bool:
 def _check_bounds(item: Dict[str, Any], fail) -> None:
     """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
     cid = item["id"]
-    named = [k for k in ("min", "max", "currency", "unit", "convert") if k in item]
+    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts") if k in item]
     if not named:
         return
     if item.get("parse") != "number":
@@ -267,6 +274,8 @@ def _check_bounds(item: Dict[str, Any], fail) -> None:
         fail(f"input {cid}: `currency` must be a three-letter code, like KRW")
     if "unit" in item and item["unit"] != "%":
         fail(f"input {cid}: `unit` can only be \"%\"")
+    if not isinstance(item.get("counts", []), list) or not all(isinstance(w, str) for w in item.get("counts", [])):
+        fail(f"input {cid}: `counts` must be a list of units")
     convert = item.get("convert", {})
     if not isinstance(convert, dict) or not all(isinstance(w, str) and w.strip() and isinstance(r, list) and len(r) == 2 and all(
             _is_number(x) and x > 0 for x in r) for w, r in convert.items()):
@@ -768,13 +777,15 @@ _TOOK_BACK = (r"(?:(?:으로|로)?\s*(?:(?:바꿔|해|변경해|고쳐)\s?(?:줘
 
 
 def _without_dropped(t: str, words: List[str]) -> str:
-    """`t` with the amounts it turns down blanked out: "20개 말고 30개", "not 20 but 30", "30 instead of 20"."""
-    unit = r"\s*(?:" + "|".join(sorted(map(re.escape, set(words) | UNITS), key=len, reverse=True)) + r")?"
+    """`t` with the amounts it turns down blanked out: "20개 말고 30개", "not 20 but 30", "30 instead of 20".
+
+    The blanks are bounded: three runs of them side by side would try every way to share out a long one."""
+    unit = r"\s{0,8}(?:" + "|".join(sorted(map(re.escape, set(words) | UNITS), key=len, reverse=True)) + r")?"
     for num in _tokens(t):
-        after = re.match(unit + rf"\s*{_KO_JOSA}\s*(?:말고|아니라|아니고|대신(?:에)?)", t[num.end:])
+        after = re.match(unit + rf"\s{{0,8}}{_KO_JOSA}\s{{0,8}}(?:말고|아니라|아니고|대신(?:에)?)", t[num.end:])
         lead = t[max(0, num.start - _LOOK_BACK):num.start]
         before = re.search(r"(?:(?<!why )\bnot|\binstead of|\brather than)\s+$", lead)
-        taken_back = None if after or before else re.match(unit + r"\s*" + _TOOK_BACK, t[num.end:])
+        taken_back = None if after or before else re.match(unit + r"\s{0,8}" + _TOOK_BACK, t[num.end:])
         if taken_back and re.search(r"\d", re.split(r"[.!?\n](?:\s|$)", t[num.end + taken_back.end():])[0]):
             after = taken_back
         if not after and not before:
@@ -823,9 +834,15 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tup
     hits = [h for h in hits if not any(n.start < h[1] and h[0] < n.end for n in every)]
     marks = sorted({(n.start, n.end) for n in every} | {(h[0], h[1]) for h in hits})
     cands = []  # (rank, gap, number index, input id)
+    starts, longest = [h[0] for h in hits], max((h[1] - h[0] for h in hits), default=0)
     for ni, num in enumerate(nums):
         s, e = num.start, num.end
-        for ks, ke, cid, unit in hits:
+        # what stands past the next number or keyword on either side can not be meant: only those near are looked at
+        at = bisect.bisect_left(marks, (e, 0))
+        after = min((b for _, b in marks[at:at + 1]), default=len(t))
+        at = bisect.bisect_left(marks, (s, 0))
+        before = max((a for a, b in marks[max(0, at - 2):at] if b <= s), default=0)
+        for ks, ke, cid, unit in hits[bisect.bisect_left(starts, before - longest):bisect.bisect_right(starts, after)]:
             if ks >= e:
                 gap_s, gap_e = e, ks
             elif ke <= s and not unit:
@@ -909,6 +926,7 @@ class SpecSkill(Skill):
         self.order = _topo(spec["claims"], lambda msg: (_ for _ in ()).throw(SpecError(msg)))
         self.produces = tuple(self.order)
         self.triggers = [t.lower() for t in spec["triggers"]]
+        self.unless = [t.lower() for t in spec.get("unless", ())]   # phrases of other work a trigger is part of
         words = set(self.triggers)
         for i in self.inputs:
             words.update(k.lower() for k in i.get("keywords", []))
@@ -937,6 +955,8 @@ class SpecSkill(Skill):
 
     def owns(self, text: str) -> bool:
         t = text.lower()
+        for phrase in self.unless:
+            t = t.replace(phrase, " ")
         return any(self._has(t, w) for w in self.triggers)
 
     def mentions(self, text: str) -> bool:
@@ -949,7 +969,24 @@ class SpecSkill(Skill):
             return title.get(self.lang) or title.get("en") or self.name
         return str(title)
 
+    def peers(self) -> Sequence["SpecSkill"]:
+        """The skills of the conversation, for the work that leans on a value of this one (see goa.links)."""
+        return ()
+
+    @property
+    def kind_title(self) -> str:
+        """What this work is called, in one or two words, without the values of its title."""
+        t = self.spec.get("title", self.name)
+        t = str(t.get(self.lang) or t.get("en") if isinstance(t, dict) else t)
+        return re.sub(r"\s*[({].*$", "", t).strip() or self.name
+
+    def on(self, state: State) -> "SpecSkill":
+        links.heal(self, state)
+        return self
+
     def names(self, cid: str) -> List[str]:
+        if links.fed(cid) in self._items:
+            return [f"{self.label(links.fed(cid))} " + ("출처" if self.lang == "ko" else "source")]
         item = self.work.get(cid) or self._items.get(cid, {})
         lab = item.get("label")
         full = [str(v) for v in (lab.values() if isinstance(lab, dict) else [lab]) if v]
@@ -958,6 +995,11 @@ class SpecSkill(Skill):
         words = {w for v in full for w in v.lower().split()}
         # an input's keyword that is a word of its label is its short name: "인원" for "참석 인원", never a unit
         return full + [k for k in item.get("keywords") or () if k.lower() in words and k not in full]
+
+    def called(self, cid: str) -> List[str]:
+        words = [w.lower() for w in self._items.get(cid, {}).get("keywords") or () if self._items[cid]["parse"] == "number"]
+        others = {w for other, ws in self._num_keywords for w in ws if other != cid}
+        return [w for w in words if len(w) > 1 and w not in UNITS and w not in others and not re.search(r"[%₩$]", w)]
 
     def _number_words(self, item: Dict[str, Any]) -> List[str]:
         words = [k.lower() for k in item["keywords"]]
@@ -999,7 +1041,7 @@ class SpecSkill(Skill):
             refused: List[Tuple[str, str, str, Any]] = []
             left, beside = t, []  # type: str, List[str]
             if len(self._num_keywords) and not self.name.startswith(("own", "list")):
-                for x in unplaced.strangers(t, [w for w in self._mention_words if w not in UNITS], lambda text: set(bind_numbers(text, self._num_keywords))):
+                for x in unplaced.strangers(t, [*(w for w in self._mention_words if w not in UNITS), *self.part_names()], lambda text: set(bind_numbers(text, self._num_keywords))):
                     left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
                     beside.append(x.said)
             changes = self._relative(left)
@@ -1090,7 +1132,7 @@ class SpecSkill(Skill):
             _log.info("spec %s: %s said in another unit: %s -> %s", self.name, cid, num.value, value)
             return num._replace(value=value), ""
         unit = _UNIT_AFTER.match(after)
-        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and cid[:4] != "own.":
+        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and unit.group(1) not in item.get("counts", ()) and cid[:4] != "own.":
             return num, unit.group(1)
         if cid in self._percents and isinstance(num.value, float) and 0 < num.value < 1 and not re.match(
                 r"\s?(?:%|퍼센트|프로|percent|p\b)", after) and not cid.startswith("own."):
@@ -1351,10 +1393,12 @@ class SpecSkill(Skill):
     def _next(self, state: State) -> Tuple[Optional[str], Any, List[str]]:
         """(claim id, value, reasons): the first claim that can be computed now, else why each root one cannot."""
         todo = self._todo(state)
-        blocked = {i["id"] for i in self.inputs
+        _, off = links.due(self, state)
+        blocked = {cid for cid, _ in off} | {i["id"] for i in self.inputs
                    if state.get(i["id"]) is not None and state.get(i["id"]).status == IN_PROGRESS}
         why = [(f"{i18n.josa(self.label(c), '이/가')} 정해지지 않았습니다." if self.lang == "ko"
-                else f"The {self.label(c)} is not set.") for c in self._items if c in blocked]
+                else f"The {self.label(c)} is not set.") for c in self._items if c in blocked and c not in dict(off)]
+        why += [links.missing(self, state, cid, how) for cid, how in off]
         for cid in todo:
             deps = self.work[cid].get("depends_on", [])
             if blocked.intersection(deps):
@@ -1377,6 +1421,14 @@ class SpecSkill(Skill):
         return None, None, why
 
     def next_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        return self.own_step(state, req, at) or links.follow(self, state, req, at)
+
+    def own_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        """The next claim of this work itself, without the work that leans on it."""
+        taken, _ = links.due(self, state)
+        if taken:
+            taken[0].from_, taken[0].at = req, at
+            return taken[:1]
         cid, value, _ = self._next(state)
         if cid is None:
             return None

@@ -14,12 +14,12 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import explain, i18n, lists, log, relative, seek, settled
+from . import explain, i18n, links, lists, log, relative, seek, settled, speech
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
-from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
-from .skills import _QUESTION, _TELL, Skill
+from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, link_id, same_value)
+from .skills import Skill
 from .specskill import DEFAULT, CalcError, SpecSkill, _tokens
 
 _log = log.get("inquiry")
@@ -44,18 +44,7 @@ class Reply(NamedTuple):
 
 
 # --- what kind of question it is ------------------------------------------------------------------------------------
-_END = r"(?=[\s,?？.!]|$)"
-_IF_KO = lazy(r"만약|만일|(?:이라|라|이|하|되|리|추|꾸|이|[\d가-힣%])면(?:은|요)?" + _END)
-_IF_EN = lazy(r"\bif\b|\bsuppos(?:e|ing)\b|\bassum(?:e|ing)\b|\bhypothetically\b"
-                    r"|\bwould\b.*\b(?:be|cost|come|look|change|happen)\b")
-# A request to change something, whatever condition it comes with ("괜찮으면 30개로 바꿔줘", "can you set it to 30?").
-_ORDER = lazy(r"(?:바꿔|바꾸어|고쳐|늘려|줄여|올려|낮춰|높여|내려|맞춰|잡아|짜|써|(?:변경|수정|정정|반영|적용|설정|준비|작성|진행)해"
-                    r"|(?<![가-힣])해) ?(?:줘|주세요|줄래|주실|줄 ?수|놔|둬|라(?![가-힣]))"
-                    r"|^\W*(?:(?:please|ok|okay|and|so|then|just),? )*(?:(?:can|could|would|will) you (?:please )?)?"
-                    r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch|use|keep|cap|put)\b"
-                    r"|,\s*(?:(?:please|then|just|can you|could you|would you|will you) )*"
-                    r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch)\b")
-_WHAT_IF = lazy(r"\bwhat (?:if|happens|would)\b|\bhow much would\b")
+_END, _IF_KO, _ORDER = speech._END, speech.IF_KO, speech.ORDER
 _OUTCOME = lazy(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
 _WHY = lazy(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
                   r"(?:calculated|computed|worked out|get|come (?:to|out))")
@@ -100,16 +89,7 @@ def undo_asked(text: str) -> bool:
     return bool(_UNDO.search(t)) and not _NO_UNDO.search(t)
 
 
-def _asks(t: str) -> bool:
-    return bool("?" in t or "？" in t or re.search(_QUESTION, t) or re.search(_TELL, t)
-                or re.search(r"(?:알려|보여|계산해|비교해|설명해|말해) ?(?:줘|주|봐)|궁금|\b(?:compare|explain|calculate)\b", t))
-
-
-def supposes(t: str) -> bool:
-    """Whether `t` (lowercased) asks what would come of a value, and does not ask to set it."""
-    if _WHAT_IF.search(t):
-        return True
-    return bool((_IF_KO.search(t) or _IF_EN.search(t)) and _asks(t) and not _ORDER.search(t))
+_asks, supposes = speech.asks, speech.supposes
 
 
 def _premise(text: str) -> str:
@@ -297,14 +277,32 @@ def _rows(skill: Skill, ids: List[str], state: State) -> List[str]:
 
 
 # --- the answers ---------------------------------------------------------------------------------------------------------
+_MUCH = lazy(r"몇 ?(?:%|퍼센트|프로|배)|얼마나|얼마(?:를|가)? ?(?:더|덜)|\bhow much (?:more|less|higher|lower)\b|\bwhat percent|\bby how\b")
+
+
 def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
     if not supposes(t) or not isinstance(skill, SpecSkill) and not _OUTCOME.search(t):
         return None
     premise = _premise(text)
+    beside = ""
+    doubt = skill.percent_doubt(premise, job.state) if isinstance(skill, SpecSkill) else None
+    if doubt is not None:  # "금리가 10% 오르면" on 4%: a part of it, as said; what points would be is said too
+        points = skill.interpret(relative.as_points(premise, doubt[0]), "probe", job.state, 0)
+        premise = relative.as_ratio(premise, doubt[0])
+        if points:
+            words = i18n.number(abs(doubt[0].amount))
+            beside = say(f"{words}%p를 말씀하신 것이면 ‘{words}%p’라고 보내 주세요. 그때는 {i18n.number(points[0].value)}%로 계산합니다.",
+                         f"If you meant {words} points, say “{words} points”: that would be {i18n.number(points[0].value)}%.")
     claims = [c for c in skill.interpret(premise, "probe", job.state, 0) if job.state.get(c.id) is not None
               or any(settled._at(n.lower(), t) for n in skill.names(c.id))]
-    refused = skill.refused(premise, job.state)
+    got = suppose(t, job, claims, skill.refused(premise, job.state), say)
+    return " ".join(filter(None, [got, beside])) if got else None
+
+
+def suppose(t: str, job: Job, claims: List[Claim], refused: List[str], say: _Words) -> Optional[str]:
+    """What the results would be with `claims`, next to what they are; `t` is the question, for the result it asks about."""
+    skill = job.skill
     kept = say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
     if not claims:
         return " ".join([*refused, kept]) if refused else None
@@ -315,11 +313,18 @@ def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     trial = _suppose(skill, base, claims)
     now, then = _results(skill, base), _results(skill, trial)
     moved = [c for c in then if not same_value(now.get(c), then[c])]
+    beyond = []   # what the work that leans on this one comes to
+    for s in links.followers(skill, base) if isinstance(skill, SpecSkill) else ():
+        for c in [x for x in s.produces if x not in then and trial.get(x) is not None and trial.get(x).type == DECISION and _number(trial.get(x).value)]:
+            if base.get(c) is not None and not same_value(base.get(c).value, trial.get(c).value):
+                beyond.append(f"{s.kind_title} {say.moved(s, trial, c, base.get(c).value, trial.get(c).value)}")
     was = ", ".join(say.supposed(skill, base, c) for c in claims)
     out = [say(f"{i18n.josa(was, '으로/로')} 가정하면", f"With {was}:")]
     if moved:
         rows = ", ".join(say.moved(skill, trial, c, now.get(c), then[c]) for c in _rows(skill, moved, trial))
+        rows = ", ".join([rows, *beyond[:MAX_ROWS]])
         out.append(say(f"{rows}입니다.", f"{rows}."))
+        out += _difference(t, skill, base, now, then, moved, say)
     elif not skill.waiting(trial):
         out.append(say("결과는 달라지지 않습니다.", "the results stay the same."))
     out += skill.waiting(trial) + refused + [say("가정한 계산이라 저장된 값은 그대로입니다.", "This is only a what-if: nothing stored was changed.")]
@@ -328,6 +333,55 @@ def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     return " ".join(out)
 
 
+def _difference(t: str, skill: Skill, base: State, now: Dict[str, Any], then: Dict[str, Any], moved: List[str], say: _Words) -> List[str]:
+    """How much the result asked about moves, in its own unit and as a percentage, for "얼마나 줄어?" and "몇 % 올라?"."""
+    numbers = [c for c in moved if _number(now.get(c)) and _number(then[c])]
+    if not numbers or not _MUCH.search(t):
+        return []
+    asked = [s.cid for s in _spoken(t, skill, base) if s.cid in numbers]
+    decided = [c for c in numbers if base.get(c).type == DECISION] or numbers
+    cid = asked[-1] if asked else decided[-1]
+    by = round(then[cid] - now[cid], 6)
+    label, size = base.get(cid).label or cid, i18n.number(abs(by))
+    part = f"{i18n.number(round(abs(by) / abs(now[cid]) * 100, 2))}%" if now[cid] else ""
+    return [say(f"{i18n.josa(label, '은/는')} {size}{f'({part})' if part else ''} {'늘어납니다' if by > 0 else '줄어듭니다'}.",
+                f"The {label} goes {'up' if by > 0 else 'down'} by {size}{f' ({part})' if part else ''}.")]
+
+
+_MOVED = lazy(r"(?:왜|이유|어째서).{0,30}(?:바뀌|바뀐|달라|올랐|오른|늘었|늘어|줄었|줄어|내렸|내린|떨어|커졌|작아|변했|변한)|(?:바뀌|바뀐|달라|올랐|오른|늘었|늘어난|줄었|줄어든|내린|커진|작아진|변한).{0,12}(?:왜|이유|때문)"
+              r"|\bwhy\b.{0,40}\b(?:change[ds]?|go up|go down|went|increase[ds]?|decrease[ds]?|drop(?:ped)?|r[io]se|fall|fell|differ\w*)\b")
+
+
+def _why_moved(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
+    """"왜 합계가 바뀌었어?": the request that moved it last and the conditions that request changed."""
+    t, skill = text.lower(), job.skill
+    if not isinstance(skill, SpecSkill) or not _MOVED.search(t) or settled.CHANGE.search(re.sub(r"바뀌|내리|\bchanged?\b", " ", t)):
+        return None
+    state = _finish(skill, job.state.copy())
+    ids = [cid for cid in dict.fromkeys(s.cid for s in _spoken(t, skill, state))] or [c for c in skill.produces if state.get(c) is not None and state.get(c).type == DECISION and _number(state.get(c).value)][-1:]
+    if not ids:
+        return None
+    lines = _lines(repo, job.ref, _owned_ids(job))
+    out = []
+    for cid in ids[:MAX_JOBS]:
+        values = lines.get(cid) or []
+        label = state.get(cid).label or cid
+        if len(values) < 2:
+            out.append(say(f"{i18n.josa(label, '은/는')} 바뀐 적이 없습니다. 처음부터 {say.exact(skill, cid, state.get(cid).value)}입니다.",
+                           f"The {label} has not changed: it has been {say.exact(skill, cid, state.get(cid).value)} from the start."))
+            continue
+        old, new = values[-2], values[-1]
+        causes = [(k, v) for k, v in lines.items() if k not in skill.produces and len(v) > 1 and k != cid and v[-1].from_ == new.from_ or k not in skill.produces and k != cid and len(v) > 1 and v[-1].at == new.at]
+        because = ", ".join(f"{v[-1].label or k} {say.value(skill, k, v[-2].value)} → {say.value(skill, k, v[-1].value)}" for k, v in causes)
+        if not because:
+            later = [(k, v) for k, v in lines.items() if k in skill._items and len(v) > 1] if isinstance(skill, SpecSkill) else []
+            later.sort(key=lambda r: r[1][-1].at)
+            because = ", ".join(f"{v[-1].label or k} {say.value(skill, k, v[-2].value)} → {say.value(skill, k, v[-1].value)}" for k, v in later[-1:])
+            causes = later[-1:]
+        nth = say.nth(causes[0][1][-1].from_ if causes else new.from_)
+        out.append(say(f"{i18n.josa(label, '은/는')} {say.value(skill, cid, old.value)}에서 {i18n.josa(say.value(skill, cid, new.value), '으로/로')} 바뀌었습니다." + (f" {nth}에서 {because}으로 바꾼 것이 이유입니다." if because else f" {nth}에서 바꿨습니다."),
+                       f"The {label} went from {say.value(skill, cid, old.value)} to {say.value(skill, cid, new.value)}" + (f" because of {nth}: {because}." if because else f" in {nth}.")))
+    return " ".join(out)
 
 
 def _source(c: Claim, skill: Skill, say: _Words) -> str:
@@ -372,6 +426,11 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
         value = say.value(skill, cid, c.value)
         deps = [state.get(d) for d in c.depends_on if state.get(d) is not None and state.get(d).status == CONFIRMED]
         if cid not in skill.produces or not deps:
+            link = state.get(link_id(cid))
+            if link is not None and link.source_ref:  # "단가가 왜 20500원이야?": the other work it follows
+                out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다. {say.nth(link.from_)}에서 {i18n.josa(str(link.value), '을/를')} 따라가도록 연결한 값입니다.",
+                               f"{label}: {value}. {say.nth(link.from_)[:1].upper() + say.nth(link.from_)[1:]} linked it to the {link.value}."))
+                continue
             source = _source(c, skill, say)
             out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다." + (
                 " 말씀하지 않으셔서 쓴 기본값입니다." if c.source_ref == DEFAULT else f" {source}에서 정한 값입니다." if source else ""),
@@ -399,22 +458,13 @@ def _compare(text: str, job: Job, say: _Words) -> Optional[str]:
         return None
     base = _finish(skill, job.state.copy())
     sets: List[Claim] = []
-    refused: List[str] = []
-    numbers = [n for n in _tokens(t) if n.value is not None]
-    if 2 <= len(numbers) <= 5:
-        head, tail = t[:numbers[0].start], t[numbers[-1].end:]
-        for n in numbers:  # the sentence with each of the values alone: "금리 3% 비교해줘", "금리 5% 비교해줘"
-            alone = head + t[n.start:n.end] + tail
-            sets += skill.interpret(alone, "probe", base, 0)
-            refused += skill.refused(alone, base)
-    else:
-        for item in skill.inputs:
-            said = [o for o in item.get("options", []) if skill._has(t, o.lower())
-                    or skill.shown(item["id"], o) != o and skill.shown(item["id"], o).lower() in t]
-            if item["parse"] == "choice" and len(said) > 1:
-                sets = [Claim(item["id"], item["type"], o, "probe", label=skill.label(item["id"])) for o in said]
-    if len({c.id for c in sets}) != 1 or len(sets) + len(refused) < 2:
-        return " ".join(refused) if refused and not sets else None
+    for item in skill.inputs:  # several numbers of one input are read by goa.several
+        said = [o for o in item.get("options", []) if skill._has(t, o.lower())
+                or skill.shown(item["id"], o) != o and skill.shown(item["id"], o).lower() in t]
+        if item["parse"] == "choice" and len(said) > 1:
+            sets = [Claim(item["id"], item["type"], o, "probe", label=skill.label(item["id"])) for o in said]
+    if not sets:
+        return None
     cid = sets[0].id
     trials = [(c, _suppose(skill, base, [c])) for c in sets]
     found = [_results(skill, s) for _, s in trials]
@@ -429,7 +479,7 @@ def _compare(text: str, job: Job, say: _Words) -> Optional[str]:
         lines.append(say(f"지금 값은 {say.value(skill, cid, now.value)}이고 바꾸지 않았습니다.",
                          f"It is {say.value(skill, cid, now.value)} now, and nothing was changed."))
     return "\n".join([say(f"{base.get(cid).label if now is not None else skill.label(cid)}별 결과입니다.", "Here they are side by side."),
-                      *lines, *refused])
+                      *lines])
 
 
 class _NoAnswer(Exception):
@@ -772,6 +822,11 @@ def _nth_piece(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
                f"The {nth} {title}: {', '.join(rows)} (from {say.nth(piece.request)}).") if rows else None
 
 
+def _names_input(t: str, skill: Skill) -> bool:
+    """Whether `t` says a name of an input of `skill` that is no unit."""
+    return any(settled._at(n.lower(), t) for i in getattr(skill, "inputs", ()) for n in skill.names(i["id"]) if len(n) > 1)
+
+
 # --- the door ---------------------------------------------------------------------------------------------------------------
 def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, lang: str) -> Optional[Reply]:
     """The answer to a question about `jobs` (open work first, then what main holds), or None when `text` is
@@ -787,13 +842,18 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
                 return Reply("value", said, j.ref)
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
+    if own and supposes(t):  # "만약 택시가 1만원이면 견적 합계는?": the premise is about a value of the other work
+        said = _premise(text).lower()
+        theirs = [j for j in jobs if j not in among and _names_input(said, j.skill)]
+        if theirs and not any(_names_input(said, j.skill) for j in among):
+            among, own = theirs, set()
     among = among or [j for j in jobs if isinstance(j.skill, lists.ListSkill) and j.skill.owns(text)]
     if not among or any(settled.another(text, j.skill) for j in among if j.skill.name in own):
         return None  # work of its own, which none of these is
     if not own:
         among = [j for j in among if settled.named(text, [j.skill], j.state)] or among
     say = _Words(lang)
-    for kind, read in (("history", lambda j: _nth_piece(text, j, say, repo)), ("history", lambda j: _changes(text, j, say, repo)),
+    for kind, read in (("history", lambda j: _nth_piece(text, j, say, repo)), ("why", lambda j: _why_moved(text, j, say, repo)), ("history", lambda j: _changes(text, j, say, repo)),
                        ("history", lambda j: _original(text, j, say, repo)), ("why", lambda j: _why(text, j, say)),
                        ("limit", lambda j: _limit(text, j, say)), ("compare", lambda j: _compare(text, j, say)),
                        ("what-if", lambda j: _what_if(text, j, say)), ("check", lambda j: _is_it(text, j, say)),
@@ -835,7 +895,7 @@ def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill
         new, old = repo.read_state(sha), repo.read_state(f"{sha}^")
         rows = [(c.id, old.get(c.id)) for c in new
                 if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req
-                and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
+                and not links.computed(new, c) and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
         rows = [(cid, c) for cid, c in rows if not named or cid in named]
         return (req, rows, [c.id for c in old if "#" in c.id]) if rows else None
 

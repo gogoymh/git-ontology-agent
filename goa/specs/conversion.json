@@ -1,0 +1,24 @@
+{
+  "name": "conversion",
+  "title": {"en": "Conversion rate", "ko": "구매 전환율"},
+  "triggers": ["conversion rate", "conversion funnel", "전환율 계산", "구매 전환", "방문 전환"],
+  "inputs": [
+    {"id": "conversion.visitors", "type": "Constraint", "label": {"en": "visitors", "ko": "방문자"}, "default": 1000, "parse": "number", "keywords": ["visitors", "visits", "방문자", "방문", "방문자 수"], "min": 1, "max": 1000000000000},
+    {"id": "conversion.buyers", "type": "Constraint", "label": {"en": "buyers", "ko": "구매자"}, "default": 50, "parse": "number", "keywords": ["buyers", "purchases", "orders", "구매", "구매자", "주문"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "conversion.rate", "type": "Decision", "label": {"en": "rate (%)", "ko": "구매율(%)"}, "depends_on": ["conversion.buyers", "conversion.visitors"], "value": {"round": [{"div": [{"mul": [{"ref": "conversion.buyers"}, 100]}, {"ref": "conversion.visitors"}]}, 2]}},
+    {"id": "conversion.left", "type": "Finding", "label": {"en": "visitors who did not buy", "ko": "사지 않은 방문자"}, "depends_on": ["conversion.visitors", "conversion.buyers"], "value": {"max": [0, {"sub": [{"ref": "conversion.visitors"}, {"ref": "conversion.buyers"}]}]}},
+    {"id": "conversion.per_buyer", "type": "Finding", "label": {"en": "visitors for one buyer", "ko": "구매 1건당 방문자"}, "depends_on": ["conversion.buyers", "conversion.visitors"], "value": {"if": [{"lte": [{"ref": "conversion.buyers"}, 0]}, 0, {"round": [{"div": [{"ref": "conversion.visitors"}, {"ref": "conversion.buyers"}]}, 1]}]}},
+    {"id": "conversion.one_more", "type": "Finding", "label": {"en": "buyers one point more brings", "ko": "1%p 오를 때 늘어나는 구매자"}, "depends_on": ["conversion.visitors"], "value": {"round": {"div": [{"ref": "conversion.visitors"}, 100]}}},
+    {"id": "conversion.summary", "type": "Decision", "label": {"en": "conversion summary", "ko": "전환 요약"}, "depends_on": ["conversion.rate", "conversion.per_buyer"], "value": {"format": {"en": "{r}%: one buyer in {v} visitors", "ko": "{r}%, 방문자 {v}명 중 1명이 구매"}, "args": {"r": {"ref": "conversion.rate"}, "v": {"ref": "conversion.per_buyer"}}}}
+  ],
+  "examples": [
+    {"text": "전환율 계산: 방문자 5000명, 구매 150명", "lang": "ko", "expect": {"conversion.visitors": 5000, "conversion.buyers": 150}},
+    {"text": "Conversion rate: visitors 2000, orders 30", "lang": "en", "expect": {"conversion.visitors": 2000, "conversion.buyers": 30}},
+    {"text": "구매 전환 계산해줘. 방문자는 800명이야", "lang": "ko", "expect": {"conversion.visitors": 800}},
+    {"text": "Conversion rate with 40 buyers", "lang": "en", "expect": {"conversion.buyers": 40}},
+    {"text": "쇼핑몰 구매 전환 봐줘", "lang": "ko", "expect": {}},
+    {"text": "Conversion rate: how many visitors for one buyer", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

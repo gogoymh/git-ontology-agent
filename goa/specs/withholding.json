@@ -1,0 +1,24 @@
+{
+  "name": "withholding",
+  "title": {"en": "Withholding", "ko": "프리랜서 원천징수"},
+  "triggers": ["withholding", "freelance pay", "freelancer pay", "원천징수", "프리랜서"],
+  "unless": ["원천징수액"],
+  "inputs": [
+    {"id": "withholding.pay", "type": "Constraint", "label": {"en": "gross pay", "ko": "지급액"}, "default": 1000000, "parse": "number", "keywords": ["gross pay", "pay", "fee", "won", "지급액", "계약 금액", "보수", "원"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "withholding.income_tax", "type": "Finding", "label": {"en": "income tax (3%)", "ko": "소득세(3%)"}, "depends_on": ["withholding.pay"], "value": {"round": {"mul": [{"ref": "withholding.pay"}, 0.03]}}},
+    {"id": "withholding.local_tax", "type": "Finding", "label": {"en": "local income tax (0.3%)", "ko": "지방소득세(0.3%)"}, "depends_on": ["withholding.income_tax"], "value": {"round": {"mul": [{"ref": "withholding.income_tax"}, 0.1]}}},
+    {"id": "withholding.withheld", "type": "Decision", "label": {"en": "amount withheld", "ko": "원천징수액"}, "depends_on": ["withholding.income_tax", "withholding.local_tax"], "value": {"sum": [{"ref": "withholding.income_tax"}, {"ref": "withholding.local_tax"}]}},
+    {"id": "withholding.net", "type": "Decision", "label": {"en": "amount paid out", "ko": "실지급액"}, "depends_on": ["withholding.pay", "withholding.withheld"], "value": {"sub": [{"ref": "withholding.pay"}, {"ref": "withholding.withheld"}]}},
+    {"id": "withholding.summary", "type": "Decision", "label": {"en": "withholding summary", "ko": "원천징수 요약"}, "depends_on": ["withholding.withheld", "withholding.net"], "value": {"format": {"en": "₩{w} withheld, ₩{n} paid out, assuming the 3.3% rate for business income", "ko": "₩{w}을 떼고 ₩{n} 지급 (사업소득 3.3%로 가정)"}, "args": {"w": {"ref": "withholding.withheld"}, "n": {"ref": "withholding.net"}}}}
+  ],
+  "examples": [
+    {"text": "프리랜서 원천징수 계산: 6월분 지급액 150만원", "lang": "ko", "expect": {"withholding.pay": 1500000}},
+    {"text": "Withholding on gross pay of 2,500,000 won", "lang": "en", "expect": {"withholding.pay": 2500000}},
+    {"text": "보수 80만원 원천징수 계산해줘", "lang": "ko", "expect": {"withholding.pay": 800000}},
+    {"text": "Freelancer pay: check the withholding tax", "lang": "en", "expect": {}, "mentions": true},
+    {"text": "원천징수 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Withholding: 1,200,000 won for the logo of March 3", "lang": "en", "expect": {"withholding.pay": 1200000}}
+  ]
+}

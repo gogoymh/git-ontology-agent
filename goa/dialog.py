@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, history, i18n, inquiry, language, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, stats, tables, todo
+from . import calculator, earlier, everyday, facts, finished, heard, history, i18n, inquiry, language, limits, links, listask, listing, log, measure, negation, notes, ownformula, places, plans, settled, several, smalltalk, speech, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -57,6 +57,10 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     """(what is left to read, None), or the message with the answer to one that only forbids, or can mean both."""
     if len(text) > 400:
         return text, None
+    text, told = heard.without(text)
+    if told:
+        _log.info("read without %d sentences that only tell something heard", len(told))
+        a._notices.append(inquiry._Words(a.lang)(f"‘{' '.join(told)[:80]}’ 부분은 들은 말이라 값으로 쓰지 않았습니다.", f"I took “{' '.join(told)[:80]}” as something you heard and used no value from it."))
     first = negation.read(text)
     if limits.states(text):
         return text, None  # "합계는 40만원을 넘기지 마" sets a limit
@@ -117,7 +121,9 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
     if len(text) > 2000:
         return None
-    for read in (language.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
+    if smalltalk.only_thanks(text):
+        return _tell(a, text, n, *smalltalk.answer(text, a.skills, a._jobs, a.lang))  # type: ignore[misc]
+    for read in (language.answer, places.answer, heard.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:
             return got
@@ -133,9 +139,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = todo.answer(a, text, n)
     if got is not None:
         return got
-    got = plans.answer(a, text, n) or listing.answer(a, text, n)
+    got = links.answer(a, text, n) or plans.answer(a, text, n) or listing.answer(a, text, n)
     if got is not None:
         return got
+    said = listask.once(text, a.lang)
+    if said:
+        return _tell(a, text, n, "sum", said)
     if history.times_asked(text):
         return _back_times(a, text, n, history.times_asked(text))
     if history.first_asked(text):
@@ -159,10 +168,16 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if got is not None:
         return got
     jobs = a._jobs()
-    found = tables.answer(text, jobs, a.skills, a.lang)
+    found = earlier.compare(text, a.skills, a.repo, main, _open_pieces(a), a.lang)
+    if found is not None:
+        return _tell(a, text, n, "compare", *found)
+    found = measure.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang)
+    found = tables.answer(text, jobs, a.skills, a.lang) or several.answer(text, jobs, a.skills, a.lang)
+    if found is not None:
+        return _tell(a, text, n, found.kind, found.text, found.ref)
+    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang)
     if said is not None:
         return _tell(a, text, n, "sum", said)
     found = tables.derived(text, jobs, a.lang)
@@ -179,7 +194,7 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     t = (p.text if p.job.ref else text).lower()  # without a piece to point at, `text` only says how many there are
     say = inquiry._Words(a.lang)
     title = p.job.skill.title_on("", main)
-    change = bool(settled.CHANGE.search(t)) and not inquiry.supposes(t)
+    change = bool(settled.CHANGE.search(t)) and not speech.supposes(t)
     if not p.job.ref:
         if not change and not any(x.skill.name == p.job.skill.name for x in a.open_tasks()):
             return None  # `inquiry` says how many there are
@@ -192,10 +207,10 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     left = Message(p.text, whole(text), getattr(text, "redacted", False))
     if not change:
         beside = any(x.skill.name == p.job.skill.name.partition("@")[0] for x in a.open_tasks())  # `inquiry` counts finished work only
-        if not (beside or inquiry.supposes(t) or inquiry._WHY.search(t) or inquiry._COMPARE.search(t) or tables._TABLE.search(t) or tables._CSV.search(t) or tables._IMPACT.search(t)):
+        if not (beside or speech.supposes(t) or inquiry._WHY.search(t) or inquiry._COMPARE.search(t) or tables._TABLE.search(t) or tables._CSV.search(t) or tables._IMPACT.search(t)):
             return None
         job = inquiry.Job(p.job.skill, p.job.state, p.job.ref)
-        got = tables.answer(p.text, [job], [job.skill], a.lang) or inquiry.answer(p.text, [job], [job.skill], a.repo, a.lang)
+        got = tables.answer(p.text, [job], [job.skill], a.lang) or several.answer(p.text, [job], [job.skill], a.lang) or inquiry.answer(p.text, [job], [job.skill], a.repo, a.lang)
         nth = i18n.ordinal(p.order, "ko" if say.ko else "en")
         lead = "" if "@" in job.skill.name else say(f"{nth} {title}: ", f"The {nth} {title}: ")
         if got is None and beside:

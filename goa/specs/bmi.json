@@ -1,0 +1,25 @@
+{
+  "name": "bmi",
+  "title": {"en": "BMI", "ko": "체질량지수"},
+  "triggers": ["bmi", "body mass index", "체질량지수", "체질량"],
+  "inputs": [
+    {"id": "bmi.height", "type": "Constraint", "label": {"en": "height (cm)", "ko": "키(cm)"}, "default": 170, "parse": "number", "keywords": ["height", "cm", "키", "신장"], "min": 50, "max": 350},
+    {"id": "bmi.weight", "type": "Constraint", "label": {"en": "weight (kg)", "ko": "몸무게(kg)"}, "default": 65, "parse": "number", "keywords": ["weight", "kg", "몸무게", "체중"], "min": 2, "max": 650}
+  ],
+  "claims": [
+    {"id": "bmi.square", "type": "Finding", "label": {"en": "height squared (m²)", "ko": "키의 제곱(m²)"}, "depends_on": ["bmi.height"], "value": {"round": [{"pow": [{"div": [{"ref": "bmi.height"}, 100]}, 2]}, 4]}},
+    {"id": "bmi.index", "type": "Decision", "label": {"en": "index value", "ko": "BMI 수치"}, "depends_on": ["bmi.weight", "bmi.square"], "value": {"round": [{"div": [{"ref": "bmi.weight"}, {"ref": "bmi.square"}]}, 1]}},
+    {"id": "bmi.low", "type": "Finding", "label": {"en": "lightest normal weight (kg)", "ko": "정상 체중 하한(kg)"}, "depends_on": ["bmi.square"], "value": {"round": [{"mul": [18.5, {"ref": "bmi.square"}]}, 1]}},
+    {"id": "bmi.high", "type": "Finding", "label": {"en": "heaviest normal weight (kg)", "ko": "정상 체중 상한(kg)"}, "depends_on": ["bmi.square"], "value": {"round": [{"mul": [22.9, {"ref": "bmi.square"}]}, 1]}},
+    {"id": "bmi.group", "type": "Finding", "label": {"en": "range", "ko": "구간"}, "depends_on": ["bmi.index"], "value": {"if": [{"gte": [{"ref": "bmi.index"}, 25]}, {"en": "obese", "ko": "비만"}, {"if": [{"gte": [{"ref": "bmi.index"}, 23]}, {"en": "overweight", "ko": "비만 전 단계"}, {"if": [{"gte": [{"ref": "bmi.index"}, 18.5]}, {"en": "normal", "ko": "정상"}, {"en": "underweight", "ko": "저체중"}]}]}]}},
+    {"id": "bmi.summary", "type": "Decision", "label": {"en": "BMI summary", "ko": "BMI 요약"}, "depends_on": ["bmi.index", "bmi.group", "bmi.low", "bmi.high"], "value": {"format": {"en": "BMI {b}, {g} by the Asia-Pacific ranges; normal is {l} to {h} kg", "ko": "BMI {b}, 대한비만학회 기준 {g}, 정상 체중은 {l}~{h}kg"}, "args": {"b": {"ref": "bmi.index"}, "g": {"ref": "bmi.group"}, "l": {"ref": "bmi.low"}, "h": {"ref": "bmi.high"}}}}
+  ],
+  "examples": [
+    {"text": "BMI 계산: 키 168cm, 몸무게 60kg", "lang": "ko", "expect": {"bmi.height": 168, "bmi.weight": 60}},
+    {"text": "BMI: height 180 cm, weight 82 kg", "lang": "en", "expect": {"bmi.height": 180, "bmi.weight": 82}},
+    {"text": "몸무게 55kg이면 체질량지수가 어떻게 되는지 계산해줘", "lang": "ko", "expect": {"bmi.weight": 55}},
+    {"text": "Body mass index for a height of 160 cm", "lang": "en", "expect": {"bmi.height": 160}},
+    {"text": "BMI 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "BMI: what is the normal range", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

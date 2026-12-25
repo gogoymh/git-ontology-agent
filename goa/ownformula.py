@@ -372,6 +372,12 @@ class Shelf:
 
     def update(self, states: Sequence[State]) -> List[Skill]:
         """The skills with the lists and the formulas `states` hold, the later states before the earlier ones."""
+        self.now = self._update(states)
+        for s in self.now:
+            s.peers = lambda: self.now  # type: ignore[method-assign,attr-defined]
+        return self.now
+
+    def _update(self, states: Sequence[State]) -> List[Skill]:
         seen = lists.signature(states)
         if seen != self._lists_seen:
             made = lists.skills(states, self.lang)

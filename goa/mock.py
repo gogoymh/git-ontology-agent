@@ -33,6 +33,7 @@ FAKE_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_K
 
 class Simulator:
     """A stand-in for every provider. `calls` records (provider, endpoint, role) per request."""
+    demo_data = True   # it plans trips with the offline demo's cities only
 
     def __init__(self) -> None:
         self.calls: List[Tuple[str, str, str]] = []

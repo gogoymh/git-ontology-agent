@@ -1,0 +1,26 @@
+{
+  "name": "ltv",
+  "title": {"en": "Lifetime value", "ko": "고객 생애 가치"},
+  "triggers": ["ltv", "lifetime value", "고객 생애 가치", "고객생애가치"],
+  "inputs": [
+    {"id": "ltv.revenue", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly revenue per customer", "ko": "고객당 월 매출"}, "default": 30000, "parse": "number", "keywords": ["monthly revenue", "revenue", "월 매출", "월매출", "매출"], "min": 0, "max": 10000000000},
+    {"id": "ltv.margin", "unit": "%", "type": "Constraint", "label": {"en": "margin (%)", "ko": "마진율(%)"}, "default": 50, "parse": "number", "keywords": ["margin", "마진율", "마진"], "min": 0, "max": 100},
+    {"id": "ltv.churn", "unit": "%", "type": "Constraint", "label": {"en": "monthly churn (%)", "ko": "월 이탈률(%)"}, "default": 5, "parse": "number", "keywords": ["churn", "이탈률", "이탈", "해지율"], "min": 0.01, "max": 100}
+  ],
+  "claims": [
+    {"id": "ltv.months", "type": "Finding", "label": {"en": "months a customer stays", "ko": "평균 유지 개월"}, "depends_on": ["ltv.churn"], "value": {"round": [{"div": [100, {"ref": "ltv.churn"}]}, 2]}},
+    {"id": "ltv.profit", "type": "Finding", "label": {"en": "monthly profit per customer", "ko": "고객당 월 이익"}, "depends_on": ["ltv.revenue", "ltv.margin"], "value": {"round": {"div": [{"mul": [{"ref": "ltv.revenue"}, {"ref": "ltv.margin"}]}, 100]}}},
+    {"id": "ltv.value", "type": "Decision", "label": {"en": "value per customer", "ko": "LTV 금액"}, "depends_on": ["ltv.revenue", "ltv.margin", "ltv.churn"], "value": {"round": {"div": [{"mul": [{"ref": "ltv.revenue"}, {"ref": "ltv.margin"}]}, {"ref": "ltv.churn"}]}}},
+    {"id": "ltv.revenue_all", "type": "Finding", "label": {"en": "revenue over the lifetime", "ko": "생애 매출"}, "depends_on": ["ltv.revenue", "ltv.churn"], "value": {"round": {"div": [{"mul": [{"ref": "ltv.revenue"}, 100]}, {"ref": "ltv.churn"}]}}},
+    {"id": "ltv.cac", "type": "Finding", "label": {"en": "acquisition cost to stay under", "ko": "권장 획득비 상한"}, "depends_on": ["ltv.value"], "value": {"round": {"div": [{"ref": "ltv.value"}, 3]}}},
+    {"id": "ltv.summary", "type": "Decision", "label": {"en": "LTV summary", "ko": "LTV 요약"}, "depends_on": ["ltv.value", "ltv.months", "ltv.cac"], "value": {"format": {"en": "₩{v} over {m} months; keep acquisition under ₩{c} for 3 to 1", "ko": "{m}개월 유지로 ₩{v}, LTV가 획득비의 3배가 되려면 고객당 ₩{c} 이하"}, "args": {"v": {"ref": "ltv.value"}, "m": {"ref": "ltv.months"}, "c": {"ref": "ltv.cac"}}}}
+  ],
+  "examples": [
+    {"text": "LTV 계산: 월 매출 5만원, 마진율 45%, 이탈률 4%", "lang": "ko", "expect": {"ltv.revenue": 50000, "ltv.margin": 45, "ltv.churn": 4}},
+    {"text": "LTV: monthly revenue 20000, churn 8%", "lang": "en", "expect": {"ltv.revenue": 20000, "ltv.churn": 8}},
+    {"text": "이탈률 3%로 고객 생애 가치 계산해줘", "lang": "ko", "expect": {"ltv.churn": 3}},
+    {"text": "Lifetime value at a margin of 55%", "lang": "en", "expect": {"ltv.margin": 55}},
+    {"text": "우리 서비스 LTV 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "LTV: what acquisition cost can we afford", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

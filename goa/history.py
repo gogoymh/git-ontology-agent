@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import inquiry, log, settled
+from . import inquiry, links, log, settled
 from .patterns import lazy
 from .inquiry import MAX_COMMITS, Correction, trailers
 from .intake import reading
@@ -74,7 +74,7 @@ def _commits(repo: Any, open_: Sequence[Tuple[str, str, Skill]]) -> List[Tuple[i
 
 def _inputs_changed(repo: Any, sha: str, req: str) -> List[Tuple[str, Optional[Claim]]]:
     new, old = repo.read_state(sha), repo.read_state(f"{sha}^")
-    rows = [(c.id, old.get(c.id)) for c in new if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req
+    rows = [(c.id, old.get(c.id)) for c in new if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req and not links.computed(new, c)
             and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
     rows += [(c.id, c) for c in old if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and new.get(c.id) is None]
     return rows
@@ -151,8 +151,10 @@ def first_values(repo: Any, skill: Skill, state: State, first: State, ref: str, 
     rows: List[Tuple[str, Optional[Claim]]] = []
     then = skill.on(first.copy())   # an item taken out since is one of this work too
     mine = lambda cid: bool(skill.names(cid) or then.names(cid))  # noqa: E731
+    linked = links.live(first)
+    same = {cid for cid, source in links.live(state).items() if linked.get(cid) == source}   # it follows that work, then as now
     for c in state:
-        if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and mine(c.id):
+        if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.id not in same and mine(c.id):
             was = first.get(c.id)
             if was is None or not same_value(was.value, c.value):
                 rows.append((c.id, was))

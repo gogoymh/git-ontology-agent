@@ -1,0 +1,26 @@
+{
+  "name": "installment",
+  "title": {"en": "Installments", "ko": "할부"},
+  "triggers": ["installment plan", "installment payment", "pay in installments", "할부"],
+  "inputs": [
+    {"id": "installment.price", "currency": "KRW", "type": "Constraint", "label": {"en": "purchase price", "ko": "구매 금액"}, "default": 1200000, "parse": "number", "keywords": ["purchase price", "price", "구매 금액", "구매액", "구매가", "원"], "min": 0, "max": 1000000000000},
+    {"id": "installment.months", "type": "Constraint", "label": {"en": "months", "ko": "할부 개월"}, "default": 12, "parse": "number", "keywords": ["months", "month", "개월"], "min": 1, "max": 120},
+    {"id": "installment.fee_rate", "unit": "%", "type": "Constraint", "label": {"en": "yearly fee (%)", "ko": "연 수수료율(%)"}, "default": 0, "parse": "number", "keywords": ["fee", "수수료율", "수수료", "이자율"], "min": 0, "max": 100}
+  ],
+  "claims": [
+    {"id": "installment.principal", "type": "Finding", "label": {"en": "principal a month", "ko": "월 원금"}, "depends_on": ["installment.price", "installment.months"], "value": {"round": {"div": [{"ref": "installment.price"}, {"ref": "installment.months"}]}}},
+    {"id": "installment.fee", "type": "Finding", "label": {"en": "fees in all", "ko": "총 수수료"}, "depends_on": ["installment.price", "installment.fee_rate", "installment.months"], "value": {"round": {"div": [{"mul": [{"ref": "installment.price"}, {"ref": "installment.fee_rate"}, {"sum": [{"ref": "installment.months"}, 1]}]}, 2400]}}},
+    {"id": "installment.total", "type": "Finding", "label": {"en": "paid in all", "ko": "총 납부액"}, "depends_on": ["installment.price", "installment.fee"], "value": {"sum": [{"ref": "installment.price"}, {"ref": "installment.fee"}]}},
+    {"id": "installment.monthly", "type": "Decision", "label": {"en": "payment a month", "ko": "월 납부액"}, "depends_on": ["installment.total", "installment.months"], "value": {"round": {"div": [{"ref": "installment.total"}, {"ref": "installment.months"}]}}},
+    {"id": "installment.extra", "type": "Finding", "label": {"en": "extra cost (%)", "ko": "추가 부담(%)"}, "depends_on": ["installment.price", "installment.fee"], "value": {"if": [{"lte": [{"ref": "installment.price"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "installment.fee"}, 100]}, {"ref": "installment.price"}]}, 2]}]}},
+    {"id": "installment.summary", "type": "Decision", "label": {"en": "installment summary", "ko": "할부 요약"}, "depends_on": ["installment.monthly", "installment.months", "installment.fee"], "value": {"format": {"en": "₩{m} a month for {n} months, ₩{f} in fees", "ko": "월 ₩{m}씩 {n}개월, 수수료 ₩{f}"}, "args": {"m": {"ref": "installment.monthly"}, "n": {"ref": "installment.months"}, "f": {"ref": "installment.fee"}}}}
+  ],
+  "examples": [
+    {"text": "할부 계산: 구매 금액 90만원, 6개월, 수수료율 12%", "lang": "ko", "expect": {"installment.price": 900000, "installment.months": 6, "installment.fee_rate": 12}},
+    {"text": "Installment plan: price 600000, 3 months", "lang": "en", "expect": {"installment.price": 600000, "installment.months": 3}},
+    {"text": "할부 24개월로 계산해줘", "lang": "ko", "expect": {"installment.months": 24}},
+    {"text": "Installment payment with a fee of 9%", "lang": "en", "expect": {"installment.fee_rate": 9}},
+    {"text": "노트북 할부 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Pay in installments: show the fees", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

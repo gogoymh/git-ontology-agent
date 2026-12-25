@@ -1,0 +1,26 @@
+{
+  "name": "staffing",
+  "title": {"en": "Staffing", "ko": "투입 인력"},
+  "triggers": ["staffing", "man-hours", "person-hours", "투입 인력", "투입 인원", "공수 계산"],
+  "inputs": [
+    {"id": "staffing.work", "counts": ["시간", "hours", "hour"], "type": "Constraint", "label": {"en": "work (hours)", "ko": "작업량(시간)"}, "default": 120, "parse": "number", "keywords": ["work", "workload", "작업량", "총 작업"], "min": 0, "max": 1000000000},
+    {"id": "staffing.per_day", "counts": ["시간", "hours", "hour"], "type": "Constraint", "label": {"en": "hours a day", "ko": "하루 작업 시간"}, "default": 8, "parse": "number", "keywords": ["a day", "per day", "daily", "하루", "일일"], "min": 0.5, "max": 24},
+    {"id": "staffing.people", "type": "Constraint", "label": {"en": "people", "ko": "인원"}, "default": 3, "parse": "number", "keywords": ["people", "workers", "명", "인원", "인력"], "min": 1, "max": 1000000}
+  ],
+  "claims": [
+    {"id": "staffing.capacity", "type": "Finding", "label": {"en": "hours a day in all", "ko": "하루 처리 시간"}, "depends_on": ["staffing.per_day", "staffing.people"], "value": {"mul": [{"ref": "staffing.per_day"}, {"ref": "staffing.people"}]}},
+    {"id": "staffing.days", "type": "Decision", "label": {"en": "working days", "ko": "걸리는 날"}, "depends_on": ["staffing.work", "staffing.capacity"], "value": {"ceil": {"div": [{"ref": "staffing.work"}, {"ref": "staffing.capacity"}]}}},
+    {"id": "staffing.person_days", "type": "Finding", "label": {"en": "person-days", "ko": "공수(인일)"}, "depends_on": ["staffing.work", "staffing.per_day"], "value": {"round": [{"div": [{"ref": "staffing.work"}, {"ref": "staffing.per_day"}]}, 2]}},
+    {"id": "staffing.person_months", "type": "Finding", "label": {"en": "person-months of 20 days", "ko": "공수(인월, 20일 기준)"}, "depends_on": ["staffing.person_days"], "value": {"round": [{"div": [{"ref": "staffing.person_days"}, 20]}, 2]}},
+    {"id": "staffing.spare", "type": "Finding", "label": {"en": "hours to spare", "ko": "남는 시간"}, "depends_on": ["staffing.days", "staffing.capacity", "staffing.work"], "value": {"sub": [{"mul": [{"ref": "staffing.days"}, {"ref": "staffing.capacity"}]}, {"ref": "staffing.work"}]}},
+    {"id": "staffing.summary", "type": "Decision", "label": {"en": "staffing summary", "ko": "투입 요약"}, "depends_on": ["staffing.people", "staffing.days", "staffing.person_days"], "value": {"format": {"en": "{p} people take {d} working days, {m} person-days in all", "ko": "{p}명이면 {d}일, 모두 {m}인일"}, "args": {"p": {"ref": "staffing.people"}, "d": {"ref": "staffing.days"}, "m": {"ref": "staffing.person_days"}}}}
+  ],
+  "examples": [
+    {"text": "투입 인력 계산: 작업량 200시간, 하루 5시간, 4명", "lang": "ko", "expect": {"staffing.work": 200, "staffing.per_day": 5, "staffing.people": 4}},
+    {"text": "Staffing: workload 90, 5 people", "lang": "en", "expect": {"staffing.work": 90, "staffing.people": 5}},
+    {"text": "투입 인원을 6명으로 계산해줘", "lang": "ko", "expect": {"staffing.people": 6}},
+    {"text": "Staffing for a workload of 300", "lang": "en", "expect": {"staffing.work": 300}},
+    {"text": "투입 인력 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Staffing: how many person-days is it", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

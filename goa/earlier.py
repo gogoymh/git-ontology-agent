@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, log, settled
+from . import i18n, inquiry, links, log, settled
 from .patterns import lazy
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State
 from .skills import Skill
@@ -56,6 +56,7 @@ def shelve(state: State, skill: Skill, n: int, keep: bool = True) -> List[str]:
             state.put(c)
         if not keep:
             del state.claims[cid]
+    links.moved(state, ids, n)
     return ids
 
 
@@ -88,7 +89,9 @@ def renumbered(skill: SpecSkill, n: int, order: int = 0) -> SpecSkill:
     title = title if isinstance(title, dict) else {"en": str(title), "ko": str(title)}
     if order:
         title = {k: f"{i18n.ordinal(order, k)} {v}" for k, v in title.items() if k in ("en", "ko")}
-    return SpecSkill({**spec, **new, "name": f"{spec['name']}@{n}", "title": title}, skill.lang, skill.source)
+    out = SpecSkill({**spec, **new, "name": f"{spec['name']}@{n}", "title": title}, skill.lang, skill.source)
+    out.peers = skill.peers  # type: ignore[method-assign]
+    return out
 
 
 def called(name: str, skills: Sequence[Skill]) -> Optional[Skill]:
@@ -237,6 +240,59 @@ def total(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Seq
     body = " + ".join(f"{label} {i18n.number(v)}" for label, v in rows)
     out = sum(v for _, v in rows)
     return say(f"더하면 {i18n.number(out)}입니다. {body}.", f"Together that is {i18n.number(out)}: {body}."), "main"
+
+
+_VERSUS = lazy(r"비교|차이|나란히|둘 ?중|중에?서? ?(?:뭐|뭘|무엇|어느|어떤|누가|더|제일|가장)|(?:뭐|무엇|어느|어떤)[가-힣 ]{0,6}(?:더|제일|가장) ?|\b(?:compar\w*|versus|vs|side by side|which(?: one)?|bigger|larger|cheaper|higher|lower|smaller)\b")
+_WHICH_ONE = lazy(r"(?:더|제일|가장) ?(?P<up>크|커|큰|비싸|비싼|높|많|나가)|(?:더|제일|가장) ?(?P<down>작|싸|싼|저렴|낮|적)|\b(?P<en>bigger|larger|higher|more expensive|biggest|largest|highest|most expensive)\b|\b(?P<en2>cheaper|smaller|lower|cheapest|smallest|lowest)\b")
+
+
+def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequence[Tuple[int, str, State, str]], lang: str) -> Optional[Tuple[str, str]]:
+    """(answer, ref) to "두 견적 비교해줘" and "견적 두 개 중에 뭐가 더 커?": pieces of one kind of work side by side."""
+    t = text.lower()
+    if not _VERSUS.search(t) or settled.CHANGE.search(t) or len(t) > 200:
+        return None
+    own = [s for s in settled.owners(skills, text) if isinstance(s, SpecSkill)]
+    if len(own) != 1 or settled.another(text, own[0]) or not (_ALL.search(t) or len(_WHICH.findall(t)) > 1 or re.search(r"견적들|끼리|둘 ?중", t) or _WHICH_ONE.search(t)):
+        return None
+    skill, say = own[0], inquiry._Words(lang)
+    all_ = pieces(repo, skill, main, [(n, b, s) for n, b, s, name in open_ if name == skill.name])
+    orders = [inquiry._ORDINAL_KO.get(m["ko"] or "") or inquiry._ORDINAL_EN.get(re.sub(r"^the ", "", m["en"] or "")) or int(m["n"] or 0) for m in _WHICH.finditer(t)]
+    chosen = [(o, all_[o - 1]) for o in orders if 1 <= o <= len(all_)] if len(orders) > 1 else list(enumerate(all_, 1))
+    many = _ALL.search(t)
+    want = _COUNT.get((many.group("ko") or many.group("en") or "") if many else "")
+    if want and len(orders) < 2:
+        chosen = chosen[-want:]
+    title = skill.title_on("", main)
+    if len(chosen) < 2:
+        if not all_ or not (_ALL.search(t) or len(orders) > 1):
+            return None
+        return say(f"{title} 작업이 {len(all_)}건뿐이라 비교할 수 없습니다.", f"There is only {len(all_)} of that work ({title}), so there is nothing to compare."), "main"
+    chosen = chosen[-6:]
+    rows, totals = [], []
+    for order, p in chosen:
+        state = inquiry._finish(p.skill, p.state.copy())
+        cid = _asked(_VERSUS.sub(" ", t), p.skill, state)
+        given = [say.named(p.skill, state, i["id"], state.get(i["id"]).value) for i in p.skill.inputs if state.get(i["id"]) is not None and state.get(i["id"]).value is not None]
+        end = state.get(cid) if cid else None
+        name = f"{i18n.ordinal(order, 'ko' if say.ko else 'en')} {title}"
+        rows.append(f"- {name}: {', '.join(given[:6])}" + (f" → {end.label or cid} {i18n.number(end.value)}" if end is not None else ""))
+        if end is not None and inquiry._number(end.value):
+            totals.append((end.value, name, end.label or cid))
+    lead = ""
+    if len(totals) == len(chosen):
+        m = _WHICH_ONE.search(t)
+        down = bool(m and (m["down"] or m["en2"]))
+        best = (min if down else max)(v for v, _, _ in totals)
+        top = [name for v, name, _ in totals if v == best]
+        other = (max if down else min)(v for v, _, _ in totals)
+        label = totals[0][2]
+        if best == other:
+            lead = say(f"{i18n.josa(label, '이/가')} 모두 {i18n.number(best)}으로 같습니다.", f"They have the same {label}: {i18n.number(best)}.")
+        else:
+            gap = i18n.number(round(abs(best - other), 6))
+            lead = say(f"{label} 기준으로 {i18n.josa(', '.join(top), '이/가')} 더 {'작습니다' if down else '큽니다'}. 차이는 {gap}입니다.",
+                       f"By {label}, {i18n.join(top, 'en')} is {'lower' if down else 'higher'}. The difference is {gap}.")
+    return "\n".join(filter(None, [lead, *rows])), "main"
 
 
 def _no_sum_words(t: str) -> str:

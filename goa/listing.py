@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, lists, log, notes, settled
+from . import i18n, inquiry, listask, lists, log, notes, schedule, settled
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -53,7 +53,23 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if not jobs or len(text) > 400:
         return None
     t = text.lower()
+    if not _others(a, t, text, jobs):
+        got = schedule.answer(a, text, n, _about(t, jobs))
+        if got is not None:
+            return got
+        about, change = _about(t, jobs), inquiry._asks(t) and not re.search(r"해\s?줘|해 ?주세요|해라", t)
+        got = (listask.answer(a, t, text, n, about) if not inquiry.supposes(t) or not re.search(r"\d", t) else None) or (
+            None if change else listask.categorize(a, t, text, n, about) or listask.every(a, t, text, n, about) or listask.moved(a, t, text, n, about))
+        if got is not None:
+            return got
     return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
+
+
+def _others(a: "Agent", t: str, text: str, jobs: Sequence["inquiry.Job"]) -> bool:
+    """Whether `t` calls other work by name and none of the lists: "견적 평균은?" beside a list of expenses."""
+    if any(j.skill.owns(t) or any(settled._at(x.lower(), t) for _, x in j.skill.items) for j in jobs):
+        return False
+    return any(j.skill.owns(t) for j in a._jobs() if not isinstance(j.skill, lists.ListSkill)) or bool(settled.owners(a.skills, text))
 
 
 def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["Answer"]:
@@ -68,7 +84,7 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         shown = i18n.number(x.u)
         return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’에서 {shown}은 하나당 값인가요, 모두 합친 값인가요? ‘개당’ 또는 ‘모두 합쳐서’로 답해 주세요.",
                                                   f"In “{x.unclear}”, is {shown} for each one or for all of them? Reply “each” or “in total”."), Unclear=json.dumps(["each", source]))
-    if r.kind == lists.PLAN and not r.options.get("start"):
+    if r.kind == lists.PLAN and not r.options.get("start") and not r.options.get("finish"):
         names = ", ".join(f"{x.name} {x.d}" + ("일" if say.ko else " days") for x in r.items)
         return notes.tell(a, text, n, "list", say(f"언제 시작하나요? 시작일을 알려 주시면 일정을 짜겠습니다: {names}.", f"When does it start? Tell me the start date and I'll lay out the schedule: {names}."), Unclear=json.dumps(["start", source]))
     name, state = f"list{n}", a.repo.read_state("main")
@@ -81,6 +97,8 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         raise RuntimeError(f"{name} could not be read back")
     if r.unread:
         a._notices.append(say(f"읽지 못해 넣지 않은 부분이 있습니다: {', '.join(r.unread[:3])}.", f"I could not read this part, so it is not in: {', '.join(r.unread[:3])}."))
+    if r.kind == lists.PLAN and r.options.get("start") and r.options.get("finish"):
+        a._notices.append(schedule.margin(skill, state, r.options["finish"], say))
     if r.kind == lists.TABLE:
         a._notices.append("\n" + _grid(skill, state, say))
     _log.info("req.%d begins a %s of %d items", n, r.kind, len(r.items))
@@ -197,6 +215,12 @@ def _take_out(a: "Agent", text: str, n: int, job: "inquiry.Job", gone: List[int]
     return _commit(a, text, n, job, left, [])
 
 
+def next_item(job: "inquiry.Job") -> int:
+    """The number of an item no item of the list ever had."""
+    used = [int(m.group(1)) for c in job.state.claims for m in [re.match(re.escape(job.skill.name) + r"\.[a-z]+(\d+)$", c)] if m]
+    return max(used, default=0) + 1
+
+
 def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:
     say, skill = inquiry._Words(a.lang), job.skill
     said, spot = str(text).strip().rstrip(".!"), len(skill.items)
@@ -229,12 +253,11 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
     if kind == lists.PLAN:
         job.skill._seen(job.state)
         new = [x._replace(d=int(x.d / 7 * 5) if skill._weekdays and re.match(r"주|week", x.unclear.lower()) else x.d, unclear="") for x in new]
-    used = [int(m.group(1)) for c in job.state.claims for m in [re.match(re.escape(skill.name) + r"\.[quad](\d+)$", c)] if m]
-    first = max(used, default=0) + 1
+    first = next_item(job)
     claims: List[Claim] = []
     added: List[Tuple[int, str]] = []
     for i, x in enumerate(new, first):
-        claims += lists.item_claims(x, skill.name, i, f"req.{n}", a.lang)
+        claims += lists.item_claims(x, skill.name, i, f"req.{n}", a.lang, kind)
         added.append((i, x.name))
     return _commit(a, text, n, job, [*skill.items[:spot], *added, *skill.items[spot:]], claims)
 

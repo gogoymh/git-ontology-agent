@@ -30,6 +30,7 @@ class Curve:
         self.scale = 100 if cid in skill._percents or isinstance(self.now, float) else 1
         self.low = int(round(self.item.get("min", 0) * self.scale))
         self.high = int(round(self.item.get("max", 10 ** 15) * self.scale))
+        self.days = isinstance(getattr(base.get(out), "value", None), str)   # a day: it can be compared with a limit, not counted with
         self.seen: Dict[int, Optional[float]] = {}
 
     def at(self, k: int) -> Any:
@@ -41,7 +42,7 @@ class Curve:
                 raise TooMany()
             trial = inquiry._suppose(self.skill, self.base, [Claim(self.cid, self.item["type"], self.at(k), "probe", label=self.skill.label(self.cid))])
             c = trial.get(self.out)
-            self.seen[k] = c.value if c is not None and c.status == CONFIRMED and inquiry._number(c.value) else None
+            self.seen[k] = c.value if c is not None and c.status == CONFIRMED and (inquiry._number(c.value) or self.days) else None
         return self.seen[k]
 
     def points(self) -> List[int]:

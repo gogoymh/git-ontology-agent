@@ -277,6 +277,8 @@ def _today(t: str) -> Optional[Answer]:
     m = _full(rf"(?:({_NEAR_RE})\s*(?:부터|에서|로부터|기준(?:으로)?|날짜로)?\s*)?(?:(영업일|평일)(?: ?기준)?(?:으로)?\s*)?(\d{{1,6}})\s?(영업일|일|주일|주|개월|달|년)\s*{_WAY_KO}{_DAY_TAIL}", t)
     if m:
         near, work, n, unit, way = m.groups()
+        if _re(r"[월화수목금토일]요일").search(t):
+            return None  # "2주 뒤 금요일": that Friday, not the day two weeks from now (see goa.days)
         if not near and not _re(r"며칠|몇|언제|요일|날짜").search(t):
             return None
         sign = -1 if way in ("전", "이전") else 1
