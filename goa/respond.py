@@ -81,7 +81,7 @@ def _to(value) -> str:
     one that ends in a time or a parenthesis keeps 로, as what it is read by is not its last character
     ("KTX(서울→부산)로")."""
     v = str(value)
-    return i18n.josa(v, "으로/로") if "가" <= v[-1:] <= "힣" or re.fullmatch(r"-?[\d,]+(?:\.\d+)?", v) else f"{v}로"
+    return i18n.josa(v, "으로/로") if "가" <= v[-1:] <= "힣" or re.search(r"(?:^|\s)-?[\d,]+(?:\.\d+)?$", v) else f"{v}로"
 
 
 # Facts that hold claim values: a number among them is shown with thousands commas, a list with commas between.

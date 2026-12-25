@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, lists, log, notes, settled
+from . import i18n, inquiry, listask, lists, log, notes, settled
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -53,7 +53,20 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if not jobs or len(text) > 400:
         return None
     t = text.lower()
+    if not _others(a, t, text, jobs):
+        about, change = _about(t, jobs), inquiry._asks(t) and not re.search(r"해\s?줘|해 ?주세요|해라", t)
+        got = (listask.answer(a, t, text, n, about) if not inquiry.supposes(t) or not re.search(r"\d", t) else None) or (
+            None if change else listask.categorize(a, t, text, n, about) or listask.every(a, t, text, n, about) or listask.moved(a, t, text, n, about))
+        if got is not None:
+            return got
     return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
+
+
+def _others(a: "Agent", t: str, text: str, jobs: Sequence["inquiry.Job"]) -> bool:
+    """Whether `t` calls other work by name and none of the lists: "견적 평균은?" beside a list of expenses."""
+    if any(j.skill.owns(t) or any(settled._at(x.lower(), t) for _, x in j.skill.items) for j in jobs):
+        return False
+    return any(j.skill.owns(t) for j in a._jobs() if not isinstance(j.skill, lists.ListSkill)) or bool(settled.owners(a.skills, text))
 
 
 def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["Answer"]:
@@ -239,7 +252,7 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
     claims: List[Claim] = []
     added: List[Tuple[int, str]] = []
     for i, x in enumerate(new, first):
-        claims += lists.item_claims(x, skill.name, i, f"req.{n}", a.lang)
+        claims += lists.item_claims(x, skill.name, i, f"req.{n}", a.lang, kind)
         added.append((i, x.name))
     return _commit(a, text, n, job, [*skill.items[:spot], *added, *skill.items[spot:]], claims)
 
