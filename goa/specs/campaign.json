@@ -58,7 +58,7 @@
     "Search",
     "Social",
     "Email"
-   ]
+   ], "option_names": {"ko": {"Search": "검색", "Social": "소셜", "Email": "이메일"}}
   }
  ],
  "claims": [
@@ -145,7 +145,7 @@
     "campaign.channel"
    ],
    "value": {
-    "format": "{w} weekly flights on {c}",
+    "format": {"en": "{w} weekly flights on {c}", "ko": "{c}에서 주 1회씩 {w}회 집행"},
     "args": {
      "w": {
       "ref": "campaign.weeks"
@@ -171,11 +171,11 @@
      "ref": "campaign.channel"
     },
     "table": {
-     "Search": "6 text ads",
-     "Social": "4 short videos",
-     "Email": "2 newsletters"
+     "Search": {"en": "6 text ads", "ko": "텍스트 광고 6개"},
+     "Social": {"en": "4 short videos", "ko": "짧은 영상 4개"},
+     "Email": {"en": "2 newsletters", "ko": "뉴스레터 2개"}
     },
-    "default": "3 banners"
+    "default": {"en": "3 banners", "ko": "배너 3개"}
    }
   },
   {
@@ -191,7 +191,7 @@
     "campaign.signups"
    ],
    "value": {
-    "format": "₩{b} over {f}, about {s} signups",
+    "format": {"en": "₩{b} over {f}, about {s} signups", "ko": "₩{b}, {f}, 예상 가입 약 {s}건"},
     "args": {
      "b": {
       "ref": "campaign.budget"

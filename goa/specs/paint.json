@@ -12,7 +12,7 @@
     {"id": "paint.cans", "type": "Finding", "label": {"en": "cans", "ko": "페인트 통 수"}, "depends_on": ["paint.litres"], "value": {"ceil": {"div": [{"ref": "paint.litres"}, 4]}}},
     {"id": "paint.materials", "type": "Finding", "label": {"en": "materials cost", "ko": "재료비"}, "depends_on": ["paint.cans", "paint.can_price"], "value": {"mul": [{"ref": "paint.cans"}, {"ref": "paint.can_price"}]}},
     {"id": "paint.days", "type": "Finding", "label": {"en": "working days", "ko": "작업 일수"}, "depends_on": ["paint.area", "paint.coats"], "value": {"ceil": {"div": [{"mul": [{"ref": "paint.area"}, {"ref": "paint.coats"}]}, 80]}}},
-    {"id": "paint.plan", "type": "Decision", "label": {"en": "painting plan", "ko": "도색 계획"}, "depends_on": ["paint.cans", "paint.days", "paint.materials"], "value": {"format": "{c} cans over {d} day(s), ₩{m} in paint", "args": {"c": {"ref": "paint.cans"}, "d": {"ref": "paint.days"}, "m": {"ref": "paint.materials"}}}}
+    {"id": "paint.plan", "type": "Decision", "label": {"en": "painting plan", "ko": "도색 계획"}, "depends_on": ["paint.cans", "paint.days", "paint.materials"], "value": {"format": {"en": "{c} cans over {d} day(s), ₩{m} in paint", "ko": "페인트 {c}통, {d}일, 재료비 ₩{m}"}, "args": {"c": {"ref": "paint.cans"}, "d": {"ref": "paint.days"}, "m": {"ref": "paint.materials"}}}}
   ],
   "examples": [
     {"text": "페인트 작업: 면적 85, 3회", "lang": "ko", "expect": {"paint.area": 85, "paint.coats": 3}},

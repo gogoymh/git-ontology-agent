@@ -62,7 +62,7 @@
     "Engineer",
     "Designer",
     "Sales"
-   ]
+   ], "option_names": {"ko": {"Engineer": "엔지니어", "Designer": "디자이너", "Sales": "영업"}}
   }
  ],
  "claims": [
@@ -163,11 +163,11 @@
      "ref": "hiring.role"
     },
     "table": {
-     "Engineer": "two engineers and the CTO",
-     "Designer": "a designer and the PM",
-     "Sales": "the sales lead and the CEO"
+     "Engineer": {"en": "two engineers and the CTO", "ko": "엔지니어 2명과 CTO"},
+     "Designer": {"en": "a designer and the PM", "ko": "디자이너 1명과 PM"},
+     "Sales": {"en": "the sales lead and the CEO", "ko": "영업 리드와 CEO"}
     },
-    "default": "the hiring manager"
+    "default": {"en": "the hiring manager", "ko": "채용 담당자"}
    }
   },
   {
@@ -185,7 +185,7 @@
     "hiring.agency_fee"
    ],
    "value": {
-    "format": "Hire {n} {r} in {w} weeks: ₩{p} payroll plus ₩{f} agency fee",
+    "format": {"en": "Hire {n} {r} in {w} weeks: ₩{p} payroll plus ₩{f} agency fee", "ko": "{r} {n}명을 {w}주 안에 채용, 인건비 ₩{p}, 채용 수수료 ₩{f}"},
     "args": {
      "n": {
       "ref": "hiring.headcount"

@@ -4,7 +4,7 @@
   "triggers": ["savings plan", "savings goal", "compound interest", "저축", "복리", "예금"],
   "inputs": [
     {"id": "savings.deposit", "type": "Constraint", "label": {"en": "deposit", "ko": "예치금"}, "default": 10000000, "parse": "number", "keywords": ["deposit", "won", "예치금", "원"], "min": 0, "max": 1000000000000},
-    {"id": "savings.rate", "type": "Constraint", "label": {"en": "annual yield (%)", "ko": "연 수익률(%)"}, "default": 3, "parse": "number", "keywords": ["yield", "%", "percent", "수익률"], "min": 0, "max": 100},
+    {"id": "savings.rate", "unit": "%", "type": "Constraint", "label": {"en": "annual yield (%)", "ko": "연 수익률(%)"}, "default": 3, "parse": "number", "keywords": ["yield", "%", "percent", "수익률"], "min": 0, "max": 100},
     {"id": "savings.years", "type": "Constraint", "label": {"en": "years held", "ko": "예치 기간"}, "default": 5, "parse": "number", "keywords": ["years", "year", "년"], "min": 1, "max": 60}
   ],
   "claims": [
@@ -13,7 +13,7 @@
     {"id": "savings.earned", "type": "Finding", "label": {"en": "interest earned", "ko": "이자 수익"}, "depends_on": ["savings.balance", "savings.deposit"], "value": {"sub": [{"ref": "savings.balance"}, {"ref": "savings.deposit"}]}},
     {"id": "savings.tax", "type": "Finding", "label": {"en": "interest tax", "ko": "이자 과세액"}, "depends_on": ["savings.earned"], "value": {"round": {"mul": [{"ref": "savings.earned"}, 0.154]}}},
     {"id": "savings.net", "type": "Decision", "label": {"en": "after-tax balance", "ko": "세후 금액"}, "depends_on": ["savings.balance", "savings.tax"], "value": {"sub": [{"ref": "savings.balance"}, {"ref": "savings.tax"}]}},
-    {"id": "savings.plan", "type": "Decision", "label": {"en": "savings summary", "ko": "저축 요약"}, "depends_on": ["savings.deposit", "savings.net", "savings.years"], "value": {"format": "₩{d} grows to ₩{n} after tax in {y} years", "args": {"d": {"ref": "savings.deposit"}, "n": {"ref": "savings.net"}, "y": {"ref": "savings.years"}}}}
+    {"id": "savings.plan", "type": "Decision", "label": {"en": "savings summary", "ko": "저축 요약"}, "depends_on": ["savings.deposit", "savings.net", "savings.years"], "value": {"format": {"en": "₩{d} grows to ₩{n} after tax in {y} years", "ko": "₩{d}이 {y}년 뒤 세후 ₩{n}"}, "args": {"d": {"ref": "savings.deposit"}, "n": {"ref": "savings.net"}, "y": {"ref": "savings.years"}}}}
   ],
   "examples": [
     {"text": "복리 계산: 예치금 1000만원, 수익률 4%, 10년", "lang": "ko", "expect": {"savings.deposit": 10000000, "savings.rate": 4, "savings.years": 10}},

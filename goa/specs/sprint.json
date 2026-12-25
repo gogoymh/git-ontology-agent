@@ -58,7 +58,7 @@
     "Features",
     "Bugs",
     "Tech debt"
-   ]
+   ], "option_names": {"ko": {"Features": "기능", "Bugs": "버그", "Tech debt": "기술 부채"}}
   }
  ],
  "claims": [
@@ -141,11 +141,11 @@
      "ref": "sprint.focus"
     },
     "table": {
-     "Features": "Spec, Build, Review, Done",
-     "Bugs": "Triage, Fix, Verify, Done",
-     "Tech debt": "Measure, Refactor, Benchmark, Done"
+     "Features": {"en": "Spec, Build, Review, Done", "ko": "기획, 개발, 리뷰, 완료"},
+     "Bugs": {"en": "Triage, Fix, Verify, Done", "ko": "분류, 수정, 확인, 완료"},
+     "Tech debt": {"en": "Measure, Refactor, Benchmark, Done", "ko": "측정, 개선, 재측정, 완료"}
     },
-    "default": "To do, Doing, Done"
+    "default": {"en": "To do, Doing, Done", "ko": "할 일, 진행 중, 완료"}
    }
   },
   {
@@ -159,7 +159,7 @@
     "sprint.weeks"
    ],
    "value": {
-    "format": "Demo at the end of week {w}",
+    "format": {"en": "Demo at the end of week {w}", "ko": "{w}주 차 마지막 날 데모"},
     "args": {
      "w": {
       "ref": "sprint.weeks"
@@ -180,7 +180,7 @@
     "sprint.engineers"
    ],
    "value": {
-    "format": "{p} points of {f} for {e} engineers",
+    "format": {"en": "{p} points of {f} for {e} engineers", "ko": "개발자 {e}명이 {f} {p}포인트"},
     "args": {
      "p": {
       "ref": "sprint.commit"

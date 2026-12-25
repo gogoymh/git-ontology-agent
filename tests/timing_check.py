@@ -57,6 +57,12 @@ def slow():
         res = run("--top", str(tmp), "--limit", "30")
         if res.returncode != 0:
             fail("module fixtures ran out of step across modules", res)
+        # The same limits and names with each module in its own process.
+        if run("--top", str(tmp), "--limit", "30", "--jobs", "3").returncode != 0:
+            fail("the suite did not pass with --jobs")
+        res = run("--top", str(tmp), "--limit", "1", "--jobs", "3")
+        if res.returncode == 0 or not re.search(r"over 1\.0s: tests\.test_sleepy 1\.[0-9]{2}s", res.stderr):
+            fail("--jobs does not name the module over the limit", res)
         # A failing test fails the run even when everything is fast.
         (t / "test_fast.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.fail('boom')\n")
         res = run("--top", str(tmp), "--limit", "30")

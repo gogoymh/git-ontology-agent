@@ -125,11 +125,11 @@
      "ref": "onboarding.plan"
     },
     "table": {
-     "Starter": "self-serve docs",
-     "Business": "a shared success manager",
-     "Enterprise": "a dedicated success manager"
+     "Starter": {"en": "self-serve docs", "ko": "셀프 안내 문서"},
+     "Business": {"en": "a shared success manager", "ko": "공용 담당 매니저"},
+     "Enterprise": {"en": "a dedicated success manager", "ko": "전담 매니저"}
     },
-    "default": "a shared success manager"
+    "default": {"en": "a shared success manager", "ko": "공용 담당 매니저"}
    }
   },
   {
@@ -162,7 +162,7 @@
     "onboarding.seats"
    ],
    "value": {
-    "format": "Invite {n} users in two waves",
+    "format": {"en": "Invite {n} users in two waves", "ko": "사용자 {n}명을 두 번에 나눠 초대"},
     "args": {
      "n": {
       "ref": "onboarding.seats"
@@ -183,7 +183,7 @@
     "onboarding.fee"
    ],
    "value": {
-    "format": "Kickoff with {m}, {h} hours of training, ₩{f} a month",
+    "format": {"en": "Kickoff with {m}, {h} hours of training, ₩{f} a month", "ko": "{m}와 킥오프, 교육 {h}시간, 월 ₩{f}"},
     "args": {
      "m": {
       "ref": "onboarding.manager"

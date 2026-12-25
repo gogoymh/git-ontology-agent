@@ -5,15 +5,15 @@
   "inputs": [
     {"id": "content.posts", "type": "Constraint", "label": {"en": "posts", "ko": "발행 편수"}, "default": 12, "parse": "number", "keywords": ["posts", "articles", "편"], "min": 1, "max": 10000},
     {"id": "content.per_week", "type": "Constraint", "label": {"en": "posts per week", "ko": "주당 편수"}, "default": 3, "parse": "number", "keywords": ["per week", "a week", "주당"], "min": 1, "max": 100},
-    {"id": "content.kind", "type": "Assumption", "label": {"en": "kind", "ko": "콘텐츠 종류"}, "default": "Article", "parse": "choice", "options": ["Article", "Video", "Newsletter"]}
+    {"id": "content.kind", "type": "Assumption", "label": {"en": "kind", "ko": "콘텐츠 종류"}, "default": "Article", "parse": "choice", "options": ["Article", "Video", "Newsletter"], "option_names": {"ko": {"Article": "글", "Video": "영상", "Newsletter": "뉴스레터"}}}
   ],
   "claims": [
     {"id": "content.weeks", "type": "Finding", "label": {"en": "weeks needed", "ko": "소요 주수"}, "depends_on": ["content.posts", "content.per_week"], "value": {"ceil": {"div": [{"ref": "content.posts"}, {"ref": "content.per_week"}]}}},
     {"id": "content.hours_each", "type": "Finding", "label": {"en": "hours per post", "ko": "편당 작업 시간"}, "depends_on": ["content.kind"], "value": {"lookup": {"ref": "content.kind"}, "table": {"Article": 4, "Video": 10, "Newsletter": 3}, "default": 4}},
     {"id": "content.workload", "type": "Finding", "label": {"en": "weekly workload (hours)", "ko": "주간 작업 시간"}, "depends_on": ["content.per_week", "content.hours_each"], "value": {"mul": [{"ref": "content.per_week"}, {"ref": "content.hours_each"}]}},
     {"id": "content.writers", "type": "Finding", "label": {"en": "writers", "ko": "필요 인력"}, "depends_on": ["content.workload"], "value": {"ceil": {"div": [{"ref": "content.workload"}, 30]}}},
-    {"id": "content.review", "type": "Finding", "label": {"en": "review step", "ko": "검수 단계"}, "depends_on": ["content.kind"], "value": {"lookup": {"ref": "content.kind"}, "table": {"Article": "copy edit", "Video": "rough cut review", "Newsletter": "test send"}, "default": "copy edit"}},
-    {"id": "content.plan", "type": "Decision", "label": {"en": "publishing plan", "ko": "발행안"}, "depends_on": ["content.posts", "content.kind", "content.weeks", "content.writers"], "value": {"format": "{n} {k} posts over {w} weeks with {p} writer(s)", "args": {"n": {"ref": "content.posts"}, "k": {"ref": "content.kind"}, "w": {"ref": "content.weeks"}, "p": {"ref": "content.writers"}}}}
+    {"id": "content.review", "type": "Finding", "label": {"en": "review step", "ko": "검수 단계"}, "depends_on": ["content.kind"], "value": {"lookup": {"ref": "content.kind"}, "table": {"Article": {"en": "copy edit", "ko": "교정 교열"}, "Video": {"en": "rough cut review", "ko": "가편집본 검토"}, "Newsletter": {"en": "test send", "ko": "시험 발송"}}, "default": {"en": "copy edit", "ko": "교정 교열"}}},
+    {"id": "content.plan", "type": "Decision", "label": {"en": "publishing plan", "ko": "발행안"}, "depends_on": ["content.posts", "content.kind", "content.weeks", "content.writers"], "value": {"format": {"en": "{n} {k} posts over {w} weeks with {p} writer(s)", "ko": "{k} {n}편을 {w}주 동안 작성자 {p}명이 발행"}, "args": {"n": {"ref": "content.posts"}, "k": {"ref": "content.kind"}, "w": {"ref": "content.weeks"}, "p": {"ref": "content.writers"}}}}
   ],
   "examples": [
     {"text": "콘텐츠 일정: 20편, 주당 4", "lang": "ko", "expect": {"content.posts": 20, "content.per_week": 4}},

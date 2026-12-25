@@ -62,7 +62,7 @@
     "Gangnam",
     "Pangyo",
     "Seongsu"
-   ]
+   ], "option_names": {"ko": {"Gangnam": "강남", "Pangyo": "판교", "Seongsu": "성수"}}
   }
  ],
  "claims": [
@@ -162,7 +162,7 @@
     "office.staff"
    ],
    "value": {
-    "format": "{b} boxes and {d} desks",
+    "format": {"en": "{b} boxes and {d} desks", "ko": "상자 {b}개와 책상 {d}개"},
     "args": {
      "b": {
       "mul": [
@@ -191,7 +191,7 @@
     "office.lease"
    ],
    "value": {
-    "format": "{a} m² in {d}, ₩{l} over the lease",
+    "format": {"en": "{a} m² in {d}, ₩{l} over the lease", "ko": "{d} {a}㎡, 임대 기간 총 ₩{l}"},
     "args": {
      "a": {
       "ref": "office.area"

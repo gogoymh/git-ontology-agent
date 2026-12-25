@@ -13,7 +13,7 @@
     {"id": "homemove.ladder", "type": "Finding", "label": {"en": "ladder truck fee", "ko": "사다리차 비용"}, "depends_on": ["homemove.floor"], "value": {"if": [{"gte": [{"ref": "homemove.floor"}, 3]}, 150000, 0]}},
     {"id": "homemove.transport", "type": "Finding", "label": {"en": "transport cost", "ko": "운송비"}, "depends_on": ["homemove.trucks", "homemove.distance"], "value": {"mul": [{"ref": "homemove.trucks"}, {"sum": [400000, {"mul": [{"ref": "homemove.distance"}, 2000]}]}]}},
     {"id": "homemove.total", "type": "Decision", "label": {"en": "moving cost", "ko": "이사 비용"}, "depends_on": ["homemove.transport", "homemove.ladder"], "value": {"sum": [{"ref": "homemove.transport"}, {"ref": "homemove.ladder"}]}},
-    {"id": "homemove.plan", "type": "Decision", "label": {"en": "moving plan", "ko": "이사 계획"}, "depends_on": ["homemove.trucks", "homemove.crew", "homemove.total"], "value": {"format": "{t} truck(s) with {c} movers, ₩{m}", "args": {"t": {"ref": "homemove.trucks"}, "c": {"ref": "homemove.crew"}, "m": {"ref": "homemove.total"}}}}
+    {"id": "homemove.plan", "type": "Decision", "label": {"en": "moving plan", "ko": "이사 계획"}, "depends_on": ["homemove.trucks", "homemove.crew", "homemove.total"], "value": {"format": {"en": "{t} truck(s) with {c} movers, ₩{m}", "ko": "트럭 {t}대, 작업자 {c}명, ₩{m}"}, "args": {"t": {"ref": "homemove.trucks"}, "c": {"ref": "homemove.crew"}, "m": {"ref": "homemove.total"}}}}
   ],
   "examples": [
     {"text": "포장이사 준비: 박스 100개, 12km", "lang": "ko", "expect": {"homemove.boxes": 100, "homemove.distance": 12}},

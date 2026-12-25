@@ -7,3 +7,5 @@
 7. 병합 워크플로우(`preconquer-gogoymh-ywdvic to main`, `origin to local main/preconquer-gogoymh-ywdvic`)와 `preconquer-cua` 동작은 Preconquer 앱이 관리하고 이 저장소에는 정의가 없다. 그쪽 추천 티켓은 GOA에서 고치지 않고 `preconquer` 프로젝트 작업으로 넘긴 뒤 닫는다.
 8. 스펙의 숫자 입력에는 `min`/`max`를 넣고, 원/won 키워드가 없는 금액 입력에는 `"currency": "KRW"`도 넣는다. 범위를 벗어난 값은 기본값으로 바꾸지 않고 거절 이유를 답변에 적는다.
 9. 작업 브랜치 이름은 앱이 바꿀 수 있으므로 스크립트에 적지 않는다. `${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}`로 읽는다.
+10. 스펙에서 사용자가 읽는 문자열(`format`, `const`, `lookup` 값)은 `{"en": ..., "ko": ...}`로 두 언어를 함께 적고, 선택지 이름은 `option_names`에 적는다. 그 자체가 %인 숫자 입력에는 `"unit": "%"`를 넣는다.
+11. 새 스펙은 `tests/spec_talk.py`를 쓰는 회귀 테스트(가정, 이유, 상대 변경, 되돌리기, 두 업무)가 자동으로 돌린다. 테스트를 따로 고치지 않는다.

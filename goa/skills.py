@@ -143,8 +143,9 @@ class Skill:
         """The title of work already on `state` that `text` follows up on."""
         return self.title(text)
 
-    def refused(self, text: str) -> List[str]:
-        """A sentence for each value `text` gives that this skill cannot take ("-5 units")."""
+    def refused(self, text: str, state: Optional[State] = None) -> List[str]:
+        """A sentence for each value `text` gives that this skill cannot take ("-5 units"), or, with the `state` it
+        changes, that "ten fewer" would come to."""
         return []
 
     def waiting(self, state: State) -> List[str]:
@@ -165,7 +166,6 @@ CITIES = {
               "depart": "08:30", "train": 90000, "extras": 140000,
               "hotels": [("B", 160000, 4.7), ("F", 210000, 4.5), ("G", 140000, 4.1)]},
 }
-_NEG = r"(?:(\S+?)\s*(?:말고|아니라|아니고))|(?:\bnot\s+(\w+))|(?:instead of\s+(\w+))"
 _TRIP = r"출장|여행|trip|travel|itinerary"
 # A question, and the words that make it one about the plan itself ("can you plan my trip?", "출장 일정 짜줄래?").
 _QUESTION = (r"[?？]\s*$|^\W*(?:is|are|was|were|do(?!n['’]t)|does|did|should|how|what|when|where|why|who|which)\b"
@@ -233,6 +233,17 @@ _DROP_CITY = (r"(?<!n't )(?<!n’t )(?<!not )(?<!never )\b(?:skip|skipping|drop|
               r"|travel)\s+)*")
 # What may stand between a city turned down after "not" and the one meant instead.
 _BUT = r"[\s,;:.—–-]*(?:(?:but|rather|it['’]?s)\b[\s,]*)*"
+
+
+def _negated(t: str) -> List[str]:
+    """The words a message turns down: "부산 말고", "not Busan", "instead of Busan". Each Korean mark is found first and
+    the word before it read after, so a message is read once however long it is."""
+    out, last = [g for m in re.finditer(r"\bnot\s+(\w+)|instead of\s+(\w+)", t) for g in m.groups() if g], 0
+    for m in re.finditer(r"말고|아니라|아니고", t):
+        before = t[last:m.start()].split()
+        out += before[-1:]
+        last = m.end()
+    return out
 
 
 def _left_for(key: str) -> str:
@@ -591,7 +602,7 @@ class TripSkill(Skill):
         return out
 
     def _city(self, t: str) -> Optional[str]:
-        negated = {g.lower() for m in re.finditer(_NEG, t) for g in m.groups() if g}
+        negated = _negated(t)
         t, left = re.subn(_LEFT, " ", t)
         if left:
             _log.debug("trip: city moved away from, not read: %s", t)

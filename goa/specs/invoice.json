@@ -54,7 +54,7 @@
    "max": 1000000000000
   },
   {
-   "id": "invoice.discount",
+   "id": "invoice.discount", "unit": "%",
    "type": "Constraint",
    "label": {
     "en": "discount",
@@ -71,7 +71,7 @@
    "max": 100
   },
   {
-   "id": "invoice.vat",
+   "id": "invoice.vat", "unit": "%",
    "type": "Constraint",
    "label": {
     "en": "VAT",
@@ -214,7 +214,7 @@
     "invoice.total"
    ],
    "value": {
-    "format": "{q} × ₩{p} → ₩{t} incl. VAT",
+    "format": {"en": "{q} × ₩{p} → ₩{t} incl. VAT", "ko": "{q}개 × ₩{p} → ₩{t}(부가세 포함)"},
     "args": {
      "q": {
       "ref": "invoice.qty"

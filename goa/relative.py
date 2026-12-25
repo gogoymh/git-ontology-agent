@@ -1,0 +1,173 @@
+"""Changes said against the value there is: "10개 늘려줘", "raise it by 10%", "두 배로", "절반으로 줄여줘".
+
+"10개로 늘려줘" and "raise it to 10" name the new value: they are amounts, read by `specskill.bind_numbers`."""
+from __future__ import annotations
+
+import re
+from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
+
+UP, DOWN, ADD, TIMES, PERCENT, RATIO = "up", "down", "add", "times", "percent", "ratio"
+
+_KO_UP = r"늘려|늘리|늘릴|늘렸|늘어|올려|올리|올릴|올렸|높여|높이|높일|인상|증가|더해|키워|키우"
+_KO_DOWN = r"줄여|줄이|줄일|줄였|낮춰|낮추|낮출|내려|내리|내릴|내렸|깎아|깎으|깎을|인하|감소|덜어"
+_KO_POINT = r"%\s?p(?![a-z])|%\s?포인트|퍼센트\s?포인트|(?:percentage )?points?(?![a-z])"
+_PERCENT = r"%|퍼센트|프로(?![가-힣]{2})|percent(?![a-z])"
+_KO_AFTER = re.compile(rf"\s*(?P<ratio>비율로\s*)?(?:만큼|정도|쯤|씩|을|를|만)?\s*(?:추가로\s*)?(?P<more>더|덜)?\s*"
+                       rf"(?:(?P<up>{_KO_UP})|(?P<down>{_KO_DOWN})|(?P<less>싸게|적게|작게|짧게|낮게)"
+                       rf"|(?P<add>추가)(?!로)|(?P<plain>많이|크게|길게|높게|넣|해|주세요|줘|$|[\s.!?]))")
+_EN_UP = r"rais|increas|bump|grow|extend|add|up(?![a-z])"
+_EN_DOWN = r"lower|reduc|decreas|cut|drop|shrink|trim|shorten"
+_EN_VERB = re.compile(rf"(?<![a-z])(?:(?P<up>{_EN_UP})|(?P<down>{_EN_DOWN}))[a-z]*")
+_EN_MORE = re.compile(r"\s*(?:(?P<up>more|extra|additional|higher)|(?P<down>fewer|less|lower))(?![a-z])(?!\s+or\b)")
+_KO_TIMES = re.compile(r"(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?|두|세|네|다섯|열)\s?배(?=로|만큼|\s|$|[.!?]|늘|올|더|면|이면)")
+_KO_N = {"두": 2, "세": 3, "네": 4, "다섯": 5, "열": 10}
+_KO_HALF = re.compile(r"(?:절반|(?<![가-힣])반)(?=\s?(?:$|으로|만|만큼|이면|줄|낮|깎|내))")
+_EN_TIMES = re.compile(r"(?<![a-z])(?:(?P<two>doubl(?:e|ed|ing)|twice)|(?P<three>tripl(?:e|ed|ing))"
+                       r"|(?P<half>halv(?:e|ed|ing)|in half|by half|half)|(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?)\s?(?:times|x))(?![a-z])")
+_BREAK = re.compile(r"[,;!?\n]|\.(?:\s|$)|그리고|\band\b|\bbut\b")
+_TO = re.compile(r"(?<![a-z])(?:to|at|under|below|within|of|from|over|above|than)\s*[₩$]?\s*$")
+
+
+class Change(NamedTuple):
+    cid: str       # the input it changes; "" when the message does not say which
+    op: str        # up, down: by `amount`; add: up, or the first amount there is; times: `amount` of it; percent: asked about (see `resolve`); ratio
+    amount: Any    # signed for percent and ratio
+    start: int
+    end: int
+    words: str
+
+
+class Hit(NamedTuple):
+    start: int
+    end: int
+    cid: str
+    unit: bool     # a word for what a number counts ("개", "원"), not a name
+
+
+def _named(t: str, start: int, end: int, hits: Sequence[Hit], unit: Optional[Hit]) -> str:
+    """The input a change at `start:end` is about: the nearest name in its clause, before it first, else its unit."""
+    before = [h for h in hits if not h.unit and h.end <= start and not _BREAK.search(t[h.end:start])]
+    after = [h for h in hits if not h.unit and h.start >= end and not _BREAK.search(t[end:h.start])]
+    for near in ([before[-1]] if before else []), after[:1]:
+        if near:
+            same = {h.cid for h in hits if not h.unit and (h.start, h.end) == (near[0].start, near[0].end)}
+            return near[0].cid if len(same) == 1 else ""
+    if unit is not None:
+        same = {h.cid for h in hits if (h.start, h.end) == (unit.start, unit.end)}
+        return unit.cid if len(same) == 1 else ""
+    return ""
+
+
+def find(t: str, numbers: Sequence[Tuple[int, int, Any]], hits: Sequence[Hit], percents: Sequence[str]) -> List[Change]:
+    """The relative changes `t` (lowercased) asks for. `numbers` are (start, end, value) of the amounts in it, `hits`
+    where it says a name or a unit of an input, `percents` the inputs that are percentages themselves."""
+    out: List[Change] = []
+    taken: List[Tuple[int, int]] = []
+    for pat in (_KO_TIMES, _KO_HALF, _EN_TIMES):
+        for m in pat.finditer(t):
+            g = m.groupdict()
+            if pat is _KO_HALF or g.get("half"):
+                by = 0.5
+            elif g.get("two"):
+                by = 2
+            elif g.get("three"):
+                by = 3
+            else:
+                by = _KO_N.get(g["n"]) or float(g["n"])
+            if any(a < m.end() and m.start() < b for a, b in taken):
+                continue
+            out.append(Change(_named(t, m.start(), m.end(), hits, None), TIMES, by, m.start(), m.end(), m.group()))
+            taken.append((m.start(), m.end()))
+    for start, end, value in numbers:
+        if value is None or value < 0 or any(a < end and start < b for a, b in taken):
+            continue
+        rest = t[end:]
+        point = re.match(r"\s*(?:" + _KO_POINT + ")", rest)
+        percent = None if point else re.match(r"\s*(?:" + _PERCENT + ")", rest)
+        unit = None
+        stop = end
+        if point or percent:
+            stop = end + (point or percent).end()
+            itself = re.match(r"\s*of itself(?![a-z])", t[stop:])
+        else:
+            unit = next((h for h in hits if h.unit and h.start >= end and not t[end:h.start].strip()), None)
+            if unit is not None:
+                stop = unit.end
+            else:  # a counting word that names no input here: "10 % ", "5 units"
+                name = next((h for h in hits if h.start >= end and not t[end:h.start].strip()
+                             and re.search(r"[a-z]", t[h.start:h.end])), None)
+                stop = name.end if name is not None else end
+        op = ""
+        ratio = False
+        if percent and itself:
+            ratio, stop = True, stop + itself.end()
+        after = _KO_AFTER.match(t, stop) if re.search(r"[가-힣]", t[stop:stop + 24]) else None
+        if after:
+            ratio = bool(after.group("ratio"))
+            more = after.group("more")
+            if after.group("up"):
+                op = UP
+            elif after.group("down") or after.group("less") and more:
+                op = DOWN
+            elif more:
+                op = DOWN if more == "덜" else UP
+            elif after.group("add"):
+                op = ADD
+        lead = t[max(0, start - 80):start]
+        clause = re.split(r"[,;!?\n]|\.\s|\band\b|\bbut\b", lead)[-1]
+        if not op:
+            tail = _EN_MORE.match(t, stop) or _EN_MORE.match(t, end) or (
+                _EN_MORE.match(t, end + percent.end()) if percent else None)
+            verb = None
+            for verb in _EN_VERB.finditer(clause):
+                pass
+            if tail and not re.search(r"\b(?:no|not|or|than)\s*$", clause) and not re.match(r"\s+(?:than|or)\b", t[tail.end():]):
+                op = UP if tail.group("up") else DOWN
+                stop = max(stop, tail.end())
+            elif verb is not None and not _TO.search(clause) and (
+                    re.search(r"(?<![a-z])by\s*(?:about |around |another )?$", clause)
+                    or (percent or point) and not re.search(r"\bto\b", clause[verb.end():])
+                    or verb.group().startswith("add")):
+                op = ADD if verb.group().startswith("add") else UP if verb.group("up") else DOWN
+            else:  # "10% 올린" said the other way round: "by 10%" with the verb after it
+                late = re.match(r"\s*(?:increase|raise|cut|decrease|reduction|drop)(?![a-z])", t[stop:]) if percent else None
+                if late:
+                    op = UP if re.match(r"\s*(?:increase|raise)", late.group()) else DOWN
+        if not op:
+            continue
+        cid = _named(t, start, end, hits, unit)
+        amount, words = value, t[start:stop].strip()
+        if percent:
+            amount = value if op != DOWN else -value
+            op = PERCENT if cid in percents and not ratio else RATIO
+        elif point and cid not in percents:
+            continue  # points of something that is no percentage: read as it was before
+        out.append(Change(cid, op, amount, start, stop, words))
+        taken.append((start, stop))
+    return sorted(out, key=lambda c: c.start)
+
+
+def resolve(change: Change, current: Any) -> Any:
+    """The value `change` asks for, from the `current` one."""
+    if change.op in (UP, ADD):
+        return current + change.amount
+    if change.op == DOWN:
+        return current - change.amount
+    if change.op == TIMES:
+        return current * change.amount
+    return current * (100 + change.amount) / 100
+
+
+def as_points(text: str, change: Change) -> str:
+    """The message with a percentage said as points: "금리를 10%p 올려줘"."""
+    return _swap(text, change, "%p")
+
+
+def as_ratio(text: str, change: Change) -> str:
+    """The message with a percentage said as a part of the value there is: "금리를 10% 비율로 올려줘"."""
+    return _swap(text, change, "% 비율로" if re.search(r"[가-힣]", text) else "% of itself")
+
+
+def _swap(text: str, change: Change, unit: str) -> str:
+    said = text[change.start:change.end]
+    return text[:change.start] + re.sub(r"\s*(?:" + _PERCENT + r")\s*$", unit, said, flags=re.IGNORECASE) + text[change.end:]

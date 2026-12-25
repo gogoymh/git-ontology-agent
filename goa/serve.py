@@ -62,6 +62,7 @@ import sys
 import threading
 from typing import IO, Any, Dict, Iterator, Optional, Set
 
+from .intake import redact, whole
 from . import __version__, log, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .skills import workspace
@@ -641,7 +642,7 @@ class Server:
                         clauses = [clean]
                     try:
                         for clause in clauses:
-                            self.ev.emit("user", n=next_number(self.agent, clause), text=clause)
+                            self.ev.emit("user", n=next_number(self.agent, clause), text=redact(whole(clause)))
                             self.agent.submit(clause)
                             if self.agent.pending:
                                 break

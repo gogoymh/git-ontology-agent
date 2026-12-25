@@ -22,8 +22,10 @@ import zlib
 from typing import Dict, List, Optional, Tuple
 
 from . import log, packfile
+from .intake import redact
 from .packfile import Packs
 from .ontology import STATE_FILE, State
+from .safety import redact_claim_secrets
 
 _log = log.get("git")
 _SAFE_REF = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
@@ -314,6 +316,7 @@ class Repo:
         return sha[:7]
 
     def _tree(self, files: Dict[str, str]) -> str:
+        files = {name: redact(content) for name, content in files.items()}  # no key is ever written to git
         if self._gitdir:
             # git sorts tree entries by name; these are plain file names, so sorted() matches it
             entries_b = b"".join(b"100644 %s\0" % name.encode("utf-8") +
@@ -327,6 +330,7 @@ class Repo:
         return self.git("mktree", input="\n".join(entries) + ("\n" if entries else ""))
 
     def _commit(self, tree: str, parents: List[str], message: str) -> str:
+        message = redact(message)
         if self._gitdir and not any(k in os.environ for k in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE")):
             # what `git commit-tree tree -p ... -F -` writes: the message as given, our fixed identity, now
             now = time.time()
@@ -438,7 +442,12 @@ class Repo:
     def commit_state(self, branch: str, state: State, subject: str, trailers: Dict[str, str],
                      extra_parent: Optional[str] = None) -> str:
         head = self.rev(branch)
-        files = {STATE_FILE: state.to_yaml()}
+        text = state.to_yaml()
+        if redact(text) != text:  # inside the claims first: quotes are escaped once they are written as JSON
+            for c in state:
+                redact_claim_secrets(c)
+            text = redact(state.to_yaml())
+        files = {STATE_FILE: text}
         if self.policy:
             files["policy.yaml"] = self.policy
         tree = self._tree(files)
@@ -602,6 +611,31 @@ class Repo:
             if len(parts) >= 3:
                 rows.append((parts[0], parts[1], parts[2]))
         return rows
+
+    def parents(self, sha: str) -> List[str]:
+        """The parents of a commit, first parent first."""
+        try:
+            return list(self._commit_info(sha)[1])
+        except (OSError, RuntimeError, ValueError):
+            return self.git("rev-list", "--parents", "-n1", sha).split()[1:]
+
+    def first_parents(self, ref: str, n: int) -> List[Tuple[str, Optional[str]]]:
+        """(commit, its first parent or None) from `ref` back along first parents, newest first, at most `n`."""
+        from .snapshot_audit import _has_history_overrides
+        head = self.rev(ref) or ref
+        if self._gitdir and not _has_history_overrides(self._gitdir):
+            try:
+                pairs: List[Tuple[str, Optional[str]]] = []
+                cur: Optional[str] = head
+                while cur and len(pairs) < n:
+                    parents = self._commit_info(cur)[1]
+                    pairs.append((cur, parents[0] if parents else None))
+                    cur = pairs[-1][1]
+                return pairs
+            except (OSError, RuntimeError, ValueError):
+                pass
+        walk = self.git("rev-list", "--first-parent", f"--max-count={n + 1}", head).splitlines()
+        return [(walk[i], walk[i + 1] if i + 1 < len(walk) else None) for i in range(min(n, len(walk)))]
 
     def merge_commit(self, branch: str, state: State, subject: str, trailers: Dict[str, str]) -> str:
         return self.commit_state("main", state, subject, trailers, extra_parent=self.rev(branch))

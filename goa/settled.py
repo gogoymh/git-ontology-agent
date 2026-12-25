@@ -16,7 +16,8 @@ from .skills import _QUESTION, _TELL, Skill
 _log = log.get("settled")
 
 # The message says it changes a value, so an unnamed or owned one is a correction and not a request of its own.
-CHANGE = re.compile(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리"
+CHANGE = re.compile(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아"
+                    r"|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bcut\b|\badd\b"
                     r"|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b")
 _CHANGES_IT = re.compile(r"바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|\b(?:change|update|correct|switch)\b")
 # One more piece of the same kind of work, not a change to the one there is ("별도로 새 견적서도 하나").
@@ -152,7 +153,7 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
     out: List[Reading] = []
     for s in held:
         claims = s.interpret(text, "probe", state, 0)
-        refused = s.refused(text)
+        refused = s.refused(text, state)
         said = {c.id for c in claims if any(_at(n.lower(), t) for n in s.names(c.id))}
         there = {c.id for c in claims if state.get(c.id) is not None}
         # without a word of change, a value is a correction only when it is said with the name of an input main has;
@@ -163,7 +164,61 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
             continue
         if claims or refused:
             out.append(Reading(s, claims, refused))
-    if len(out) > 1:
+    if len(out) > 1:  # work that has an input of that name comes before work that only counts in the same unit
+        out = [r for r in out if any(_at(n.lower(), t) for i in getattr(r.skill, "inputs", ())
+                                     for n in r.skill.names(i["id"]))] or out
         said = {s.name for s in named(text, [r.skill for r in out], state)}
         out = [r for r in out if r.skill.name in said] or out
     return out
+
+
+_CUT = re.compile(r"(?:[.!?。]+(?=\s|$)|[;\n]+)\s*|\s*,?\s*(?:그리고(?: ?또)?|또한|\band (?:also|then)\b|\balso\b)[\s,]+"
+                  r"|(?<=[가-힣])(?:하고|해 ?주고)\s+|\s+and\s+", re.IGNORECASE)
+_COMMA = re.compile(r"\s*,\s*")
+_LEAD = re.compile(r"^(?:그리고|또한?|and also|and then|and|also|then)[\s,]+", re.IGNORECASE)
+
+
+def _reads(skill: Skill, text: str) -> Dict[str, object]:
+    return {c.id: c.value for c in skill.interpret(text, "probe", State(), 0)}
+
+
+def split_jobs(text: str, skills: Sequence[Skill]) -> List[str]:
+    """The message cut where the work of one skill ends and that of another begins, or [text].
+
+    Each part must be owned by one skill of its own; a piece no skill owns stays with the part before it. A change
+    ("수량을 30개로 바꿔줘"), or a cut that would leave a part unsure, keeps the message whole."""
+    if len(owners(skills, text)) < 2 or CHANGE.search(text.lower()):
+        return [text]
+    for cut in (_CUT, _COMMA):
+        spots = [0] + [m.end() for m in cut.finditer(text)] + [len(text)]
+        parts: List[Tuple[Optional[Skill], int, int]] = []
+        for a, b in zip(spots, spots[1:]):
+            own = owners(skills, text[a:b])
+            if len(own) > 1:
+                break
+            if parts and (not own or own[0] is parts[-1][0]):
+                parts[-1] = (parts[-1][0], parts[-1][1], b)
+            elif parts and parts[-1][0] is None:  # words before the first job belong to it
+                parts[-1] = (own[0], parts[-1][1], b)
+            elif text[a:b].strip():
+                parts.append((own[0] if own else None, a, b))
+        else:
+            names = [s.name for s, _, _ in parts if s is not None]
+            if len(names) < 2 or len(set(names)) != len(names) or len(names) != len(parts):
+                continue
+            out = [_LEAD.sub("", re.sub(r"(?:[\s,;]|그리고|\band(?: also)?)+$", "", text[a:b]).strip()) for _, a, b in parts]
+            if cut is _COMMA and not all(_reads(s, p) for (s, _, _), p in zip(parts, out)):
+                continue
+            _log.info("split into the work of %s", names)
+            return out
+    return [text]
+
+
+def tangled(text: str, skills: Sequence[Skill]) -> List[Skill]:
+    """The skills whose values one sentence mixes: two own it and each reads a value the other does not."""
+    own = [s for s in owners(skills, text) if s.settled]
+    if len(own) < 2 or CHANGE.search(text.lower()) or _asks(text.lower()):
+        return []
+    read = {s.name: [v for v in _reads(s, text).values() if isinstance(v, (int, float))] for s in own}
+    out = [s for s in own if any(v not in read[o.name] for v in read[s.name] for o in own if o is not s)]
+    return out if len(out) > 1 else []

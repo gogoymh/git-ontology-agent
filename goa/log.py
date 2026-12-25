@@ -3,27 +3,21 @@ from __future__ import annotations
 
 import logging
 import os
-import re
+
+from .intake import redact
 
 _configured = False
-
-_LOG_SECRET_RE = re.compile(
-    r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
-    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b"
-    r"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
-)
 
 
 class _RedactFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            record.msg = _LOG_SECRET_RE.sub("[REDACTED_SECRET]", record.msg)
+            record.msg = redact(record.msg)
         if record.args:
             if isinstance(record.args, tuple):
-                record.args = tuple(_LOG_SECRET_RE.sub("[REDACTED_SECRET]", a) if isinstance(a, str) else a
-                                    for a in record.args)
+                record.args = tuple(redact(a) if isinstance(a, str) else a for a in record.args)
             elif isinstance(record.args, dict):
-                record.args = {k: (_LOG_SECRET_RE.sub("[REDACTED_SECRET]", v) if isinstance(v, str) else v)
+                record.args = {k: (redact(v) if isinstance(v, str) else v)
                                for k, v in record.args.items()}
         return True
 

@@ -21,7 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import i18n, log, oauth, recent, settled, tuning, verify
+from . import i18n, inquiry, log, oauth, recent, relative, settled, tuning, verify
+from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, make_decision, noul
@@ -42,6 +43,7 @@ from .respond import Responder, shown
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
                      workspace)
+from .specskill import DEFAULT, SpecSkill
 from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
@@ -160,6 +162,7 @@ class Agent:
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
         self.pending: Optional[Dict[str, Any]] = None
         self._incoming: Optional[Tuple[str, str]] = None
+        self._notices: List[str] = []   # what the first answer to a message says besides its own text
         self._aside_of = 0     # the request whose open question the message now handled is no reply to
         self._progressed = False
         self._last_start_text = ""
@@ -358,7 +361,7 @@ class Agent:
             if restored is None:
                 state = self.repo.read_state(branch)
                 req_c = state.get(f"req.{n}")
-                text = str(req_c.value) if req_c and req_c.value else branch
+                text = reading(str(req_c.value)) if req_c and req_c.value else branch
                 skill = self._route(text)
                 restored = Task(n=n, text=text, skill=skill, base=base, status="open",
                                 requests=[f"req.{n}"], title=skill.title(text))
@@ -617,6 +620,8 @@ class Agent:
         Never splits replies to a pending clarification, conflict choices on `main`, or single-intent messages.
         """
         raw = (text or "").strip()
+        if len(raw) > READ_CHARS:
+            raw = take(raw).text
         if not raw:
             return []
         with self.lock, self.repo.reading():
@@ -625,6 +630,12 @@ class Agent:
             open_ = self.open_tasks()
             if not open_ and self.repo.read_state("main").held():
                 return [raw]
+        if self.llm.offline:
+            jobs = settled.split_jobs(raw, self.skills)
+            if len(jobs) > 1:
+                if isinstance(raw, Message):  # the last part keeps the rest of a long message
+                    jobs[-1] = Message(jobs[-1], jobs[-1] + raw.whole[len(raw):], raw.redacted)
+                return jobs
         parts = IntentSplitter().split(raw)
         if len(parts) <= 1:
             return [raw]
@@ -635,9 +646,15 @@ class Agent:
     def submit(self, text: str) -> List[Answer]:
         """A user message arrives (possibly while other requests are being processed)."""
         with self.lock, self.repo.reading(), oauth.on_progress(lambda p: self._progress("", p)):
-            text = text.strip()
+            taken = take(text)
+            text = taken.text
             if not text:
                 return []
+            self._notices = self._intake_notices(taken)
+            if self.pending and "percent" in self.pending:
+                meant = self._clarified_percent(text)
+                if meant is not None:
+                    return meant
             if self.pending:
                 aside = self._aside(text)
                 return aside if aside is not None else self._clarified(text)
@@ -652,36 +669,167 @@ class Agent:
                     break
             return answers
 
-    def _submit_one(self, text: str) -> List[Answer]:
-        self.n += 1
-        req = f"req.{self.n}"
+    def _intake_notices(self, taken: Taken) -> List[str]:
+        """What the user is told about how the message was taken: a key was masked, or only its first part is read."""
+        ko, out = i18n.template_lang(self.lang) == "ko", []
+        if taken.redacted:
+            _log.warning("a message held a key: it was masked before anything was stored")
+            out.append("메시지에 든 비밀키는 가리고 저장하지 않았습니다." if ko
+                       else "Your message held a secret key; I masked it and did not store it.")
+        if taken.cut and self.llm.offline:
+            n = i18n.number(READ_CHARS)
+            _log.info("a message of %d characters is read up to %s", len(whole(taken.text)), n)
+            out.append(f"메시지가 길어 앞 {n}자까지만 읽고 처리했습니다. 원문은 모두 보관했습니다." if ko
+                       else f"Your message is long, so I read only its first {n} characters. All of it is kept.")
+        return out
+
+    def _jobs(self) -> List["inquiry.Job"]:
+        """The work a question or a relative change can be about: open work first, then what main holds."""
+        out = [inquiry.Job(t.skill, self.repo.read_state(t.branch), t.branch) for t in self.open_tasks() if t.skill.settled]
+        main, busy = self.repo.read_state("main"), {j.skill.name for j in out}
+        return out + [inquiry.Job(s, main, "main") for s in settled.jobs(self.skills, main) if s.name not in busy]
+
+    def _inquire(self, text: str, n: int) -> Optional[List[Answer]]:
+        """The answer to a question about work there is, computed in memory: no state is written. None: no such question."""
+        found = inquiry.answer(text, self._jobs(), self.skills, self.repo, self.lang)
+        if found is None:
+            return None
+        self._incoming = None
+        _log.info("req.%d is a %s question: answered, nothing stored", n, found.kind)
+        return [self._record_answer("interim", found.text, f"req.{n}", "", 1.0, found.ref, self.repo.rev(found.ref) or "",
+                                    user_text=text, extra={"Inquiry": found.kind})]
+
+    def _undo(self, text: str, n: int) -> List[Answer]:
+        """Take back the latest correction: a new k2 correction puts the values before it in, and history stays."""
+        open_ = self.open_tasks()
+        last = inquiry.last_correction(text, self.repo, [(t.branch, t.base, t.skill) for t in open_], self.skills)
+        req = f"req.{n}"
+        if last is None:
+            _log.info("%s: no correction to take back", req)
+            self._incoming = None
+            note = "되돌릴 정정이 없습니다. 값은 그대로입니다." if i18n.template_lang(self.lang) == "ko" else \
+                "There is no correction to take back, so nothing was changed."
+            return [self._record_answer("interim", note, req, "", 1.0, "main", self.repo.rev("main") or "", user_text=text)]
+        _log.info("%s takes back %s on %s: %s", req, last.request, last.branch, [cid for cid, _ in last.before])
+        back = [c.clone() for _, c in last.before if c is not None and c.value is not None]
+        if last.branch == "main":
+            return self._correct_main(settled.Reading(last.skill, back, []), text, n, bool(open_), last)
+        task = next(t for t in open_ if t.branch == last.branch)
+        state = self.repo.read_state(task.branch)
+        self.clock += 1
+        state.put(Claim(req, REQUEST, whole(text), req, label=_short(text), at=self.clock))
+        task.requests.append(req)
+        claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in back]
+        facts = self._commit_correction(task, state, claims, text, {
+            "Request": req, "Relation": "k2 correction", "Branch": task.branch, "Base": self.repo.short(task.base),
+            "Decision-Model": self.decision.name, "Undoes": last.request}, last)
+        return [self._say("interim", facts, task, req, "k2", 1.0)]
+
+    def _ask_apart(self, text: str, n: int) -> Optional[List[Answer]]:
+        """Ask for one message per job when the values of two are told in one sentence; None when they are not."""
+        mixed = settled.tangled(text, self.skills)
+        if not mixed:
+            return None
+        titles = [s.title(text) for s in mixed]
+        _log.info("req.%d mixes values of %s: nothing is opened", n, [s.name for s in mixed])
+        self._incoming = None
+        note = (f"한 문장에 {i18n.join(titles, 'ko')} 값이 섞여 있어 어느 쪽 값인지 확실하지 않습니다. 업무마다 문장을 나눠 다시 보내 주세요."
+                if i18n.template_lang(self.lang) == "ko" else
+                f"One sentence holds values for {i18n.join(titles, 'en')}, and I can't tell which belong to which. "
+                "Please send one sentence for each.")
+        return [self._record_answer("interim", note, f"req.{n}", "", 1.0, "main", self.repo.rev("main") or "", user_text=text)]
+
+    def _ask_percent(self, text: str, n: int) -> Optional[List[Answer]]:
+        """Ask whether "raise the rate 10%" means a tenth of it or ten points; None when nothing is in doubt."""
+        if inquiry.supposes(text.lower()):
+            return None
+        jobs = self._jobs()
+        own = {s.name for s in settled.owners(self.skills, text)}
+        doubts = [(j, d) for j in jobs if isinstance(j.skill, SpecSkill) and (not own or j.skill.name in own)
+                  for d in [j.skill.percent_doubt(text, j.state)] if d is not None]
+        if len(doubts) > 1:
+            called = {s.name for s in settled.named(text, [j.skill for j, _ in doubts], self.repo.read_state("main"))}
+            doubts = [d for d in doubts if d[0].skill.name in called]
+        if len(doubts) != 1:
+            return None
+        (job, (change, now)), = doubts
+        label = job.state.get(change.cid).label or change.cid
+        size, up = i18n.number(abs(change.amount)), change.amount > 0
+        part = i18n.number(round(now * (100 + change.amount) / 100, 6))
+        points = i18n.number(round(now + change.amount, 6))
+        was = i18n.number(now)
+        if i18n.template_lang(self.lang) == "ko":
+            verb = "올릴까요" if up else "내릴까요"
+            question = (f"{label} {was}%를 어떻게 {verb}? 비율로 {size}%면 {part}%, {size}%p면 {points}%입니다. "
+                        "‘비율’ 또는 ‘%p’로 답해 주세요.")
+        else:
+            question = (f"The {label} is {was}% now. {size}% of itself makes it {part}%, {size} points make it {points}%. "
+                        "Which one? Reply “ratio” or “points”.")
+        ask = self._record_answer("interim", question, f"req.{n}", "k2", 0.0, job.ref, self.repo.rev(job.ref) or "",
+                                  user_text=text, extra={"Clarify": "percent", "Percent": job.skill.name})
+        self.pending = {"text": text, "n": n, "target": None, "percent": job.skill.name, "question": ask.text}
+        self._incoming = None
+        return [ask]
+
+    def _clarified_percent(self, reply: str) -> Optional[List[Answer]]:
+        """The reply to `_ask_percent`. None, with the question closed, when the message is something else."""
+        p, t = self.pending, reply.casefold().strip()
+        if t in WITHDRAW:
+            self.pending = None
+            message = "변경을 철회했습니다." if i18n.template_lang(self.lang) == "ko" else "Change withdrawn."
+            return [self._record_answer("interim", message, f"req.{p['n']}", "", 1, "main", self.repo.rev("main") or "")]
+        points = bool(re.search(r"%\s?p(?![a-z])|포인트|\bpoints?\b|\bpp\b", t))
+        ratio = bool(re.search(r"비율|\bratio\b|\bof itself\b|\brelative\b", t))
+        job = next((j for j in self._jobs() if j.skill.name == p["percent"]), None)
+        doubt = job.skill.percent_doubt(p["text"], job.state) if job is not None else None
+        if points == ratio or len(t) > 40 or doubt is None:
+            _log.info("req.%d: the percentage question is dropped, the reply is a message of its own", p["n"])
+            self.pending = None
+            return None
+        self.pending = None
+        text = (relative.as_points if points else relative.as_ratio)(p["text"], doubt[0])
+        return self._submit_one(text, p["n"])
+
+    def _submit_one(self, text: str, n: int = 0) -> List[Answer]:
+        """Handle one message as the request `n`, a new one by default."""
+        if not n:
+            self.n += 1
+            n = self.n
+        req = f"req.{n}"
         self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
         open_ = self.open_tasks()
         _log.info("submit %s (%d open): %s", req, len(open_), text)
         if not open_:
-            settled = self._choose(text, self.n)
-            if settled is not None:
-                return settled
+            chosen = self._choose(text, n)
+            if chosen is not None:
+                return chosen
+        if self.llm.offline:
+            if inquiry.undo_asked(text):
+                return self._undo(text, n)
+            answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
+            if answered is not None:
+                return answered
+        if not open_:
             rel, conf = self._idle_relation(text)
             if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
                 return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
                                   source_ref="main")]
-            return self._begin(text, self.n, independent=False)
+            return self._begin(text, n, independent=False)
         target, rel, conf, probed = self._judge(text, open_)
         wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
         if rel in ("k1", "k2") and (wrong_id or ambiguous):
             candidates = {str(t.n): [t.title, t.text] for t in open_}
-            return self._ask_target({"n": self.n, "text": text, "target": None,
+            return self._ask_target({"n": n, "text": text, "target": None,
                                      "rel": rel, "confidence": conf, "candidates": candidates})
         if len(open_) > 1 and conf < self.policy["relation_confidence"] and any(
                 csv_email_scopes(text, self.repo.read_state(t.branch), self.lang) for t in open_):
-            return self._ask_target({"n": self.n, "text": text, "target": None, "rel": "k2", "confidence": conf,
+            return self._ask_target({"n": n, "text": text, "target": None, "rel": "k2", "confidence": conf,
                                      "candidates": {str(t.n): [t.title, t.text] for t in open_}})
         if target and (rel in ("k1", "k2") or conf < self.policy["relation_confidence"]):
             scopes = csv_email_scopes(text, self.repo.read_state(target.branch), self.lang)
             if scopes:
-                return self._ask_target({"n": self.n, "text": text, "target": None, "rel": "k2", "confidence": conf,
+                return self._ask_target({"n": n, "text": text, "target": None, "rel": "k2", "confidence": conf,
                                          "candidates": {str(target.n): [target.title, target.text]},
                                          "scope_request": str(target.n), "scopes": scopes})
         if conf < self.policy["relation_confidence"]:
@@ -689,9 +837,9 @@ class Agent:
             ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
                             user_text=text, extra={"Clarify": target.branch})
             # `question` is what a front end shows while the reply is awaited (serve: ready and tasks events)
-            self.pending = {"text": text, "n": self.n, "target": target, "question": ask.text}
+            self.pending = {"text": text, "n": n, "target": target, "question": ask.text}
             return [ask]
-        return self._apply(rel, conf, text, self.n, target, probed=probed.get(target.branch))
+        return self._apply(rel, conf, text, n, target, probed=probed.get(target.branch))
 
     def tick(self, recheck: bool = False) -> List[Answer]:
         """Run one unit of work on every open request in parallel; merge the ones that are done.
@@ -1084,7 +1232,8 @@ class Agent:
             if many:
                 label = f"{skill.title_on('', main)} {label}"
             if c.status == CONFIRMED:
-                facts["values"].append((label, c.value, i18n.ordinal(_req_num(c.from_), i18n.template_lang(self.lang))
+                value = skill.shown(c.id, c.value) if isinstance(skill, SpecSkill) else c.value
+                facts["values"].append((label, value, i18n.ordinal(_req_num(c.from_), i18n.template_lang(self.lang))
                                         if _req_num(c.from_) else ""))
             elif c.status == CONFLICT and len(c.alternatives) > 1:
                 facts["conflicts"].append((label, c.alternatives[0], c.alternatives[-1]))
@@ -1105,12 +1254,13 @@ class Agent:
         self._incoming = None
         return [ask]
 
-    def _correct_main(self, found: "settled.Reading", text: str, n: int, independent: bool) -> List[Answer]:
+    def _correct_main(self, found: "settled.Reading", text: str, n: int, independent: bool,
+                      undo: Optional["inquiry.Correction"] = None) -> List[Answer]:
         """Correct inputs of work already on main: a new req/<n> takes them, invalidates only their `depends_on`
         closure, and merges back once that is computed again."""
         skill, req = found.skill, f"req.{n}"
         state = self.repo.read_state("main")
-        if all(state.restated(c) for c in found.claims):  # nothing changes, so nothing is opened
+        if undo is None and all(state.restated(c) for c in found.claims):  # nothing changes, so nothing is opened
             facts = {"kind": "correction", "changed": [], "refused": found.refused,
                      "unchanged": [(state.get(c.id).label or c.id, state.get(c.id).value) for c in found.claims]}
             return [self._say("interim", facts, None, req, "k2", 1.0, source_ref="main")]
@@ -1120,12 +1270,13 @@ class Agent:
         self.repo.branch(task.branch, "main")
         try:
             self.clock += 1
-            state.put(Claim(req, REQUEST, text, req, label=task.title, at=self.clock))
+            state.put(Claim(req, REQUEST, whole(text), req, label=task.title, at=self.clock))
             claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in found.claims]
             facts = self._commit_correction(task, state, claims, text, {
                 "Request": req, "Relation": "k3 independent" if independent else "k2 correction",
                 "Branch": task.branch, "Base": self.repo.short(base), "Decision-Model": self.decision.name,
-                "Corrects": ", ".join(c.id for c in claims), "Skill": skill.name})
+                "Corrects": ", ".join(c.id for c in claims) if undo is None else ", ".join(cid for cid, _ in undo.before),
+                "Skill": skill.name, "Undoes": undo.request if undo else ""}, undo)
         except BaseException as e:
             _log.error("req.%d: correcting main failed, closing %s: %s", n, task.branch, e)
             self._fail(task, " ".join(str(e).split()) or type(e).__name__)
@@ -1170,7 +1321,7 @@ class Agent:
                 "title": task.title,
                 "started": task.title,
                 "still_working": still,
-                "refused": skill.refused(text),
+                "refused": skill.refused(text, self.repo.read_state("main")),
                 **start_facts,
             }
             if self._last_start_text:
@@ -1185,7 +1336,7 @@ class Agent:
             if stale:
                 _log.info("req.%d: redoing what an earlier request left: %s", n, stale)
             self.clock += 1
-            state.put(Claim(task.req, REQUEST, text, task.req, label=task.title, at=self.clock))
+            state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock))
             for c in skill.interpret(text, task.req, state, self.clock):
                 state.put(c)
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
@@ -1288,7 +1439,7 @@ class Agent:
                     picked=[(c.label or c.id, v) for c, v in picks])
         self.repo.branch(task.branch, "main")
         self.clock += 1
-        state.put(Claim(req, REQUEST, text, req, label=task.title, at=self.clock))
+        state.put(Claim(req, REQUEST, whole(text), req, label=task.title, at=self.clock))
         for c, v in picks:
             chosen = Claim.from_dict(c.to_dict())
             chosen.value, chosen.status, chosen.alternatives = v, CONFIRMED, []
@@ -1353,9 +1504,10 @@ class Agent:
         sole = owned[0] if len(owned) == 1 and not pointed else None
         for i, t in enumerate(open_):
             mine = sole is None or t.skill.name == sole.name
-            claims = t.skill.interpret(text, "probe", self.repo.read_state(t.branch), 0) if mine else []
+            held = self.repo.read_state(t.branch)
+            claims = t.skill.interpret(text, "probe", held, 0) if mine else []
             probed[t.branch] = claims
-            if mine and not claims and t.skill.refused(text):  # it sets a value, one the work cannot take
+            if mine and not claims and t.skill.refused(text, held):  # it sets a value, one the work cannot take
                 touches.append(CONSTRAINT)
                 hint = hint or f"k{i + 1}"
             if claims and hint is None:
@@ -1383,6 +1535,10 @@ class Agent:
         if raw_selected is None and sole is not None and len(open_) > 1:
             same = [t for t in open_ if t.skill.name == sole.name]
             selected = str(same[0].n) if len(same) == 1 else None
+        if raw_selected is None and selected is None and len(open_) > 1:
+            takes = [t for t in open_ if probed.get(t.branch)]
+            if len(takes) == 1:  # only one of them has a use for what is said ("budget 300,000 won")
+                selected = str(takes[0].n)
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}
@@ -1431,7 +1587,7 @@ class Agent:
         for rc in main_state.of(REQUEST):
             rn = _req_num(rc.id)
             if rn and str(rn) not in known:
-                val = str(rc.value or "")
+                val = reading(str(rc.value or ""))
                 known[str(rn)] = [rc.label or val, val]
         for cb in self.repo.branches("cancelled/req/"):
             tail = cb.rsplit("/", 1)[-1]
@@ -1439,7 +1595,7 @@ class Agent:
                 cst = self.repo.read_state(cb)
                 rc = cst.get(f"req.{tail}")
                 if rc is not None:
-                    val = str(rc.value or "")
+                    val = reading(str(rc.value or ""))
                     known[tail] = [rc.label or val, val]
         if not re.search(_LEFT, text.lower()):
             open_cities = set()
@@ -1506,9 +1662,25 @@ class Agent:
         if (match_scope_reply(text, p.get("scopes") or []) or settled.refers_to_open(text)
                 or target_id(text, p.get("candidates") or {}, reply=True)):
             return None
+        if self.llm.offline:
+            self._aside_of = p["n"]
+            try:
+                answered = self._inquire(text, self.n + 1)
+            finally:
+                self._aside_of = 0
+            if answered is not None:
+                self.n += 1
+                return answered
         state = {"in_progress": "", "new": text}
         question = {"type": "choice", "instructions": "", "criteria": {k: RELATIONS[k] for k in ("k3", "k4", "k5")}}
         checks = LocalDecision().decide(state, {"relation": question})["relation"]["choice"] == "k5"
+        if self.llm.offline and settled.tangled(text, self.skills):
+            self.n += 1
+            self._aside_of = p["n"]
+            try:
+                return self._ask_apart(text, self.n)
+            finally:
+                self._aside_of = 0
         owned = settled.owners(self.skills, text)
         busy = {t.skill.name for t in open_} | set(p.get("jobs") or ())
         own_work = len(owned) == 1 and owned[0].name not in busy and not owned[0].owns(p["text"])
@@ -1550,7 +1722,7 @@ class Agent:
         if len(picked) != 1:
             return self._ask_job({k: v for k, v in p.items() if k != "question"})
         skill = picked[0]
-        found = settled.Reading(skill, skill.interpret(p["text"], "probe", main, 0), skill.refused(p["text"]))
+        found = settled.Reading(skill, skill.interpret(p["text"], "probe", main, 0), skill.refused(p["text"], main))
         self.pending = None
         return self._correct_main(found, p["text"], p["n"], independent=bool(self.open_tasks()))
 
@@ -1640,7 +1812,7 @@ class Agent:
             return [self._say("interim", {"kind": "progress", **self._status_facts(target, state)}, target, req, rel,
                               conf, user_text=text)]
         self.clock += 1
-        state.put(Claim(req, REQUEST, text, req, label=_short(text), at=self.clock))
+        state.put(Claim(req, REQUEST, whole(text), req, label=_short(text), at=self.clock))
         trailers = {"Request": req, "Relation": relation, "Branch": target.branch,
                     "Base": self.repo.short(target.base), "Decision-Model": self.decision.name}
         if rel == "k4":
@@ -1660,7 +1832,7 @@ class Agent:
         else:
             claims = target.skill.interpret(text, req, state, self.clock)
         target.requests.append(req)
-        refused = target.skill.refused(text)
+        refused = target.skill.refused(text, state)
         for c in claims:  # a value given at last for an input that had none is added, not corrected
             old = state.get(c.id)
             if old is not None and old.status == IN_PROGRESS and old.value is None:
@@ -1696,7 +1868,8 @@ class Agent:
         return [self._say("interim", facts, target, req, rel, conf)]
 
     def _commit_correction(self, target: Task, state: State, claims: List[Claim], text: str,
-                           trailers: Dict[str, str]) -> Dict[str, Any]:
+                           trailers: Dict[str, str],
+                           undo: Optional["inquiry.Correction"] = None) -> Dict[str, Any]:
         """Correct the claims of one request on `state`, commit it to the request's branch, and return the facts
         its interim answer is written from."""
         req = trailers["Request"]
@@ -1705,6 +1878,15 @@ class Agent:
         claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
         # one walk for the whole request: a corrected claim is never invalidated by its sibling
         olds, invalid = state.correct_all(claims)
+        gone = [(cid, c) for cid, c in undo.before if c is None or c.value is None] if undo else []
+        for cid in [i for i in state.claims if undo and "#" in i]:  # the values it left are history of git only
+            if cid.split("#")[0] in dict(undo.before) and cid not in undo.past:
+                del state.claims[cid]
+        for cid, before in gone:  # taken back to what it was before it had a value
+            state.claims.pop(cid, None)
+            if before is not None:
+                state.put(before.clone())
+        invalid += [i for i in state.invalidate([cid for cid, _ in gone]) if i not in invalid] if gone else []
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
         fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value)]
@@ -1712,6 +1894,7 @@ class Agent:
         # the subject names every claim this commit changed, each with its own values
         parts = [f"{c.id}: add ({_short(c.value)})" if old is None else f"{c.id}: correct ({old.value} → {c.value})"
                  for c, old in zip(claims, olds) if old is None or not same_value(old.value, c.value)]
+        parts += [f"{cid}: remove" for cid, _ in gone]
         self.repo.commit_state(target.branch, state, "; ".join(parts) or f"{req}: correct",
                                {**trailers, "Invalidates": ", ".join(invalid)})
         target.check_blocked = None
@@ -1732,6 +1915,8 @@ class Agent:
         facts = {"kind": "correction", "changed": changed, "basis": basis, "dropped": dropped,
                  "new": [(c.label or c.id, c.value) for c in added],
                  "unchanged": [(o.label or o.id, o.value) for o in same]}
+        if trailers.get("Undoes"):
+            facts["undone"] = i18n.ordinal(_req_num(trailers["Undoes"]), i18n.template_lang(self.lang))
         if any(c.id in ("csv.regular.email", "csv.admin.email") for c, _ in fixed):
             order = state.get("csv.sort.order")
             if order and order.status == CONFIRMED:
@@ -2098,7 +2283,9 @@ class Agent:
         conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
                      for c in merged.held() if c.id in involved or c.id.startswith("worktree.conflict.")]
         noted = self._noted(merged, reqs)
-        facts = {"kind": "final", "chosen": [p for t in roots for p in t.picked], "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
+        by_default = [(c.label or c.id, t.skill.shown(c.id, c.value)) for t in roots if isinstance(t.skill, SpecSkill)
+                      for c in merged if c.source_ref == DEFAULT and c.from_ in t.requests and t.skill.names(c.id)]
+        facts = {"kind": "final", "defaults": by_default, "chosen": [p for t in roots for p in t.picked], "plan": plan, "lookup": lookup, "provenance": prov, "conflicts": conflicts,
                  "noted": noted, "is_plan": any(t.skill.name == "trip" for t in roots),
                  "requests": [t.text for t in roots], "unhandled": _unhandled(roots)}
         created_lists: List[List[Dict[str, Any]]] = [list(t.created_missions) for t in roots]
@@ -2216,11 +2403,13 @@ class Agent:
                        ref: str, sha: str, user_text: str = "",
                        extra: Optional[Dict[str, str]] = None) -> Answer:
         source = f"{ref}@{self.repo.short(sha)}"
+        if self._notices:
+            text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
-            user_text=user_text)
+            user_text=whole(user_text))
         ans = Answer(kind, text, req, rel, source, commit)
         self.answers.append(ans)
         _log.info("answer %s from %s: %s", kind, source, text)
@@ -2311,7 +2500,7 @@ class Agent:
             text = ""
             if said:  # newest first: the oldest answer to the request keeps its words
                 try:
-                    text = self.repo.show(said[-1][0], "user.txt").rstrip("\n")
+                    text = reading(self.repo.show(said[-1][0], "user.txt").rstrip("\n"))
                 except RuntimeError:
                     _log.warning("%s: its first answer has no user.txt; closed without an answer", branch)
             independent = bool(said) and _trailers(said[-1][1]).get("Relation", "").startswith("k3")
@@ -2336,7 +2525,7 @@ class Agent:
         state = self.repo.read_state(closed)
         if text:
             self.clock += 1
-            state.put(Claim(req, REQUEST, text, req, label=title, at=self.clock))
+            state.put(Claim(req, REQUEST, whole(text), req, label=title, at=self.clock))
         reason = _short(reason, 200)
         self.repo.commit_state(closed, state, f"{req}: failed to start ({_short(reason)})", {
             "Request": req, "Relation": "k3 independent" if independent else "", "Branch": branch,
@@ -2357,7 +2546,7 @@ class Agent:
                             key=lambda c: (_req_num(c.id), c.at))
         primary = state.get(req_id) or (req_claims[0] if req_claims else None)
         if primary is not None:
-            text = str(primary.value)
+            text = reading(str(primary.value))
         else:
             subject = commits[-1][1].splitlines()[0] if commits[-1][1] else ""
             text = subject.partition(": open (")[2].rstrip(")") or subject
@@ -2397,8 +2586,8 @@ class Agent:
             if tr.get("Relation", "").startswith("k2") and any(
                     c.type == ASSUMPTION and f"{c.id}: correct (" in subj for c in state):
                 c = state.get(tr.get("Request", ""))
-                if c is not None and skill.owns(str(c.value)):
-                    title = skill.title(str(c.value))
+                if c is not None and skill.owns(reading(str(c.value))):
+                    title = skill.title(reading(str(c.value)))
         wt = self.worktrees.restore(n, branch=wt_branch, base=wt_base) \
             if status == "open" and self._should_use_worktree(skill) else None
         return Task(n=n, text=text, skill=skill, base=base, independent=independent,
@@ -2441,7 +2630,7 @@ class Agent:
                     return None
                 branch = tr["Clarify"]
                 try:
-                    text = self.repo.show(sha, "user.txt")
+                    text = reading(self.repo.show(sha, "user.txt"))
                 except RuntimeError:
                     _log.warning("clarification for req.%d has no user.txt; not restored", n)
                     return None
@@ -2455,6 +2644,8 @@ class Agent:
                             "candidates": json.loads(tr["Candidates"]), "confidence": float(tr["Confidence"]),
                             "scope_request": tr.get("Scope-Request"), "scopes": json.loads(tr["Scopes"]),
                             "rel": tr["Correction"]}
+                if branch == "percent":
+                    return {"text": text, "n": n, "target": None, "question": question, "percent": tr["Percent"]}
                 if branch == "main":
                     return {"text": text, "n": n, "target": None, "question": question, "jobs": json.loads(tr["Jobs"])}
                 target = next((t for t in self.open_tasks() if t.branch == branch), None)
@@ -2945,8 +3136,6 @@ def trace_lineage(
     history: int = 50,
 ) -> Dict[str, Any]:
     """Build requirement-to-verification traceability graph or scan first-parent commit lineage of `claim_id`."""
-    from .snapshot_audit import _has_history_overrides
-
     if not isinstance(claim_id, str) or any(ch in claim_id for ch in "\r\n\0"):
         raise ValueError(f"invalid claim_id {claim_id!r}")
     if claim_id and not claim_id.strip():
@@ -2981,28 +3170,7 @@ def trace_lineage(
             }
 
         trace = state.trace_causes(cid)
-        gitdir = getattr(repo, "_gitdir", None)
-        commit_pairs: Optional[List[Tuple[str, Optional[str]]]] = None
-        if gitdir and not _has_history_overrides(gitdir):
-            try:
-                pairs: List[Tuple[str, Optional[str]]] = []
-                cur = sha
-                for _ in range(history):
-                    parents = repo._commit_info(cur)[1]
-                    p0 = parents[0] if parents else None
-                    pairs.append((cur, p0))
-                    if not p0:
-                        break
-                    cur = p0
-                commit_pairs = pairs
-            except (OSError, RuntimeError, ValueError):
-                commit_pairs = None
-        if commit_pairs is None:
-            walk = repo.git("rev-list", "--first-parent", f"--max-count={history + 1}", sha).splitlines()
-            commit_pairs = [
-                (walk[i], walk[i + 1] if i + 1 < len(walk) else None)
-                for i in range(min(history, len(walk)))
-            ]
+        commit_pairs = repo.first_parents(sha, history)
 
         timeline: List[Dict[str, Any]] = []
         for c_sha, p_sha in commit_pairs:
