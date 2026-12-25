@@ -575,6 +575,17 @@ No key yet? `--mock` answers every provider's real request shape locally, so the
 
 Every backend returns the same typed answer (`choice` + `confidence` + `probabilities`, or `noul` in [0, 1]); a refusal becomes confidence 0, which makes the agent ask. Keys and defaults can live in `./.env` (see [`.env.example`](.env.example)); shell variables win. Override models with `GOA_<PROVIDER>_MODEL` (`GOA_CLAUDE_CODE_MODEL`, default `fable`; `GOA_CODEX_MODEL`, default the highest-priority visible local model supporting high effort, falling back to your Codex config; `GOA_OPENROUTER_DECISION_MODEL` for the judge) and endpoints with `OPENAI_BASE_URL`, `TYPESAFE_URL`, `OPENAI_DECISIONS_URL`, `OPENROUTER_DECISIONS_URL`. Both sign-in providers default to high reasoning effort. Local loopback endpoints (`127.0.0.1`, `localhost`, `::1`) do not require an API key. `--mock` simulates `claude -p` and `codex exec` too, so the sign-in path runs with neither installed.
 
+### What the model does, and what GOA does itself
+
+With a model connected GOA still computes what it can compute, and the model does the rest.
+
+- **No model call for sums.** Quotes, payroll, lists, "what is 15% off 80000?", and every question or correction about a settled value are answered from the state in Git. Writing, code and research go to the model.
+- **Formulas instead of arithmetic.** A model writes `"formula": "trip.people * trip.meal"` on a numeric result and GOA works it out. Correct one input and only what depends on it is computed again, without the model.
+- **Your words stay yours.** A work step cannot overwrite a condition or value you gave, a request, or GOA's own records. If the model wanted another value, the answer shows both.
+- **Grounded answers.** An amount, rate or date that is not in the stored state is never sent; a plain template answer goes out instead.
+- **Outages lose nothing.** A dropped connection is retried, a malformed reply is asked for again with the reason, and a decision model that is down is replaced by the offline judge. If the work still fails you get one plain sentence, `main` stays as it was, and sending the message again carries on.
+- **Bounded prompts.** Work prompts stay within 24,000 characters however long the conversation is (a longer message of your own is sent whole).
+
 ## Development
 
 ```bash
@@ -583,7 +594,7 @@ python scripts/test_timing.py                   # same tests; fails a module ove
 sh .preconquer/merge-check.sh                   # what Preconquer runs before it merges a mission (150 s a module)
 npm --prefix ui install && npm --prefix ui test # the UI against a scripted engine, no Python
 npm --prefix ui run test:e2e                    # the UI against the real Python engine
-GOA_LOG=debug goa demo                          # English logs for every step
+GOA_LOG=debug goa demo                          # English logs for every step (none on screen without it)
 ```
 
 ### Benchmark

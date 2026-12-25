@@ -121,13 +121,17 @@ def _work_out(claims: List[Claim], state: State, refused: List[Tuple[str, str]])
     return [c for c in claims if c not in todo]
 
 
-def _named(raws: Any, guarded: Callable[[str], bool], types: Sequence[str], req: str, at: int, refused: List[Tuple[str, str]]) -> List[Claim]:
+def _named(raws: Any, guarded: Callable[[str], bool], types: Sequence[str], state: State, req: str, at: int,
+           refused: List[Tuple[str, str]]) -> List[Claim]:
     out: Dict[str, Claim] = {}
     for raw in raws if isinstance(raws, list) else []:
         if not isinstance(raw, dict) or raw.get("type") not in TYPES or raw["type"] in (REQUEST, PROGRESS):
             refused.append((str(raw.get("id") if isinstance(raw, dict) else raw)[:40], "it is no claim of a type a model writes"))
             continue
         cid = raw.get("id")
+        if isinstance(cid, str) and state.get(cid) is not None and guarded(cid):
+            _log.info("%s: %s is worked out by GOA; what the model wrote for it is left out", req, cid)
+            continue
         why = bad_id(cid) or ("GOA works that value out itself" if guarded(cid) else "")
         if why:
             refused.append((str(cid)[:40], why))
@@ -154,7 +158,7 @@ def _never(_: str) -> bool:
 def read(raws: Any, state: State, req: str, at: int, guarded: Callable[[str], bool] = _never) -> List[Claim]:
     """The conditions and premises a model read in a message of the user. They are marked as the user's."""
     refused: List[Tuple[str, str]] = []
-    claims = _named(raws, guarded, (CONSTRAINT, ASSUMPTION), req, at, refused)
+    claims = _named(raws, guarded, (CONSTRAINT, ASSUMPTION), state, req, at, refused)
     for c in claims:
         c.formula, c.evidence = "", USER
     claims = [c for c in claims if c.value is not None]
@@ -169,7 +173,7 @@ def work(raws: Any, state: State, req: str, at: int, guarded: Callable[[str], bo
     refused: List[Tuple[str, str]] = []
     kept: List[Tuple[str, Any, Any]] = []
     claims = []
-    for c in _named(raws, guarded, [t for t in TYPES if t not in (REQUEST, PROGRESS)], req, at, refused):
+    for c in _named(raws, guarded, [t for t in TYPES if t not in (REQUEST, PROGRESS)], state, req, at, refused):
         old = state.get(c.id)
         if said_by_user(old):
             if c.value is not None and not _same(old.value, c.value):  # type: ignore[union-attr]

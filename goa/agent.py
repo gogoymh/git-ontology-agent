@@ -1123,12 +1123,28 @@ class Agent:
         left = [c.id for c in state if c.status == INVALID and c.type not in (REQUEST, PROGRESS)]
         if not left:
             return claims
-        again = worked.redo(state, task.req, at)
+        again = worked.redo(state, task.req, at) or self._as_before(state, left, task.req, at)
         if again:
             return again
         _log.info("%s: %s are left for the model", task.req, left)
         task.skill = self._skills[-1]
         return task.skill.run_step(state, task.req, at, folder)
+
+    def _as_before(self, state: State, left: List[str], req: str, at: int) -> List[Claim]:
+        """Results main once held on the very values that are there now: a correction taken back brings them back."""
+        out: List[Claim] = []
+        with self.lock, self.repo.reading():
+            for sha, _ in self.repo.first_parents("main", 40):
+                past = self.repo.read_state(sha)
+                for cid in [c for c in left if c not in {o.id for o in out}]:
+                    old = past.get(cid)
+                    if old is None or old.status != CONFIRMED or not old.depends_on or old.depends_on != state.get(cid).depends_on:
+                        continue
+                    if all(settled.same(state.get(d), past.get(d)) and state.get(d).status == CONFIRMED for d in old.depends_on):
+                        out.append(Claim.from_dict({**old.to_dict(), "from": req, "at": at}))
+        if out:
+            _log.info("%s: %s are as they were on the same values", req, [c.id for c in out])
+        return out
 
     def _tick(self, recheck: bool) -> List[Answer]:
         with self.lock:

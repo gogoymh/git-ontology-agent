@@ -22,3 +22,4 @@
 22. 한 문장으로 끝나는 계산은 `goa/calculator.py`, `stats.py`, `everyday.py`, `instant.py`의 reader로 만든다. 문장 전체가 맞을 때만 답하고 아무것도 저장하지 않는다. 가정한 값은 답에 적는다.
 23. 화면에 무엇을 보일지는 `goa/screen.py`에서만 정한다. 단계별 커밋과 `goa log`는 줄이지 않는다.
 24. 시작 메모리와 시간을 늘리지 않는다. 네트워크나 시간대 모듈처럼 가끔 쓰는 것은 함수 안에서 import한다.
+25. 모델이 쓴 claim은 `goa/admit.py`의 `read`와 `work`를 거쳐서만 저장하고, 숫자 결과는 `formula`로 받아 `goa/worked.py`가 계산한다. 모델이 연결됐을 때 GOA가 맡을 메시지는 `goa/taking.py`에서만 정한다.

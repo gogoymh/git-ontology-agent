@@ -1372,7 +1372,7 @@ class LLMSkill(Skill):
                 raise replies.BadReply("; ".join(f"{cid}: {why}" for cid, why in got.refused[:3]), 2)
         claims = [c for c in got.claims if _new(c, state.get(c.id))]
         remaining = [str(x) for x in data.get("remaining") or [] if str(x).strip()]
-        remaining += [cid for cid, _ in got.refused if cid not in remaining and not admit.bad_id(cid)]
+        remaining += [cid for cid, why in got.refused if cid not in remaining and "its formula" in why]
         if claims:   # what follows the new values by a formula is worked out with them
             after = State(state)
             for c in claims:
