@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, listask, lists, log, notes, settled
+from . import i18n, inquiry, listask, lists, log, notes, schedule, settled
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -54,6 +54,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return None
     t = text.lower()
     if not _others(a, t, text, jobs):
+        got = schedule.answer(a, text, n, _about(t, jobs))
+        if got is not None:
+            return got
         about, change = _about(t, jobs), inquiry._asks(t) and not re.search(r"해\s?줘|해 ?주세요|해라", t)
         got = (listask.answer(a, t, text, n, about) if not inquiry.supposes(t) or not re.search(r"\d", t) else None) or (
             None if change else listask.categorize(a, t, text, n, about) or listask.every(a, t, text, n, about) or listask.moved(a, t, text, n, about))
@@ -81,7 +84,7 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         shown = i18n.number(x.u)
         return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’에서 {shown}은 하나당 값인가요, 모두 합친 값인가요? ‘개당’ 또는 ‘모두 합쳐서’로 답해 주세요.",
                                                   f"In “{x.unclear}”, is {shown} for each one or for all of them? Reply “each” or “in total”."), Unclear=json.dumps(["each", source]))
-    if r.kind == lists.PLAN and not r.options.get("start"):
+    if r.kind == lists.PLAN and not r.options.get("start") and not r.options.get("finish"):
         names = ", ".join(f"{x.name} {x.d}" + ("일" if say.ko else " days") for x in r.items)
         return notes.tell(a, text, n, "list", say(f"언제 시작하나요? 시작일을 알려 주시면 일정을 짜겠습니다: {names}.", f"When does it start? Tell me the start date and I'll lay out the schedule: {names}."), Unclear=json.dumps(["start", source]))
     name, state = f"list{n}", a.repo.read_state("main")
@@ -94,6 +97,8 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         raise RuntimeError(f"{name} could not be read back")
     if r.unread:
         a._notices.append(say(f"읽지 못해 넣지 않은 부분이 있습니다: {', '.join(r.unread[:3])}.", f"I could not read this part, so it is not in: {', '.join(r.unread[:3])}."))
+    if r.kind == lists.PLAN and r.options.get("start") and r.options.get("finish"):
+        a._notices.append(schedule.margin(skill, state, r.options["finish"], say))
     if r.kind == lists.TABLE:
         a._notices.append("\n" + _grid(skill, state, say))
     _log.info("req.%d begins a %s of %d items", n, r.kind, len(r.items))

@@ -18,11 +18,11 @@ import re
 import zlib
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import arith, i18n, links, listkinds, log
+from . import arith, days, i18n, links, listkinds, log, stages
 from .listkinds import KINDS
 from .patterns import lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, SUPERSEDED, Claim, State, same_value
-from .specskill import EXTRA, CalcError, SpecSkill
+from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
 
@@ -36,25 +36,6 @@ _ISO = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 
 
 # --- what the results are computed with ---------------------------------------------------------------------------------------
-def _day(val: Any, lang: str) -> str:
-    """[first day, days to go on, "weekdays" or another basis] -> the day. The last day counts: 3 days from the 4th end on the 6th."""
-    start, n, basis = val
-    try:
-        day, left = datetime.date.fromisoformat(str(start)), int(n)
-        if basis in ("weekdays", "평일"):
-            while day.weekday() > 4:
-                day += datetime.timedelta(1)
-            weeks, left = divmod(left, 5)
-            day += datetime.timedelta(7 * weeks)
-            while left:
-                day += datetime.timedelta(1)
-                left -= day.weekday() < 5
-            return day.isoformat()
-        return (day + datetime.timedelta(left)).isoformat()
-    except (ValueError, OverflowError) as e:
-        raise CalcError("range") from e
-
-
 def _transfers(val: Any, lang: str) -> str:
     """[[name, what each paid], ...] -> who sends whom how much, so that all have paid the same."""
     ko, share = lang == "ko", sum(p for _, p in val) / len(val)
@@ -71,7 +52,7 @@ def _transfers(val: Any, lang: str) -> str:
     return ", ".join(out) or ("보낼 돈이 없습니다" if ko else "nobody owes anything")
 
 
-EXTRA.update({"day": _day, "transfers": _transfers})
+EXTRA.update({"transfers": _transfers})
 
 
 # --- the skill of one list ----------------------------------------------------------------------------------------------------
@@ -181,7 +162,7 @@ class ListSkill(SpecSkill):
 
     def _shape(self, state: State) -> List[str]:
         return [f for i, _ in self.items for f in "quadgw" if state.get(f"{self._prefix}{f}{i}") is not None] + [
-            f"{c.id}={c.value}" for c in state if c.id.startswith(self._prefix + "c") and "#" not in c.id]
+            f"{c.id}={c.value}" for c in state if c.id.startswith(self._prefix + "c") and "#" not in c.id] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         p, kind = self._prefix, self.kind
@@ -208,21 +189,7 @@ class ListSkill(SpecSkill):
             return {k: f"{name} {w}" for k, w in _FIELD[field].items()}
 
         if kind == PLAN:
-            start = p + "start"
-            inputs.append({"id": start, "type": ASSUMPTION, "label": _t("start date", "시작일"), "parse": "pattern", "pattern": r"(\d{4}-\d{2}-\d{2})", "keywords": ["시작일", "start date"]})
-            basis = p + "basis"
-            inputs.append({"id": basis, "type": ASSUMPTION, "label": _t("days counted", "날짜 기준"), "parse": "choice", "options": [*_BASIS["en"], *_BASIS["ko"]]})
-            before, parts, args = "", [], {}
-            for i, name in self.items:
-                d = ask("d", i, name, max=MAX_DAYS)
-                b = make(f"b{i}", label(name, "b"), [before or start, basis], {"day": [_ref(before or start), 1 if before else 0, _ref(basis)]})
-                before = make(f"e{i}", label(name, "e"), [b, d, basis], {"day": [_ref(b), {"max": [0, {"sub": [{"ceil": _ref(d)}, 1]}]}, _ref(basis)]})
-                parts.append(f"{_braced(name)} {{b{i}}}~{{e{i}}}")
-                args[f"b{i}"], args[f"e{i}"] = _ref(b), _ref(before)
-            make("end", _t("end date", "종료일"), [before], _ref(before))
-            text = ", ".join(parts)
-            make("total", _t("schedule", "일정표"), [v["ref"] for v in args.values()],
-                 {"format": _t(text + " (public holidays not considered)", text + " (공휴일은 반영하지 않음)"), "args": args}, DECISION)
+            stages.build(state, p, self.items, inputs, ask, make, [*_BASIS["en"], *_BASIS["ko"]], MAX_DAYS)
             return inputs, claims
         if kind in KINDS:
             self._of_kind(state, inputs, ask, make)
@@ -406,6 +373,8 @@ class ListSkill(SpecSkill):
         if cid == self._prefix + "items":
             return ["항목", "items"]
         out = super().names(cid)
+        if self.kind == PLAN and not out and self._from.get(cid) is not None and re.fullmatch(re.escape(self._prefix) + r"(?:(?:with|lag)\d+|finish)", cid):
+            return [self._from.get(cid).label]  # a dependence of a stage is no input, and can be taken back like one
         m = re.fullmatch(re.escape(self._prefix) + r"([auqsgc])(\d+)", cid)
         if m and m.group(1) == "s" and self.kind == listkinds.CARD:
             name = dict(self.items).get(int(m.group(2)), "")
@@ -491,7 +460,7 @@ class Item(NamedTuple):
 class Read(NamedTuple):
     kind: str
     items: List[Item]
-    options: Dict[str, Any]      # "discount", "vat", "start", "basis"
+    options: Dict[str, Any]      # "discount", "vat", "start", "finish", "basis"
     unread: List[str]            # parts with a number that are no item
     card: Optional[listkinds.Card] = None
 
@@ -514,6 +483,7 @@ _KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?
 _EN_ITEM = lazy(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _AMOUNT = lazy(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
 _STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
+_FINISH = lazy(r"종료|마감|까지|끝|완료|역산|거꾸로|납기|\b(?:end|finish|done|due|by|deadline|backwards?)\b")
 _START = lazy(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")
 _WEEKDAYS = lazy(r"평일|영업일|주말(?:은|을)? ?(?:제외|빼)|\b(?:weekdays|working days|business days)\b", re.IGNORECASE)
 _NO_ITEM = lazy(r"^(?:총액?|합계|총|소계|시작일?|종료일?|마감일?|예산|한도|total|sum|start|end|budget|deadline|discount|vat|tax|할인율?|부가세율?)$", re.IGNORECASE)
@@ -522,6 +492,7 @@ _NO_ITEM = lazy(r"^(?:총액?|합계|총|소계|시작일?|종료일?|마감일?
 def dates(text: str, today: Optional[datetime.date] = None) -> str:
     """`text` with its dates written as 2027-01-04; one without a year is the next such day."""
     today = today or datetime.date.today()
+    text = days.iso(text, today)
 
     def iso(m: "re.Match[str]") -> str:
         g = m.groupdict()
@@ -643,6 +614,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     items: List[Item] = []
     options: Dict[str, Any] = {}
     unread: List[str] = []
+    said = _ISO.search(dates(head)) if kind == PLAN and _START.search(head) else None
+    if said:  # "오늘부터 일정 짜줘: ..."
+        options["start"] = said.group()
     if kind == PLAN and _WEEKDAYS.search(text):
         options["basis"] = "weekdays"
     for part in _PART.split(body):
@@ -650,6 +624,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
         if not part:
             continue
         low = part.lower()
+        if kind == PLAN and _ISO.search(part) and _FINISH.search(low) and not _START.search(low):
+            options["finish"] = _ISO.search(part).group()  # type: ignore[union-attr]
+            continue
         if kind == PLAN and _ISO.search(part) and (_START.search(low) or _ISO.sub("", part).strip(" ,") == ""):
             options["start"] = _ISO.search(part).group()  # type: ignore[union-attr]
             left = re.sub(r"시작일?(?:은|는|:)?|착수일?|부터|(?:에|으로)?\s*시작(?:해|하는)?\S*|\bstart(?:s|ing)?(?: date)?\b|\bfrom\b|\bon\b", " ", _ISO.sub(" ", part), flags=re.IGNORECASE).strip()
@@ -730,7 +707,10 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
         for key, default, label in (("discount", 0, _t("discount", "할인율")), ("vat", 10, _t("VAT", "부가세율"))):
             out.append(Claim(f"{name}.{key}", ASSUMPTION, r.options.get(key, default), req, label=label["ko" if ko else "en"], source_ref="" if key in r.options else "default"))
     if r.kind == PLAN:
-        out.append(Claim(name + ".start", ASSUMPTION, r.options.get("start"), req, label="시작일" if ko else "start date"))
+        if r.options.get("finish") and not r.options.get("start"):
+            out.append(Claim(name + ".finish", CONSTRAINT, r.options["finish"], req, label="맞출 종료일" if ko else "finish by"))
+        else:
+            out.append(Claim(name + ".start", ASSUMPTION, r.options.get("start"), req, label="시작일" if ko else "start date"))
         out.append(Claim(name + ".basis", ASSUMPTION, _BASIS["ko" if ko else "en"][0 if r.options.get("basis") else 1], req, label="날짜 기준" if ko else "days counted"))
     return out
 

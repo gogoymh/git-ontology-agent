@@ -132,7 +132,7 @@ def _percent(t: str) -> Optional[Answer]:
     if m:
         share = _amt(part) / _amt(of) * 100
         return Answer(f"{_n(share)}%입니다.", f"That is {_n(share)}%.")
-    m = _full(rf"({_A}){_W}\s*에서\s*({_A}){_W}\s*(?:으로|로|원으로)\s*(?:오르|올랐|내리|내렸|늘|줄|바뀌|바뀐|변하|증가|감소|떨어)[가-힣]*,?\s*(?:면 )?몇\s?(?:%|퍼센트|프로)[가-힣 ]*", t) \
+    m = _full(rf"({_A}){_W}\s*에서\s*({_A}){_W}\s*(?:으로|로|원으로|이|가)?\s*(?:되|됐|된|오르|올랐|내리|내렸|늘|줄|바뀌|바뀐|변하|증가|감소|떨어)[가-힣]*,?\s*(?:면 )?몇\s?(?:%|퍼센트|프로)[가-힣 ]*", t) \
         or _full(rf"(?:what (?:is )?(?:the )?(?:%|percent(?:age)?) (?:change|increase|decrease) (?:is )?)?from [₩$]?({_A}){_W} to [₩$]?({_A}){_W}(?: (?:in|as a) percent(?:age)?)?", t)
     if m and (_re(r"[가-힣]").search(t) or "percent" in t or "%" in t):
         a, b = _amt(m.group(1)), _amt(m.group(2))
@@ -244,6 +244,7 @@ _U = "(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + ")"
 
 
 def _units(t: str) -> Optional[Answer]:
+    t = _re(r"(?<=[가-힣] )며칠").sub("몇 일", t)
     m = _full(rf"(?:섭씨|화씨)?\s*(-?{_A})\s?(?:도|°|degrees?)?\s?(?:c|f|℃|℉|celsius|fahrenheit)?(?:는|은|를|을)?\s*(?:섭씨|화씨|in |to )?.{{0,24}}", t)
     if m and _re(r"섭씨|화씨|celsius|fahrenheit|℃|℉").search(t):
         first = _re(r"섭씨|celsius|℃|화씨|fahrenheit|℉").search(t)
@@ -351,7 +352,7 @@ _READERS: List[Callable[[str], Optional[Answer]]] = [_dates, _exchange, _units, 
 def answer(text: str, lang: str, readers: Optional[List[Callable[[str], Optional[Answer]]]] = None) -> Optional[str]:
     """The answer to a sum said in full, a sentence that says what is missing, or None when `text` is something else."""
     t = " ".join(text.lower().split()).strip().rstrip("?？.! ")
-    if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|today").search(t):
+    if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|내일|모레|어제|다음 ?주|이번 ?주|지난 ?주|[다이]음 ?달|번 ?달|까지|언제|요일|today|tomorrow|next|this|last|until|till|when").search(t):
         return None
     ko = i18n.template_lang(lang) == "ko"
     asked = t + ("?" if _re(r"[?？]").search(text) else "")

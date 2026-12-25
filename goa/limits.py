@@ -7,11 +7,12 @@ become, and how far the input can go. The correction held back is a trailer of t
 applies it, and only it, after a restart too."""
 from __future__ import annotations
 
+import datetime
 import json
 import re
 from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, log, notes, seek, settled
+from . import i18n, inquiry, lists, log, notes, seek, settled
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONFIRMED, CONSTRAINT, DECISION, FINDING, Claim, State
@@ -46,6 +47,10 @@ _ANYWAY = lazy(r"^\W*(?:네|응|아니|괜찮아|상관 ?없어|알아|ok|okay|y
                      r"|^\W*(?:yes|ok|okay|no)?[\s,]*(?:please )?(?:change|do|apply|make|go ahead)(?: (?:it|that|the change|ahead|so))*\s*(?:anyway|regardless|nevertheless|still)?\W*$")
 
 
+_DATE = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+_BY = lazy(r"까지(?:는|만)?\s*(?:꼭|반드시|무조건)?\s*(?:끝나|끝내|마쳐|마치|완료|마무리|종료)\S*\s*(?:해|돼|된|합|되)|까지(?:는)?\s*(?:꼭|반드시|무조건)\s*(?:끝|마|완료)|보다\s*늦(?:으면|어지면|어서는)\s*안|\b(?:must|has to|have to|needs? to|should) (?:be (?:done|finished|over)|finish|end) (?:by|before|no later than)\b|\bno later than\b")
+
+
 def amount_in(value: Any) -> Any:
     """The one amount of a value: a number, or the number a model wrote as text ("₩440,000"). None: there is none, or more."""
     if inquiry._number(value):
@@ -60,14 +65,18 @@ class Limit(NamedTuple):
     bound: Any
 
     def holds(self, value: Any) -> bool:
-        value = amount_in(value)
+        value = amount_in(value) if not isinstance(self.bound, str) else value if isinstance(value, str) and _DATE.fullmatch(value) else None
         if value is None:
             return True
         return {"<=": value <= self.bound, "<": value < self.bound, ">=": value >= self.bound, ">": value > self.bound}[self.op]
 
     def off(self, value: Any) -> float:
         """How far `value` is past the bound."""
-        return 0 if self.holds(value) else abs(amount_in(value) - self.bound)
+        if self.holds(value):
+            return 0
+        if isinstance(self.bound, str):
+            return abs((datetime.date.fromisoformat(value) - datetime.date.fromisoformat(self.bound)).days) + (self.op in "<>")
+        return abs(amount_in(value) - self.bound)
 
     @property
     def upper(self) -> bool:
@@ -75,15 +84,21 @@ class Limit(NamedTuple):
 
 
 def of(c: Claim) -> Optional[Limit]:
-    m = re.fullmatch(r"(\S+) (<=|<|>=|>) (-?[\d.e+]+)", str(c.value or ""))
+    m = re.fullmatch(r"(\S+) (<=|<|>=|>) (-?[\d.e+]+|\d{4}-\d{2}-\d{2})", str(c.value or ""))
     if not m:
         return None
+    if _DATE.fullmatch(m.group(3)):
+        return Limit(m.group(1), m.group(2), m.group(3))
     x = float(m.group(3))
     return Limit(m.group(1), m.group(2), int(x) if x.is_integer() else x)
 
 
 def kept(state: State) -> List[Tuple[Claim, Limit]]:
     return [(c, x) for c in notes.kept(state, PREFIX) for x in [of(c)] if x is not None]
+
+
+def _plain(value: Any) -> str:
+    return i18n.number(value) if inquiry._number(value) else str(value)
 
 
 def _op(t: str) -> str:
@@ -111,6 +126,9 @@ def _show(a: "Agent", state: State, x: Limit, say: "inquiry._Words") -> str:
     skill = next((s for s in a.skills if isinstance(s, SpecSkill) and s.names(x.target)), None)
     c = state.get(x.target)
     label = c.label if c is not None and c.label else skill.label(x.target) if skill else x.target
+    if isinstance(x.bound, str):
+        ko, en = {"<=": ("까지", "by"), "<": (" 전", "before"), ">=": ("부터", "from"), ">": (" 뒤", "after")}[x.op]
+        return say(f"{label} {x.bound}{ko}", f"{label} {en} {x.bound}")
     bound = say.exact(skill, x.target, x.bound) if skill else i18n.number(x.bound)
     return say(f"{label} {bound} {OPS[x.op][0]}", f"{label} {OPS[x.op][1]} {bound}")
 
@@ -148,6 +166,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     held = kept(main)
     if _LIFT.search(t) and not re.search(r"[?？]", t):
         return _lift(a, text, n, main, held, say) if held or re.search(r"한도|limit", t) else None
+    got = _set_day(a, text, n, main, held, say)
+    if got is not None:
+        return got
     if states(text):
         return _set(a, text, n, main, held, say)
     if _LIST.search(t):
@@ -158,7 +179,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             now = main.get(x.target)
             nth = say.nth(c.from_)
             over = now is not None and not x.holds(now.value)
-            rows.append(f"- {_show(a, main, x, say)}({nth})" + (say(f", 지금 {i18n.number(now.value)}", f", now {i18n.number(now.value)}") if now is not None and inquiry._number(now.value) else "")
+            rows.append(f"- {_show(a, main, x, say)}({nth})" + (say(f", 지금 {_plain(now.value)}", f", now {_plain(now.value)}") if now is not None and (inquiry._number(now.value) or isinstance(x.bound, str)) else "")
                         + (say(" 한도를 어긴 상태입니다", " which breaks it") if over else ""))
         return notes.tell(a, text, n, "limits", say("지켜야 할 조건입니다.", "Limits to keep:") + "\n" + "\n".join(rows))
     return None
@@ -209,6 +230,34 @@ def _set(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim,
                        f"I noted the limit: {shown}. It is {say.exact(job.skill, cid, now)} now, which breaks the limit already. No value was changed.")
     if other is not None:
         said += say(f" 앞서 정한 {_show(a, job.state, other, say)} 조건과 함께 지킬 수는 없습니다.", f" It cannot hold together with the earlier limit: {_show(a, job.state, other, say)}.")
+    return notes.keep(a, text, n, "limits", said, [claim])
+
+
+def _set_day(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim, Limit]], say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """A limit on a day of a schedule: "종료일은 2027-01-25를 넘으면 안 돼", "2월 3일까지는 끝나야 해"."""
+    t = text.lower()
+    if inquiry._asks(t):
+        return None
+    jobs = [j for j in a._jobs() if getattr(j.skill, "kind", "") == lists.PLAN]
+    day = _DATE.search(lists.dates(t)) if jobs else None
+    op = _op(t) or ("<=" if _BY.search(t) else "") if day else ""
+    if not day or not op:
+        return None
+    job = next((j for j in jobs if any(x.lower() in t for _, x in j.skill.items)), jobs[-1])
+    skill, state = job.skill, inquiry._finish(job.skill, job.state.copy())
+    stage = next((i for i, x in skill.items if x.lower() in t), None)
+    begin = re.search(r"시작|착수|\b(?:start|begin)", t)
+    cid = f"{skill.name}." + (f"{'b' if begin else 'e'}{stage}" if stage else "start" if begin else "end")
+    if state.get(cid) is None:
+        return None
+    x = Limit(cid, op, day.group())
+    old = next((c for c, y in held if y.target == cid and y.upper == x.upper), None)
+    claim = Claim(old.id if old is not None else f"{PREFIX}{n}", CONSTRAINT, f"{x.target} {x.op} {x.bound}", label=say("한도", "limit"))
+    main.put(claim)
+    shown, now = _show(a, state, x, say), state.get(cid).value
+    said = say(f"{shown} 조건을 지키겠습니다. 지금은 {now}입니다.", f"I'll keep the {shown}. It is {now} now.") if x.holds(now) else \
+        say(f"{shown} 조건을 기억했습니다. 지금 값이 {i18n.josa(now, '이라/라')} 이미 이 한도를 어긴 상태입니다. 값은 바꾸지 않았습니다.",
+            f"I noted the limit: {shown}. It is {now} now, which breaks the limit already. No value was changed.")
     return notes.keep(a, text, n, "limits", said, [claim])
 
 
