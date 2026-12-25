@@ -674,8 +674,8 @@ class Agent:
         ko, out = i18n.template_lang(self.lang) == "ko", []
         if taken.redacted:
             _log.warning("a message held a key: it was masked before anything was stored")
-            out.append("메시지에 든 비밀키는 가리고 저장하지 않았습니다." if ko
-                       else "Your message held a secret key; I masked it and did not store it.")
+            out.append("메시지에 든 비밀키나 개인정보는 가리고 저장하지 않았습니다." if ko
+                       else "Your message held a secret key or a personal number; I masked it and did not store it.")
         if taken.cut and self.llm.offline:
             n = i18n.number(READ_CHARS)
             _log.info("a message of %d characters is read up to %s", len(whole(taken.text)), n)
