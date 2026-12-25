@@ -121,3 +121,79 @@ def find_en(t: str) -> List[Word]:
                 part += _EN.get(w) or _EN_TENS[w]
         out.append(Word(m.start(), m.end(), total + part, ""))
     return out
+
+
+# --- digits and number words together ----------------------------------------------------------------------------------------
+_DIGITS = r"\d+(?:,\d{3})*(?:\.\d+)?"
+_PLACE = {"십": 10, "백": 100, "천": 1000}
+_MYRIAD = {"만": 10 ** 4, "억": 10 ** 8, "조": 10 ** 12}
+_COUNT = (rf"(?:원|won|krw|달러|유로|퍼센트|프로(?![가-힣]{{2}})|%|㎡|년|일(?![가-힣]{{2}})|층|장|권|잔|병|곳|통|벌|켤레|마리|그루|{_COUNTED})")
+# "3천5백", "2백", "1억2천만5천", "2만3천 5백": digits with a scale word after each.
+_MIXED = re.compile(rf"(?<![\w.,])(?P<n>{_DIGITS}\s?[십백천]?[만억조]?(?:\s?(?:\d+[십백천][만억조]?|\d+[만억]|(?<=\S)\d{{1,4}}))*)(?=\s?{_COUNT}|\s*(?:$|[\s,.;:!?)*+/×÷=-])"
+                    r"|(?:으로|로|이고|이면|이라면|에서|까지|을|를|은|는|이야|입니다|짜리|씩))")
+_STEP = re.compile(rf"({_DIGITS})\s?([십백천]?)([만억조]?)\s?")
+_NEEDS = re.compile(r"\d\s?(?:[십백](?![만])|조)|[만억천]\s?\d+[십백천]")
+_DOZEN = re.compile(rf"(?<![\w가-힣])(?:(?P<n>{_DIGITS})|(?P<w>한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|반))\s?(?:다스|타스)(?!\w{{2}})")
+_DOZEN_EN = re.compile(rf"(?<![\w.])(?:(?P<n>{_DIGITS})|(?P<w>half a|a|one|two|three|four|five|six|ten))\s+dozen\b(?!s| of the)(?:\s+of\b)?", re.IGNORECASE)
+_POWER = re.compile(r"(?<![\w.,])(\d{1,9}(?:\.\d{1,9})?)e([+-]?\d{1,2})(?![a-z0-9_]|\.\d)", re.IGNORECASE)
+_HALF = {"반": 0.5, "half a": 0.5, "a": 1, **{k: _ONES.get(k, 0) for k in _ONES}, "열": 10, **_EN}
+_LEFT = re.compile(rf"\s?(?:[십백천만억조]+(?=\s?{_COUNT}|\s*$|[\s,.;:!?)]|으로|로)|e[+-]?\d)", re.IGNORECASE)
+LIMIT = 10 ** 15    # a number over this is left as it is written, so what reads it says that it is too large
+
+
+def _written(x: float) -> str:
+    y = round(x, 9)
+    return str(int(y)) if y == int(y) else repr(y)
+
+
+def _mixed(m: "re.Match[str]") -> str:
+    text = m.group("n")
+    if not _NEEDS.search(text) and len(re.findall(r"[만억조]", text)) < 2:
+        return m.group()  # "3천만", "2만": every reader knows these
+    total = section = 0.0
+    last_small, last_big, at = 10 ** 4, 10 ** 16, 0
+    for s in _STEP.finditer(text):
+        n, small, big = float(s.group(1).replace(",", "")), s.group(2), s.group(3)
+        if s.start() != at or s.group(1) != s.group(1).lstrip("0") and n:
+            return m.group()
+        at = s.end()
+        unit = _PLACE.get(small, 1)
+        if unit >= last_small or section and n * unit >= last_small:
+            return m.group()
+        section, last_small = section + n * unit, unit
+        if big:
+            if _MYRIAD[big] >= last_big or not section:
+                return m.group()
+            last_big = _MYRIAD[big]
+            total, section, last_small = total + section * last_big, 0.0, 10 ** 4
+        elif section >= last_big:
+            return m.group()
+    if at != len(text) or total + section > LIMIT:
+        return m.group()
+    return _written(total + section) + (" " if text != text.rstrip() else "")
+
+
+def _dozen(m: "re.Match[str]") -> str:
+    n = float(m.group("n").replace(",", "")) if m.group("n") else _HALF[m.group("w").lower()]
+    return _written(n * 12) + ("개" if "가" <= m.group()[-1] <= "힣" else "")
+
+
+def _power(m: "re.Match[str]") -> str:
+    x = float(f"{m.group(1)}e{m.group(2)}")
+    return _written(x) if 1e-6 <= x <= LIMIT or not x else m.group()
+
+
+def digits(text: str) -> str:
+    """`text` with the numbers no single run of digits and one scale word writes as plain digits: "3천5백원" is "3500원",
+    "한 다스" is "12개" and "1e3" is "1000". One this cannot be sure of stays as it is written."""
+    if not re.search(r"\d", text) and not re.search(r"다스|타스|dozen", text, re.IGNORECASE):
+        return text
+    out = _POWER.sub(_power, text)
+    if re.search(r"다스|타스|dozen", out, re.IGNORECASE):
+        out = _DOZEN_EN.sub(_dozen, _DOZEN.sub(_dozen, out))
+    return _MIXED.sub(_mixed, out) if re.search(r"\d\s?[십백천만억조]", out) else out
+
+
+def goes_on(t: str, end: int) -> bool:
+    """Whether the number that ends at `end` is only the front part of what is written ("3백" read up to "3")."""
+    return _LEFT.match(t, end) is not None

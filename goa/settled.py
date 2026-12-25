@@ -10,7 +10,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import log, numerals
 from .correction import REQUEST_ID
-from .ontology import PROGRESS, REQUEST, SUPERSEDED, Claim, State
+from .ontology import PROGRESS, REQUEST, SUPERSEDED, Claim, State, same_value
 from .skills import _QUESTION, _TELL, Skill
 
 _log = log.get("settled")
@@ -21,7 +21,7 @@ CHANGE = re.compile(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정
                     r"|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
                     r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
 # "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
-_ONLY_AMOUNT = re.compile(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|oh|ok|okay|no|sorry|actually|then)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
+_ONLY_AMOUNT = re.compile(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|그거|그건|그것은?|이거|이건|저거|oh|ok|okay|no|sorry|actually|then|make it|that)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
                           r"(?:[가-힣]{1,3}?|%|[a-z]+)(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:할게요?|해 ?(?:줘|주세요)|부탁[가-힣]*|please))?\W*$")
 # "2박스로 바꿔줘", "make it 30": a change that says nothing but the new amount.
 _BARE_CHANGE = re.compile(r"^\W*(?:(?:make|set|change|turn) (?:it|that|them) (?:to )?(?:\d[\d,.]*|(?:" + numerals._EN_WORD + r")(?:[\s-](?:" + numerals._EN_WORD + r"))*)(?: [a-z]+)?(?: please)?"
@@ -100,6 +100,11 @@ def _at(name: str, t: str) -> Optional[Tuple[int, int]]:
     edge = (r"(?<![a-z0-9])", r"(?![a-z0-9])") if re.search(r"[a-z0-9]", name) else ("", "")
     m = re.search(edge[0] + re.escape(name) + edge[1], t)
     return m.span() if m else None
+
+
+def same(a: Optional[Claim], b: Optional[Claim]) -> bool:
+    """Whether two claims hold the same settled value."""
+    return a is not None and b is not None and a.status == b.status and same_value(a.value, b.value)
 
 
 def _asks(t: str) -> bool:

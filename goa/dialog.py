@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, history, i18n, inquiry, log, negation, ownformula, settled, smalltalk, tables
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, log, negation, notes, ownformula, settled, smalltalk, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -19,11 +19,7 @@ if TYPE_CHECKING:
 _log = log.get("dialog")
 
 
-def _tell(a: "Agent", text: str, n: int, kind: str, said: str, ref: str = "main") -> List["Answer"]:
-    """An answer that changes nothing: only `answers` gets a commit."""
-    a._incoming = None
-    _log.info("req.%d: %s answered, nothing stored", n, kind)
-    return [a._record_answer("interim", said, f"req.{n}", "", 1.0, ref, a.repo.rev(ref) or "", user_text=text, extra={"Inquiry": kind})]
+_tell = notes.tell
 
 
 # --- what must not change ---------------------------------------------------------------------------------------------------
@@ -121,6 +117,10 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     talk = smalltalk.answer(text, a.skills, a._jobs, a.lang)
     if talk is not None:
         return _tell(a, text, n, *talk)
+    for read in (finished.given_value, todo.answer, finished.answer, finished.ask_value):
+        got = read(a, text, n)
+        if got is not None:
+            return got
     if history.first_asked(text):
         got = _back_to_first(a, text, n)
         if got is not None:
@@ -149,7 +149,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if said is not None:
         return _tell(a, text, n, "sum", said)
     found = tables.derived(text, jobs, a.lang)
-    return _tell(a, text, n, found.kind, found.text, found.ref) if found is not None else None
+    if found is not None:
+        return _tell(a, text, n, found.kind, found.text, found.ref)
+    return facts.answer(a, text, n)
 
 
 def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List["Answer"]]:

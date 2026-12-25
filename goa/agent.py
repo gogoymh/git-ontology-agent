@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, verify
+from . import dialog, i18n, inquiry, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -647,7 +647,7 @@ class Agent:
         if self.llm.offline:
             jobs = settled.split_jobs(raw, self.skills)
             if len(jobs) > 1:
-                if isinstance(raw, Message):  # the last part keeps the rest of a long message
+                if isinstance(raw, Message) and raw.whole.startswith(str(raw)):  # the last part keeps the rest of a long message
                     jobs[-1] = Message(jobs[-1], jobs[-1] + raw.whole[len(raw):], raw.redacted)
                 return jobs
         parts = IntentSplitter().split(raw)
@@ -687,10 +687,12 @@ class Agent:
                 aside = self._aside(text)
                 return aside if aside is not None else self._clarified(text)
             self._relink()
+            if self.llm.offline:
+                text = self._prepared(text)
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
                 return kept
-            clauses = [text] if isinstance(text, Message) and str(text) not in text.whole else self.split_intents(text)
+            clauses = [text] if isinstance(text, Message) and str(text) not in text.whole and len(text.whole) > READ_CHARS else self.split_intents(text)
             if len(clauses) == 1:
                 return self._submit_one(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
@@ -700,6 +702,16 @@ class Agent:
                 if self.pending:
                     break
             return answers
+
+    def _prepared(self, text: str) -> str:
+        """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
+        pay = next((s for s in self.skills if s.name == "payroll"), None)
+        got = unplaced.prepare(text, self.lang, lambda t: pay is not None and (pay.owns(t) or self.repo.read_state("main").get("payroll.base") is not None))
+        self._notices += got.notices
+        if got.text == text:
+            return text
+        _log.info("read as: %s", got.text)
+        return Message(got.text, whole(text), getattr(text, "redacted", False))
 
     def _intake_notices(self, taken: Taken) -> List[str]:
         """What the user is told about how the message was taken: a key was masked, or only its first part is read."""
