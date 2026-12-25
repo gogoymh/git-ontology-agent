@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
+from .patterns import later
 from . import __version__, connect, env, i18n, log, mock, oauth, recent, screen, term, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
@@ -26,6 +27,7 @@ from .serve import Events, Inbox, next_number, pending
 from .serve import ready as emit_ready
 from .serve import HISTORY_LIMIT, serve
 
+excuse = later("excuse")
 _log = log.get("cli")
 
 SCENARIOS = {
@@ -501,7 +503,8 @@ def _chat(args) -> int:
                     agent.tick()
                 except Exception as e:  # a provider error must not kill the loop
                     _log.error("tick failed: %s", e)
-                    print(_c("31", f"  error: {e}"))
+                    if not getattr(e, "told", False):
+                        print(_c("31", f"  error: {excuse.why(e, agent.llm, agent.lang)}"))
                     time.sleep(2)
                 if not getattr(agent, "_progressed", True):
                     time.sleep(0.05)
@@ -548,7 +551,8 @@ def _chat(args) -> int:
                     except Exception as e:  # a provider error must not kill the chat session
                         _live.clear()
                         _log.error("submit failed: %s", e)
-                        print(_c("31", f"  error: {e}"), flush=True)
+                        if not getattr(e, "told", False):
+                            print(_c("31", f"  error: {excuse.why(e, agent.llm, agent.lang)}"), flush=True)
                         continue
                     asked = pending(agent) if said else None
                     if asked:
@@ -601,9 +605,9 @@ def cmd_ask(args) -> int:
             _live.clear()
             _log.error("ask failed: %s", e)
             if ev:
-                ev.emit("error", message=str(e))
+                ev.emit("error", message=excuse.why(e, agent.llm, agent.lang))
             else:
-                print(_c("31", f"error: {e}"), file=sys.stderr)
+                print(_c("31", f"error: {excuse.why(e, agent.llm, agent.lang)}"), file=sys.stderr)
             return 1
         finally:
             show.close()

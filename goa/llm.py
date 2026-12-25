@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from . import http, log
+from .patterns import later
 
 _log = log.get("llm")
+replies = later("replies")
 
 
 def _is_local_url(url: str) -> bool:
@@ -25,6 +26,7 @@ def _is_local_url(url: str) -> bool:
 class LLM:
     name = "offline"
     offline = True
+    key_env = ""     # the environment variable its key is read from
     reads = False   # can read the user's working folder with its own read-only tools (the sign-in CLIs)
 
     def complete(self, system: str, prompt: str, schema: Optional[Dict[str, Any]] = None,
@@ -32,7 +34,8 @@ class LLM:
         raise NotImplementedError
 
     def json(self, system: str, prompt: str, schema: Dict[str, Any], max_tokens: int = 1024) -> Any:
-        return parse_json(self.complete(system, prompt, schema, max_tokens))
+        """The reply as checked JSON; asked for once more when it does not have the form of `schema`."""
+        return replies.ask(lambda p: self.complete(system, p, schema, max_tokens), prompt, schema, self.name)
 
     def work(self, system: str, prompt: str, schema: Dict[str, Any], max_tokens: int = 1024,
              folder: str = "") -> Any:
@@ -48,25 +51,8 @@ class Offline(LLM):
 
 
 def parse_json(text: str) -> Any:
-    text = text.strip()
-    try:
-        return json.loads(text)
-    except ValueError:
-        pass
-    for m in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE):
-        try:
-            return json.loads(m.group(1).strip())
-        except ValueError:
-            pass
-    dec = json.JSONDecoder()
-    for i, ch in enumerate(text):
-        if ch in "{[":
-            try:
-                obj, _ = dec.raw_decode(text, i)
-                return obj
-            except ValueError:
-                continue
-    raise ValueError(f"no JSON in model output: {text[:200]!r}")
+    """The JSON of a model's reply (see goa.replies)."""
+    return replies.parse(text)
 
 
 def _key(env: str) -> str:
@@ -175,7 +161,7 @@ class MetaLlama(OpenAICompatible):
 
 
 class Anthropic(LLM):
-    name, offline = "anthropic", False
+    name, offline, key_env = "anthropic", False, "ANTHROPIC_API_KEY"
 
     def __init__(self, model: str):
         self.model = model
@@ -213,7 +199,7 @@ def gemini_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class Gemini(LLM):
-    name, offline = "gemini", False
+    name, offline, key_env = "gemini", False, "GEMINI_API_KEY"
 
     def __init__(self, model: str):
         self.model = model

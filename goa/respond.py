@@ -11,12 +11,14 @@ import json
 import os
 import re
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from . import i18n, log, oauth
 from .llm import LLM
+from .patterns import later
 
 _log = log.get("respond")
+grounds = later("grounds")
 
 RULES = (
     "Write a short chat answer for the user in language '{lang}'. Use only the facts given. "
@@ -125,6 +127,9 @@ class Responder:
                 interim_timeout = INTERIM_TIMEOUT
         self.interim_timeout = interim_timeout
         self._start_variant = 0
+        # what an answer may say besides its facts, and the ids of the claims there are; the agent sets both
+        self.known: Callable[[], List[str]] = list
+        self.ids: Callable[[], List[str]] = list
 
     def _complete(self, system: str, prompt: str, timeout: Optional[float]) -> str:
         if timeout is None or timeout <= 0:
@@ -159,7 +164,7 @@ class Responder:
         # idle, failed, stopped_incomplete) are written by the LLM whenever online, with templates
         # used only as fallback when offline or when the LLM fails, times out, or returns empty.
         instant = facts.get("kind") == "cancel" and bool(facts.get("instant")) and self.t == self.lang
-        if not self.llm.offline and not instant:
+        if not self.llm.offline and not instant and not facts.get("template"):
             timeout = self.interim_timeout if facts.get("kind") in INTERIM_KINDS else None
             try:
                 text = self._complete(
@@ -168,7 +173,10 @@ class Responder:
                     timeout,
                 )
                 if text and text.strip():
-                    return text.strip()
+                    why = grounds.trouble(text, facts, self.known(), self.lang, self.ids())
+                    if not why:
+                        return text.strip()
+                    _log.warning("the model's answer is not sent, a template is: %s", why)
             except oauth.Cancelled:
                 raise
             except Exception as e:  # keep answering even when the provider is down or slow

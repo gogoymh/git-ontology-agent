@@ -22,11 +22,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
-from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, make_decision, noul
+from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
 from .execution import BudgetManager, ExecutionCheckpoint, RepairLoop, TaskDecomposer, run_with_recovery
 from .intent import IntentSplitter, ScopeWidener
 from .review import IndependentReviewer, PerfAnalyzer, compare_images
@@ -35,6 +35,7 @@ from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancel
                      redact_claim_secrets, redact_secrets, scan_secrets)
 from . import earlier as shelf, gitstore
 from .gitstore import Repo
+from .patterns import later
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
@@ -42,13 +43,16 @@ from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FI
                        stale_after_merge)
 from .respond import Responder, shown
 from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
-                     default_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
+                     LLMSkill, default_skills, goa_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
                      workspace)
 from .specskill import DEFAULT, SpecSkill
 from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
+
+# only work with a model needs these
+admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
 
 RELATIONS = {
     "k1": "It adds a condition or information to the request in progress",
@@ -100,6 +104,7 @@ class Task:
     failure_reason: str = ""
     held_on: Optional[Tuple[str, str]] = None   # (main_head, branch_head) while its work waits for a value from the user
     corrects: bool = False          # it changes inputs of work already on main
+    said_failed: str = ""           # the kind of error the user was told of, until a step works again
     step_seconds: float = 0.0       # how long the last step took to work out, without its commit
     synced_main_head: str = ""      # main commit head last synced for cross-branch dependency drift
 
@@ -170,6 +175,7 @@ class Agent:
         self._aside_of = 0     # the request whose open question the message now handled is no reply to
         self._progressed = False
         self._last_start_text = ""
+        self._now = threading.local()   # of the message or the step this thread works on: who judged it, who takes it
         self._gen = 0          # incremented on clear(), so an in-flight unlocked step discards its result
         self._answering = 0    # merge answers currently being written outside self.lock
         self._inflight: Dict[str, List[CancelToken]] = {}   # branch or "__answer__" -> active cancel tokens
@@ -178,11 +184,83 @@ class Agent:
 
     def set_skills(self) -> None:
         """The skills and the responder, in the language of the answers."""
-        self.skills = self._own_skills or default_skills(self.llm, self.lang, self.workspace_dir)
-        for s in self.skills:
+        self._skills = self._own_skills or default_skills(self.llm, self.lang, self.workspace_dir)
+        for s in self._skills:
             s.conversation = self.conversation
-        self._shelf = ownformula.Shelf(self.skills, self.lang)
+            if isinstance(s, LLMSkill):
+                s.guarded = self._guarded
+        self._goa_now: List[Skill] = []      # with a model: the skills GOA computes with, made when a message needs them
+        self._ids: frozenset = frozenset()
+        self._shelf = ownformula.Shelf(self._skills, self.lang)
         self.responder = Responder(self.llm, self.lang)
+        self.responder.known, self.responder.ids = self._stored, lambda: [c.id for s in self._states() for c in s if c.type != REQUEST]
+
+    # With a model connected each message is read on one side: GOA's, as if no model were there, or the model's.
+    @property
+    def _side(self) -> str:
+        return getattr(self._now, "side", "")
+
+    @property
+    def offline(self) -> bool:
+        """Whether the message now handled is read without a model."""
+        return self.llm.offline or self._side == "goa"
+
+    @property
+    def skills(self) -> List[Skill]:
+        return self.goa_skills if self._side == "goa" and not self.llm.offline else self._skills
+
+    @skills.setter
+    def skills(self, skills: List[Skill]) -> None:
+        self._skills = skills
+
+    @property
+    def shares(self) -> bool:
+        """Whether GOA does part of the work itself beside a model."""
+        return not self.llm.offline and self._own_skills is None
+
+    @property
+    def goa_skills(self) -> List[Skill]:
+        if not self._goa_now and self.shares:
+            fixed = goa_skills(self.lang)
+            for s in fixed:
+                s.conversation = self.conversation
+            self._ids = frozenset(cid for s in fixed if isinstance(s, SpecSkill) for cid in (*s.work, *s._items))
+            self._shelf = ownformula.Shelf(fixed, self.lang)
+            self._goa_now = fixed
+        return self._goa_now
+
+    def _guarded(self, cid: str) -> bool:
+        """Whether `cid` names a value of work GOA computes itself, which no model writes."""
+        return self.shares and bool(self.goa_skills) and (cid in self._ids or any(s.names(cid) for s in self._goa_now if isinstance(s, lists.ListSkill)))
+
+    def _every_skill(self) -> List[Skill]:
+        return [*self.goa_skills[:-1], *self._skills] if self.shares else self.skills
+
+    def _states(self) -> List[State]:
+        with self.lock, self.repo.reading():
+            return [self.repo.read_state("main"), *(self.repo.read_state(t.branch) for t in self.tasks if t.status in ("open", "failed"))]
+
+    def _stored(self) -> List[str]:
+        """The values and requests an answer may repeat: those of main and of the open work."""
+        sent = [str(self._incoming[1])] if self._incoming else []
+        return sent + [str(v) for s in self._states() for c in s if c.type != PROGRESS for v in (c.value, c.prev, c.label, *c.alternatives) if v is not None]
+
+    def goa_work(self) -> bool:
+        """Whether there is work a message to GOA can be about."""
+        return any(isinstance(t.skill, SpecSkill) for t in self.tasks if t.status == "open") or \
+            bool(settled.jobs(self.goa_skills, self.repo.read_state("main")))
+
+    def waits_for_goa(self) -> bool:
+        """Whether the question that waits for a reply is one GOA asked about its own work."""
+        p = self.pending
+        if not p:
+            return False
+        if "percent" in p or "jobs" in p:
+            return True
+        if p.get("candidates"):
+            ours = {str(t.n) for t in self.tasks if isinstance(t.skill, SpecSkill)}
+            return all(n in ours for n in p["candidates"])
+        return p.get("target") is not None and isinstance(p["target"].skill, SpecSkill)
 
     def reopen(self) -> None:
         """Read this conversation from git again: the open work carries on with the skills there are now."""
@@ -334,7 +412,7 @@ class Agent:
                 state = self.repo.read_state(task.branch)
                 kept = [c.label or c.id for c in state if c.type in (FINDING, DECISION) and c.status == CONFIRMED]
                 trailers = {"Request": task.req, "Relation": "k4 cancel (command)", "Branch": task.branch,
-                            "Base": self.repo.short(task.base), "Decision-Model": self.decision.name}
+                            "Base": self.repo.short(task.base), "Decision-Model": self._decider}
                 self.repo.commit_state(task.branch, state, f"{task.req}: cancel", trailers)
                 cancelled_ref = f"cancelled/{task.branch}"
                 self.repo.close(task.branch, cancelled_ref)
@@ -654,15 +732,23 @@ class Agent:
             raw = take(raw).text
         if not raw:
             return []
+        if self.shares and not self._side:   # asked for by a screen before the message is handled
+            with self.lock, self.repo.reading():
+                self._relink()
+                self._now.side = "goa" if taking.takes(self, raw) else "model"
+                try:
+                    return self.split_intents(text)
+                finally:
+                    self._now.side = ""
         with self.lock, self.repo.reading():
             if self.pending:
                 return [raw]
             open_ = self.open_tasks()
             if not open_ and self.repo.read_state("main").held():
                 return [raw]
-        if self.llm.offline and listing.begins(raw, self.skills):
+        if self.offline and listing.begins(raw, self.skills):
             return [raw]
-        if self.llm.offline:
+        if self.offline:
             jobs = settled.split_jobs(raw, self.skills)
             if len(jobs) > 1:
                 if isinstance(raw, Message) and raw.whole.startswith(str(raw)):  # the last part keeps the rest of a long message
@@ -713,29 +799,65 @@ class Agent:
             text, shown = pasted.read(self, text)
             if shown is not None:  # a pasted text asks for nothing, and answers no question either
                 return shown
+            if not self.shares:
+                return self._read(text)
+            self._relink()
+            if taking.takes(self, text):
+                n, notices = self.n, list(self._notices)
+                try:
+                    return self._on("goa", text)
+                except taking.Pass:
+                    _log.info("GOA reads nothing of its own in the message: the model takes it")
+                    self.n, self._notices, self._incoming = n, notices, None
+            return self._on("model", text)
+
+    def _on(self, side: str, text: str) -> List[Answer]:
+        """`_read` with the message on one side."""
+        self._now.side = side
+        try:
+            return self._read(text)
+        finally:
+            self._now.side = ""
+
+    def _read(self, text: str) -> List[Answer]:
+        """Handle a message whose words are settled: the reply to a question, or one request or more."""
+        with self.lock:
             if self.pending and "percent" in self.pending:
                 meant = self._clarified_percent(text)
                 if meant is not None:
                     return meant
             if self.pending:
                 aside = self._aside(text)
+                if aside is None and self._side == "goa" and not self.waits_for_goa():
+                    raise taking.Pass()
                 return aside if aside is not None else self._clarified(text)
             self._relink()
-            if self.llm.offline:
+            if self.offline:
                 text = self._prepared(text)
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
                 return kept
             clauses = [text] if isinstance(text, Message) and str(text) not in text.whole and len(text.whole) > READ_CHARS else self.split_intents(text)
             if len(clauses) == 1:
-                return self._submit_one(clauses[0])
+                return self._handled(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
             answers: List[Answer] = []
             for clause in clauses:
-                answers.extend(self._submit_one(clause))
+                answers.extend(self._handled(clause))
                 if self.pending:
                     break
             return answers
+
+    def _handled(self, text: str) -> List[Answer]:
+        """`_submit_one`; when it fails, the user is told before the error goes on to the caller."""
+        try:
+            return self._submit_one(text)
+        except (gitstore.Damaged, Cancelled, taking.Pass):
+            raise
+        except Exception as e:
+            _log.error("req.%d failed: %s", self.n, http.masked(str(e))[:300])
+            self._tell_failed(e)
+            raise
 
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
@@ -767,9 +889,20 @@ class Agent:
 
     def _relink(self, more: Sequence[State] = ()) -> None:
         """Read the formulas this conversation made back from its states: a skill whose values they use computes them."""
-        if not self.llm.offline:
+        if not self.llm.offline and not self.shares:
             return
-        open_ = self.open_tasks()
+        open_ = [t for t in self.tasks if t.status == "open"]
+        if self.shares:
+            main = self.repo.read_state("main")
+            fixed = self.goa_skills   # made here, and the shelf with them
+            now_ = self._shelf.update([main, *(self.repo.read_state(t.branch) for t in open_), *more])
+            made = modelled.skill_on(main, now_, self.lang)
+            self._goa_now = [*now_[:-1], made, now_[-1]] if made is not None else now_ or fixed
+            for t in open_:
+                now = next((s for s in self._goa_now if s.name == t.skill.name), None)
+                if isinstance(now, SpecSkill):
+                    t.skill = now
+            return
         self.skills = self._shelf.update([self.repo.read_state("main"), *(self.repo.read_state(t.branch) for t in open_), *more])
         for t in open_:
             now = next((s for s in self.skills if s.name == t.skill.name), None)
@@ -829,7 +962,7 @@ class Agent:
         state.claims.pop("progress.held", None)
         facts = self._commit_correction(task, state, claims, text, {
             "Request": req, "Relation": f"{relation} {NAMES[relation]}", "Branch": task.branch, "Base": self.repo.short(task.base),
-            "Decision-Model": self.decision.name, **trailers}, undo)
+            "Decision-Model": self._decider, **trailers}, undo)
         return [self._say("interim", facts, task, req, relation, 1.0)]
 
     def _ask_apart(self, text: str, n: int) -> Optional[List[Answer]]:
@@ -904,16 +1037,22 @@ class Agent:
             n = self.n
         req = f"req.{n}"
         self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
+        self._now.decider = ""
         open_ = self.open_tasks()
         _log.info("submit %s (%d open): %s", req, len(open_), text)
         if not open_:
             chosen = self._choose(text, n)
             if chosen is not None:
                 return chosen
+        failed = next((t for t in reversed(self.tasks) if t.status == "failed" and taking.repeats(text, t.text)), None)
+        if failed is not None:   # sent again: the work that stopped carries on where it was
+            _log.info("%s carries on with %s, which had failed", req, failed.branch)
+            failed.status = failed.outcome = "open"
+            return self._apply("k1", 1.0, text, n, failed)
         told = dialog.kept(self, text, n)
         if told is not None:
             return told
-        if self.llm.offline:
+        if self.offline:
             told = dialog.answer(self, text, n)
             if told is not None:
                 return told
@@ -922,13 +1061,17 @@ class Agent:
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
             if answered is not None:
                 return answered
+        if not open_ and self._side == "goa":
+            return self._begin(text, n, independent=self._busy_elsewhere())
         if not open_:
             rel, conf = self._idle_relation(pasted.own_words(text))
             if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
                 return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
                                   source_ref="main")]
-            return self._begin(text, n, independent=False)
+            return self._begin(text, n, independent=self._busy_elsewhere())
         target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
+        if self._side == "goa" and self._not_ours(text, open_, rel, probed):
+            raise taking.Pass()
         wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
         if rel in ("k1", "k2") and (wrong_id or ambiguous):
@@ -954,6 +1097,13 @@ class Agent:
             return [ask]
         return self._apply(rel, conf, text, n, target, probed=probed.get(target.branch))
 
+    def _not_ours(self, text: str, open_: List[Task], rel: str, probed: Dict[str, List[Claim]]) -> bool:
+        """Whether a message GOA read beside its open work is about something else after all."""
+        if rel == "k3" or any(probed.values()):
+            return False
+        named = any(t.skill.mentions(text) or t.skill.refused(text, self.repo.read_state(t.branch)) for t in open_)
+        return not named and (self._busy_elsewhere() or rel in ("k1", "k2"))
+
     def tick(self, recheck: bool = False) -> List[Answer]:
         """Run one unit of work on every open request in parallel; merge the ones that are done.
 
@@ -963,6 +1113,38 @@ class Agent:
         The conversation's file lock stays held for the whole tick, so no other process writes in between."""
         with self.lock.hold():
             return self._mended(lambda: self._tick(recheck))
+
+    def _step_of(self, task: Task, state: State, at: int, folder: str) -> Optional[List[Claim]]:
+        """The next claims of `task`. What a model made from a value GOA corrected is done after GOA's own part: formulas by
+        GOA, the rest by the model."""
+        claims = task.skill.run_step(state, task.req, at, folder)
+        if claims or not self.shares or not isinstance(task.skill, SpecSkill) or task.skill.waiting(state):
+            return claims
+        left = [c.id for c in state if c.status == INVALID and c.type not in (REQUEST, PROGRESS)]
+        if not left:
+            return claims
+        again = worked.redo(state, task.req, at) or self._as_before(state, left, task.req, at)
+        if again:
+            return again
+        _log.info("%s: %s are left for the model", task.req, left)
+        task.skill = self._skills[-1]
+        return task.skill.run_step(state, task.req, at, folder)
+
+    def _as_before(self, state: State, left: List[str], req: str, at: int) -> List[Claim]:
+        """Results main once held on the very values that are there now: a correction taken back brings them back."""
+        out: List[Claim] = []
+        with self.lock, self.repo.reading():
+            for sha, _ in self.repo.first_parents("main", 40):
+                past = self.repo.read_state(sha)
+                for cid in [c for c in left if c not in {o.id for o in out}]:
+                    old = past.get(cid)
+                    if old is None or old.status != CONFIRMED or not old.depends_on or old.depends_on != state.get(cid).depends_on:
+                        continue
+                    if all(settled.same(state.get(d), past.get(d)) and state.get(d).status == CONFIRMED for d in old.depends_on):
+                        out.append(Claim.from_dict({**old.to_dict(), "from": req, "at": at}))
+        if out:
+            _log.info("%s: %s are as they were on the same values", req, [c.id for c in out])
+        return out
 
     def _tick(self, recheck: bool) -> List[Answer]:
         with self.lock:
@@ -998,7 +1180,7 @@ class Agent:
             try:
                 with cancel_scope(token), oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
                     claims = run_with_recovery(
-                        lambda: task.skill.run_step(state, task.req, step_clock, folder),
+                        lambda: self._step_of(task, state, step_clock, folder),
                         max_retries=2,
                         base_delay=0.02,
                         token=token,
@@ -1059,6 +1241,17 @@ class Agent:
                         continue
                     if first_err is None:
                         first_err = err
+                    if isinstance(err, replies.BadReply):   # asking on would only repeat it: the work stops, and its branch stays
+                        self.clock += 1
+                        state.put(Claim("progress.outcome", PROGRESS, json.dumps({"status": "failed", "since": max((c.at for c in state.of(REQUEST)), default=0), "remaining": []}),
+                                        task.req, label="outcome", at=self.clock))
+                        snap_head = self.repo.commit_state(task.branch, state, f"{task.req}: stopped, the model's replies cannot be read", {
+                            "Request": task.req, "Branch": task.branch, "Base": self.repo.short(task.base), "Failed": _short(str(err), 200)})
+                        out += self._stop_incomplete(task, state, {"status": "failed", "reason": self._why(err)}, snap_head or "")
+                        err.told = True  # type: ignore[attr-defined]
+                    elif task.said_failed != type(err).__name__ and not isinstance(err, gitstore.Damaged):
+                        task.said_failed = type(err).__name__   # said once, however often it is tried again
+                        out += self._tell_failed(err, task.req)
                     continue
                 if task.status != "open":
                     _log.info("discarding step result for %s: task is now %s", task.branch, task.status)
@@ -1093,6 +1286,7 @@ class Agent:
                         "outcome": task.outcome, "verification_status": task.verification_status,
                         "verified_target": task.verified_target,
                     })
+                    task.said_failed = ""
                     self._step(task.branch, subject)
                     self._sync_created_missions(task, state, claims)
                     outcome_info = _outcome_from_state(state)
@@ -1114,6 +1308,7 @@ class Agent:
                             step_facts["created_missions"] = list(task.created_missions)
                         if task.last_interim:
                             step_facts["previous_interim"] = task.last_interim
+                        step_facts["template"] = isinstance(task.skill, SpecSkill) and self.shares
                         step_text = self.responder.write(step_facts).strip()
                         step_norm = _norm_text(step_text)
                         seen_norms = {_norm_text(t) for t in task.interims}
@@ -1186,7 +1381,13 @@ class Agent:
         return loop.run(repro_cmd, patch_fn, token=token)
 
     def open_tasks(self) -> List[Task]:
-        return [t for t in self.tasks if t.status == "open"]
+        """The open requests; while a message is read on one side, those of that side."""
+        side = self._side
+        return [t for t in self.tasks if t.status == "open" and (not side or isinstance(t.skill, SpecSkill) == (side == "goa"))]
+
+    def _busy_elsewhere(self) -> bool:
+        """Whether a request of the other side is open."""
+        return bool(self._side) and sum(t.status == "open" for t in self.tasks) > len(self.open_tasks())
 
     def busy(self) -> bool:
         return bool(self.open_tasks()) or self._answering > 0
@@ -1338,8 +1539,12 @@ class Agent:
         if len(found) > 1:
             return self._ask_job({"n": n, "text": text, "target": None, "jobs": [r.skill.name for r in found]})
         if found:
+            if self.shares and isinstance(found[0].skill, modelled.ModelledSkill) and not (found[0].claims and taking.plainly(text, found[0].skill, main)):
+                raise taking.Pass()   # more is asked than a new value
             return self._correct_main(found[0], text, n, independent)
-        if self.llm.offline:
+        if self._side == "goa" and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
+            raise taking.Pass()
+        if self.offline:
             talk = opening.answer(self, text, n, self._route(text, self.open_tasks() if independent else ()))
             if talk is not None:
                 return talk
@@ -1400,12 +1605,12 @@ class Agent:
             claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in found.claims]
             facts = self._commit_correction(task, state, claims, text, {
                 "Request": req, "Relation": "k3 independent" if independent else "k2 correction",
-                "Branch": task.branch, "Base": self.repo.short(base), "Decision-Model": self.decision.name,
+                "Branch": task.branch, "Base": self.repo.short(base), "Decision-Model": self._decider,
                 "Corrects": ", ".join(c.id for c in claims) if undo is None else ", ".join(cid for cid, _ in undo.before),
                 "Skill": skill.name, "Undoes": undo.request if undo else "", "Redoes": redoes}, undo)
         except BaseException as e:
             _log.error("req.%d: correcting main failed, closing %s: %s", n, task.branch, e)
-            self._fail(task, " ".join(str(e).split()) or type(e).__name__)
+            self._fail(task, e)
             raise
         self._step(task.branch, f"{req}: correct")
         self.tasks.append(task)
@@ -1435,6 +1640,8 @@ class Agent:
         """Open req/<n> for new work. `skill` and `claims` are given for a list, which is made from the message itself."""
         made = skill is not None
         skill = skill or self._route(text, self.open_tasks() if independent else ())
+        if self._side == "goa" and isinstance(skill, UnownedSkill):
+            raise taking.Pass()
         base = self.repo.rev("main")
         task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(pasted.own_words(text)),
                     turn_missions_baseline=count_turn_mission_lines())
@@ -1475,10 +1682,14 @@ class Agent:
             self.clock += 1
             state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock,
                             source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else ""))
-            for c in [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock):
-                state.put(c)
-                if not c.depends_on:  # a value of the new work itself follows nothing
-                    state.claims.pop(link_id(c.id), None)
+            first = [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock)
+            if isinstance(skill, LLMSkill):   # what main holds is corrected, with its history, and only what follows it is redone
+                stale += self._reread(state, first, text, task.req)
+            else:
+                for c in first:
+                    state.put(c)
+                    if not c.depends_on:  # a value of the new work itself follows nothing
+                        state.claims.pop(link_id(c.id), None)
             name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not made else ""
             if name:
                 state.put(Claim(shelf.name_id(n), CONSTRAINT, name, task.req, label="작업 이름" if i18n.template_lang(self.lang) == "ko" else "work name", at=self.clock))
@@ -1494,15 +1705,25 @@ class Agent:
                 "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale),
                 "Worktree-Branch": task.worktree.branch if task.worktree else "",
                 "Worktree-Base": task.worktree.base if task.worktree else "",
-                "Skill": skill.name if made else ""})
+                "Skill": skill.name if made or self._side == "goa" else ""})
         except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
             _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
             self._discard_worktree(task)
-            self._fail(task, " ".join(str(e).split()) or type(e).__name__)
+            self._fail(task, e)
             raise
         self._step(task.branch, f"{task.req}: open")
         self.tasks.append(task)
         return task, [ack]
+
+    def _reread(self, state: State, claims: List[Claim], text: str, req: str) -> List[str]:
+        """Put what a model read in a new request on `state`; returns what has to be done again. When the request only
+        changes values there are and GOA can work out all that follows, no model is needed for the rest."""
+        there = [c for c in claims if state.get(c.id) is not None]
+        olds, invalid = state.correct_all(claims)
+        if claims and len(there) == len(claims) and any(o is not None and state.get(o.id) is not o for o in olds) \
+                and all(state.get(i).formula for i in invalid) and invalid and taking.only_corrects(text):
+            state.put(Claim("progress.correction", PROGRESS, str(self.clock), req, label="correction", at=self.clock))
+        return invalid
 
     def _choose(self, text: str, n: int) -> Optional[List[Answer]]:
         """A reply to the question a final answer asked about a conflict main still holds.
@@ -1594,7 +1815,7 @@ class Agent:
             task.worktree = self.worktrees.create(n)
         self.repo.commit_state(task.branch, state, "; ".join(f"{c.id}: choose ({_short(v)})" for c, v in picks), {
             "Request": req, "Branch": task.branch, "Base": self.repo.short(base), "Chooses": ", ".join(ids),
-            "Invalidates": ", ".join(invalid), "Decision-Model": self.decision.name,
+            "Invalidates": ", ".join(invalid), "Decision-Model": self._decider,
             "Worktree-Branch": task.worktree.branch if task.worktree else "",
             "Worktree-Base": task.worktree.base if task.worktree else ""})
         self._step(task.branch, f"{req}: choose")
@@ -1615,7 +1836,7 @@ class Agent:
         if ids and all(i.startswith("worktree.conflict.") for i in ids) and not deps:
             return Skill(self.lang)
         hit = set(ids) | set(deps)
-        for s in self.skills:
+        for s in self._every_skill():
             if hit & set(s.produces):
                 return s
         skill = self._route(text)
@@ -1634,9 +1855,18 @@ class Agent:
                     "criteria": {k: RELATIONS[k] for k in ("k3", "k4", "k5")}}
         if LocalDecision().decide(state, {"relation": dict(question)})["relation"]["choice"] == "k3":
             return "", 0.0
-        ans = self.decision.decide(state, {"relation": question})["relation"]
+        ans = self._decide(state, {"relation": question})["relation"]
         _log.info("idle relation %s (%s) confidence %.2f", ans["choice"], NAMES[ans["choice"]], ans["confidence"])
         return (ans["choice"], ans["confidence"]) if ans["choice"] != "k3" else ("", 0.0)
+
+    def _decide(self, state: Dict[str, Any], questions: Dict[str, Any], hints: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The decision model's answers, or the offline reader's when it is down; the trailers name the one used."""
+        answers, self._now.decider = decide(self.decision, state, questions, hints)
+        return answers
+
+    @property
+    def _decider(self) -> str:
+        return getattr(self._now, "decider", "") or self.decision.name
 
     def _judge(self, text: str, open_: List[Task]) -> Tuple[Optional[Task], str, float, Dict[str, List[Claim]]]:
         touches: List[str] = []
@@ -1665,12 +1895,12 @@ class Agent:
             "new": text, "touches": touches}
         questions: Dict[str, Any] = {"relation": {"type": "choice", "criteria": dict(RELATIONS),
             "instructions": "How does the new request relate to the request in progress?"}}
-        if isinstance(self.decision, LocalDecision):
+        hints: Dict[str, Any] = {   # what only the offline reader is told
             # what each open request is called, so "cancel the Busan trip" stops it and "cancel my hotel booking" does not
-            state["names"] = [f"{t.text} {t.title} R{t.n}" for t in open_]
+            "names": [f"{t.text} {t.title} R{t.n}" for t in open_],
             # whether the message names anything an open request's skill works on, so it is never taken for other work
-            state["near"] = any(t.skill.mentions(text) for t in open_)
-            state["other_work"] = self._other_work(text, open_, owned, pointed, bool(touches))
+            "near": any(t.skill.mentions(text) for t in open_),
+            "other_work": self._other_work(text, open_, owned, pointed, bool(touches))}
         if owned:  # whose work the words say it is: evidence for the relation, whichever model judges it
             state["owned_by"] = [s.title(text) for s in owned]
             state["open_work"] = [f"R{t.n}: {t.title}" for t in open_]
@@ -1688,11 +1918,9 @@ class Agent:
         if len(open_) > 1:
             questions["target"] = {"type": "choice", "instructions": "Which request in progress is the new request about?",
                                    "criteria": {f"k{i + 1}": f"R{t.n}: {t.text}" for i, t in enumerate(open_)}}
-            if isinstance(self.decision, LocalDecision):
-                state["target_hint"] = hint or f"k{len(open_)}"
-                state["correction_target"] = next((f"k{i}" for i, task in enumerate(open_, 1)
-                                                    if str(task.n) == selected), "")
-        ans = self.decision.decide(state, questions)
+            hints["target_hint"] = hint or f"k{len(open_)}"
+            hints["correction_target"] = next((f"k{i}" for i, task in enumerate(open_, 1) if str(task.n) == selected), "")
+        ans = self._decide(state, questions, hints)
         target = open_[-1]
         rel, conf = ans["relation"]["choice"], ans["relation"]["confidence"]
         vote = ans.get("target") or {}
@@ -1808,7 +2036,7 @@ class Agent:
         if (match_scope_reply(text, p.get("scopes") or []) or settled.refers_to_open(text)
                 or target_id(text, p.get("candidates") or {}, reply=True)):
             return None
-        if self.llm.offline:
+        if self.offline:
             self._aside_of = p["n"]
             try:
                 answered = self._inquire(text, self.n + 1)
@@ -1820,7 +2048,7 @@ class Agent:
         state = {"in_progress": "", "new": text}
         question = {"type": "choice", "instructions": "", "criteria": {k: RELATIONS[k] for k in ("k3", "k4", "k5")}}
         checks = LocalDecision().decide(state, {"relation": question})["relation"]["choice"] == "k5"
-        if self.llm.offline and settled.tangled(text, self.skills):
+        if self.offline and settled.tangled(text, self.skills):
             self.n += 1
             self._aside_of = p["n"]
             try:
@@ -1959,8 +2187,10 @@ class Agent:
                               conf, user_text=text)]
         self.clock += 1
         state.put(Claim(req, REQUEST, whole(text), req, label=_short(text), at=self.clock))
+        if _outcome_from_state(state).get("status") == "failed":   # taken up again
+            state.claims.pop("progress.outcome", None)
         trailers = {"Request": req, "Relation": relation, "Branch": target.branch,
-                    "Base": self.repo.short(target.base), "Decision-Model": self.decision.name}
+                    "Base": self.repo.short(target.base), "Decision-Model": self._decider}
         if rel == "k4":
             kept = [c.label or c.id for c in state if c.type in (FINDING, DECISION) and c.status == CONFIRMED]
             self.repo.commit_state(target.branch, state, f"{target.req}: cancel", trailers)
@@ -2328,7 +2558,7 @@ class Agent:
                     "Code-Applied": task.code_applied if task.code_applied != "none" else "",
                     "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
                     "Worktree-Conflict": wt_conflict,
-                    "Decision-Model": self.decision.name if conflicts else ""})
+                    "Decision-Model": self._decider if conflicts else ""})
                 task.status = "merged"
                 task.conversation_merged = True
                 self.checkpoints.clear(task.n)
@@ -2348,6 +2578,8 @@ class Agent:
                     earlier = self.conversation(task.n)
                     if earlier:
                         facts["conversation"] = earlier
+                    if isinstance(task.skill, LLMSkill):
+                        self._notices += admit.told(branch_state, main_state, merged, set(task.requests), i18n.template_lang(self.lang) == "ko")
                     pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
                 if not self.open_tasks():
                     roots = [t for t in self.tasks if t.status == "merged" and not t.independent and not t.finalized]
@@ -2364,6 +2596,8 @@ class Agent:
             return out
         try:
             for kind, facts, req, rel, conf, source_ref, ans_sha in pending_answers:
+                if self.shares and isinstance(task.skill, SpecSkill):
+                    facts = {**facts, "template": True}
                 with cancel_scope(ans_token):
                     text = self.responder.write({**facts, "answer_type": kind})
                 with self.lock:
@@ -2432,6 +2666,7 @@ class Agent:
             "outcome": status,
             "reason": reason,
             "remaining": remaining,
+            "template": status == "failed",
         }
         ans = self._say("interim", facts, task, task.req, "", 1.0, source_ref=task.branch, sha=sha)
         return [ans]
@@ -2472,7 +2707,7 @@ class Agent:
                     c.from_ not in first or c.from_ in fixing and c.type in (CONSTRAINT, ASSUMPTION)) and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
-                prov.append((c.label or c.id, next((s.shown(c.id, c.value) for s in self.skills if c.id in getattr(s, "_items", ())), c.value), nth, "changed" if c.corrects else "added"))
+                prov.append((c.label or c.id, next((s.shown(c.id, c.value) for s in (t.skill for t in roots) if c.id in getattr(s, "_items", ())), c.value) if self.shares else next((s.shown(c.id, c.value) for s in self.skills if c.id in getattr(s, "_items", ())), c.value), nth, "changed" if c.corrects else "added"))
         conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
                      for c in merged.held() if c.id in involved or c.id.startswith("worktree.conflict.")]
         noted = self._noted(merged, reqs)
@@ -2504,6 +2739,8 @@ class Agent:
         for t in roots:
             t.finalized = True
             self._notices += limits.broken(self, merged, t.skill, reqs)
+            if isinstance(t.skill, LLMSkill):
+                self._notices += admit.told(self.repo.read_state(t.branch), base, merged, reqs, i18n.template_lang(self.lang) == "ko")
             if isinstance(t.skill, SpecSkill):
                 self._notices += rules.ended(t.skill, base, merged, inquiry._Words(self.lang))
         return facts, ", ".join(sorted(reqs, key=_req_num))
@@ -2554,9 +2791,9 @@ class Agent:
         return f"‘{task.title}’ 요청" if i18n.template_lang(self.lang) == "ko" else f"“{task.title}”"
 
     def _intent_changed(self, earlier: Claim, later: Claim) -> float:
-        return noul(self.decision, {"earlier": f"{earlier.from_}: {earlier.id} = {earlier.value}",
-                                    "later": f"{later.from_}: {later.id} = {later.value}"},
-                    "Does the later request change the intent of the earlier one?")
+        return self._decide({"earlier": f"{earlier.from_}: {earlier.id} = {earlier.value}",
+                             "later": f"{later.from_}: {later.id} = {later.value}"},
+                            {"q": {"type": "noul", "instructions": "Does the later request change the intent of the earlier one?"}})["q"]["noul"]
 
     def _say(self, kind: str, facts: Dict[str, Any], task: Optional[Task], req: str, rel: str, conf: float,
              source_ref: str = "", sha: str = "", user_text: str = "",
@@ -2567,13 +2804,16 @@ class Agent:
             user_text = user_text or self._incoming[1]
             self._incoming = None
         facts = {**facts, "answer_type": kind}
+        ours = self.offline or task is not None and isinstance(task.skill, SpecSkill)
+        if ours:   # GOA worked it out: its own words, no model
+            facts["template"] = True
         text = self.responder.write(facts)
         if kind == "interim" and task is not None:
             stripped = text.strip()
             task.last_interim = stripped
             if stripped and _norm_text(stripped) not in {_norm_text(t) for t in task.interims}:
                 task.interims.append(stripped)
-        brief = self.responder.brief(facts) if kind == "interim" and self.llm.offline else ""
+        brief = self.responder.brief(facts) if kind == "interim" and ours else ""
         return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra, brief=brief)
 
     def _sync_created_missions(self, task: Task, state: State, new_claims: Sequence[Claim] = ()) -> List[Dict[str, Any]]:
@@ -2681,10 +2921,35 @@ class Agent:
         if open_:
             _log.info("restored %d open task(s): %s", len(open_), [t.branch for t in open_])
 
-    def _fail(self, task: Task, reason: str) -> None:
+    def _why(self, e: BaseException) -> str:
+        return " ".join(excuse.why(e, self.llm, self.lang).split())
+
+    def _tell_failed(self, e: BaseException, req: str = "") -> List[Answer]:
+        """Say once that something failed, in the user's words; the work stays where it was."""
+        if getattr(e, "told", False) or not isinstance(e, Exception):
+            return []
+        e.told = True  # type: ignore[attr-defined]
+        self._notices = []
+        said = self._why(e)
+        ko = i18n.template_lang(self.lang) == "ko"
+        text = f"작업을 이어가지 못했습니다. {said}. 지금까지 한 것은 그대로 있으니 다시 보내 주시면 이어서 합니다." if ko else \
+            f"The work failed and stopped here. {said}. Nothing that was done is lost: send it again to carry on."
+        try:
+            return [self._record_answer("interim", text, req or f"req.{self.n}", "", 1.0, "main", self.repo.rev("main") or "",
+                                        user_text=self._incoming[1] if self._incoming else "",
+                                        extra={"Failed": http.masked(_short(" ".join(str(e).split()), 200)) or type(e).__name__})]
+        except (OSError, RuntimeError) as again:
+            _log.error("could not say that it failed: %s", again)
+            return []
+        finally:
+            self._incoming = None
+
+    def _fail(self, task: Task, e: BaseException) -> None:
         """A start that failed after req/<n> was made: close it and say it could not start."""
         try:
-            self._close_unstarted(task.n, task.text, task.title, task.independent, reason, shown=reason)
+            self._close_unstarted(task.n, task.text, task.title, task.independent,
+                                  http.masked(" ".join(str(e).split())) or type(e).__name__, shown=self._why(e))
+            e.told = True  # type: ignore[attr-defined]
         except Exception as e:  # the original error is what the caller reports; the next start closes what is left
             _log.error("req.%d: could not close %s after its start failed: %s", task.n, task.branch, e)
 
@@ -2748,6 +3013,8 @@ class Agent:
         else:
             subject = commits[-1][1].splitlines()[0] if commits[-1][1] else ""
             text = subject.partition(": open (")[2].rstrip(")") or subject
+        if status == "open" and _outcome_from_state(state).get("status") == "failed":
+            status = "failed"   # it stopped for good, until the user sends it again
         requests = [c.id for c in req_claims]
         if req_id not in requests:
             requests.insert(0, req_id)
@@ -2771,12 +3038,12 @@ class Agent:
                         synced_main_head=synced_main_head)
         fixes = open_trailers.get("Corrects", "")
         if fixes:  # a correction of work on main: its words alone do not say whose work it is
-            skill = shelf.called(open_trailers.get("Skill", ""), self.skills) \
+            skill = self._skill_called(open_trailers.get("Skill", "")) \
                 or self._redoer(text, state, [i.strip() for i in fixes.split(",")])
             return Task(n=n, text=text, skill=skill, base=base, independent=independent, status=status,
                         requests=requests, title=skill.title_on(text, state), corrects=True,
                         synced_main_head=synced_main_head)
-        skill = shelf.called(open_trailers.get("Skill", ""), self.skills) or self._route(text)
+        skill = self._skill_called(open_trailers.get("Skill", "")) or self._route(text)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):
             subj = body.splitlines()[0] if body else ""
@@ -2791,6 +3058,14 @@ class Agent:
         return Task(n=n, text=text, skill=skill, base=base, independent=independent,
                     status=status, requests=requests, title=title, worktree=wt,
                     synced_main_head=synced_main_head)
+
+    def _skill_called(self, name: str) -> Optional[Skill]:
+        """The skill a `Skill` trailer names; with a model, one GOA computes with too."""
+        if not name:
+            return None
+        if name == modelled.NAME and self.shares:
+            return modelled.skill_on(self.repo.read_state("main"), self.goa_skills, self.lang)
+        return shelf.called(name, self._every_skill())
 
     def _finalized_requests(self) -> set:
         done = set()

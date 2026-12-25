@@ -46,8 +46,9 @@ class Reply(NamedTuple):
 # --- what kind of question it is ------------------------------------------------------------------------------------
 _END, _IF_KO, _ORDER = speech._END, speech.IF_KO, speech.ORDER
 _OUTCOME = lazy(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
-_WHY = lazy(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
+_WHY = lazy(r"왜|이유|근거|어째서|어디서 ?(?:나온|나왔|온|왔|가져온)|출처|\bwhere (?:did|does|is) .*\b(?:come|came|from)\b|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
                   r"(?:calculated|computed|worked out|get|come (?:to|out))")
+_SOURCE = lazy(r"(?:이|가|은|는)?\s?어디서 ?(?:나온|나왔|온|왔|가져온)\w*(?:\s?(?:값|수|숫자|금액|거|것)\w*)?|(?:의 ?)?출처\w*|\bwhere (?:did|does|is)\b|\b(?:come|came|comes|coming) from\b")
 _WHY_ONLY = lazy(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|는|은)?\s*왜 ?(?:이렇게|그렇게|이런|그런)?\s*(?:나왔|나온|됐|된|돼|거|결과|값)"
                        r"[가-힣 ]*\W*$|^\W*why (?:is|was) (?:it|this|that)(?: so| the result| like this)?\W*$|^\W*(?:왜|why)\W*$")
 _COMPARE = lazy(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
@@ -413,6 +414,7 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     bare = re.sub(r"[₩$]?\d[\d,.]*\s?(?:%|[가-힣]{1,3}?(?=이|인|야|예|으|로|\s|\?|$))?(?:이야|야|이에요|예요|인가요|인지|이죠|으로|로)?", lambda m: " " * len(m.group()), t)
     if formula:  # "세액 계산식 보여줘": the word for a formula names nothing either
         bare = re.sub(explain.FORMULA.pattern + r"(?:\s*(?:을|를|은|는|이|가|좀))?|값(?:은|이|을)?\s", lambda m: " " * len(m.group()), bare)
+    bare = _SOURCE.sub(lambda m: " " * len(m.group()), bare)
     if ids and not _only_about(bare, said, skill, state):
         return None
     if not ids:

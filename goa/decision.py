@@ -631,6 +631,24 @@ class LocalDecision(DecisionModel):
         return out
 
 
+def decide(model: DecisionModel, state: Any, questions: Questions, hints: Optional[Dict[str, Any]] = None) -> Tuple[Answers, str]:
+    """(answers, the name of the model that gave them). A model that stays down is replaced by the offline reader, which also
+    gets `hints`, what the ontology knows of the message: what it is not sure of is asked back, so no message is lost."""
+    from .execution import run_with_recovery
+    from .oauth import Cancelled
+
+    local = LocalDecision()
+    if isinstance(model, LocalDecision):
+        return model.decide({**state, **hints} if hints else state, questions), model.name
+    try:
+        return run_with_recovery(lambda: model.decide(state, questions), max_retries=2, base_delay=0.1), model.name
+    except Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with it, the message is judged
+        _log.warning("%s failed (%s); judged offline instead", model.name, http.masked(str(e))[:200])
+    return local.decide({**state, **hints} if hints else state, questions), local.name
+
+
 # --- factory -----------------------------------------------------------------
 PROVIDERS = ("local", "typesafe", "openai", "gemini", "cloudflare", "openrouter", "aimlapi", "opengateway", "llm")
 
@@ -671,7 +689,7 @@ def make_decision(spec: str = "local") -> DecisionModel:
 
 
 def noul(model: DecisionModel, state: Any, instructions: str) -> float:
-    return model.decide(state, {"q": {"type": "noul", "instructions": instructions}})["q"]["noul"]
+    return decide(model, state, {"q": {"type": "noul", "instructions": instructions}})[0]["q"]["noul"]
 
 
 def choice(model: DecisionModel, state: Any, instructions: str, criteria: Dict[str, str],

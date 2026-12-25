@@ -809,6 +809,16 @@ def _without_dropped(t: str, words: List[str]) -> str:
     return t
 
 
+_IS_SET = re.compile(r"\s?(?:to|is|are|=|:)(?![a-z])|(?:을|를|은|는|이|가)(?![가-힣])")
+_COUNTED = re.compile(r"[\d₩$천만억k%]\s?$|[가-힣a-z]$")
+
+
+def _set_by_name(t: str, start: int, end: int) -> bool:
+    """Whether the unit word there is the name of an input that gets a value ("change the days to 8"), not what a number
+    before it counts ("8 days to go")."""
+    return _IS_SET.match(t, end) is not None and not _COUNTED.search(t[max(0, start - 3):start])
+
+
 def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[int, int, str, bool]]:
     """(start, end, input id, is unit) of every keyword in `t`; a hit inside a longer one is dropped. A word two
     inputs share is a hit of both, so the number next to it stays ambiguous."""
@@ -819,8 +829,9 @@ def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[i
                 pat = rf"(?<![a-z]){re.escape(w)}(?![a-z])"
             else:
                 pat = re.escape(w)
+            unit = w in UNITS and not isinstance(w, Called)
             for m in re.finditer(pat, t):
-                hits.append((m.start(), m.end(), cid, w in UNITS and not isinstance(w, Called)))
+                hits.append((m.start(), m.end(), cid, unit and not (len(w) > 1 and _set_by_name(t, m.start(), m.end()))))
     hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
     kept: List[Tuple[int, int, str, bool]] = []
     for h in hits:

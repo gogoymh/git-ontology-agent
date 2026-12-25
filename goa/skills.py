@@ -13,11 +13,14 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import connect, i18n, log, oauth, verify
+from .execution import run_with_recovery
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
-                       TYPES, Claim, State)
+                       TYPES, Claim, State, same_value)
+from .patterns import later
 
 _log = log.get("skills")
+admit, replies, window, worked = map(later, ("admit", "replies", "window", "worked"))   # only the model's work needs these
 
 
 _BACKTICK_RE = re.compile(r"`([^`\n]{1,80})`")
@@ -831,7 +834,7 @@ _CLAIM_SCHEMA = {
     "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES[1:])},
                    "value": {"type": "string"}, "label": {"type": "string"},
                    "depends_on": {"type": "array", "items": {"type": "string"}},
-                   "check": {"type": "string"},
+                   "check": {"type": "string"}, "formula": {"type": "string"},
                    "evidence": {"type": "string", "enum": ["inferred", "observed", "verified", "user"]},
                    "source_ref": {"type": "string"}}}
 _CLAIM_SCHEMA_NO_CHECKS = {
@@ -839,6 +842,7 @@ _CLAIM_SCHEMA_NO_CHECKS = {
     "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES[1:])},
                    "value": {"type": "string"}, "label": {"type": "string"},
                    "depends_on": {"type": "array", "items": {"type": "string"}},
+                   "formula": {"type": "string"},
                    "evidence": {"type": "string", "enum": ["inferred", "observed", "verified", "user"]},
                    "source_ref": {"type": "string"}}}
 _STEP_SCHEMA = {"type": "object", "required": ["done", "claims", "remaining"], "properties": {
@@ -851,6 +855,11 @@ _SYS = ("You are the worker of a git-backed agent. Work state is a list of typed
         "(condition to keep), Assumption (premise), Finding (checked fact), Decision (chosen result). "
         "Use dotted ids like trip.city. Each claim lists the ids it depends on (a trailing .* matches a "
         "prefix). Write labels and values in language '{lang}'.")
+_FORMULAS = (" When a numeric result follows from other claims, also give it `formula`, written with claim ids, like "
+             "trip.people * trip.meal: it is computed for you, and again when a value changes, so never work it out "
+             "yourself. A formula takes numbers, + - * / ^, brackets, round, ceil, floor, min, max, abs, sqrt and "
+             "if(condition, a, b); a value written with % counts as its hundredth. Give every number it needs a claim of "
+             "its own. Leave `formula` empty for anything else. Conditions and premises the user stated stay as they are.")
 
 
 _READS = (" You can read the user's working folder {folder} with read-only tools ({tools}). When a "
@@ -1019,8 +1028,8 @@ _CONTEXT = ("Conversation so far (earlier turns, oldest first; use it to resolve
             "to, and do not redo what was already answered):\n{turns}\n\n")
 
 
-def _with_context(conversation: str, prompt: str) -> str:
-    return _CONTEXT.format(turns=conversation) + prompt if conversation else prompt
+def _with_context(conversation: str, prompt: str, room: int = 6000) -> str:
+    return _CONTEXT.format(turns=window.turns(conversation, max(1000, room))) + prompt if conversation else prompt
 
 
 MAX_STEPS = 8
@@ -1218,35 +1227,28 @@ class LLMSkill(Skill):
     def owns(self, text):
         return True
 
-    def _claims(self, raw, req, at) -> List[Claim]:
-        out = []
-        for c in raw or []:
-            if c.get("type") not in TYPES[1:]:
-                continue
-            ev = str(c.get("evidence") or "").strip().lower()
-            if ev not in ("", "inferred", "observed", "verified", "user"):
-                ev = ""
-            out.append(Claim(str(c["id"]), c["type"], c.get("value"), req, CONFIRMED,
-                             list(c.get("depends_on") or []), c.get("label", ""), at,
-                             check=str(c.get("check") or "").strip(),
-                             evidence=ev,
-                             source_ref=str(c.get("source_ref") or "").strip()))
-        return out
-
     def title(self, text):
         return _clip(text)
 
+    guarded: Callable[[str], bool] = staticmethod(lambda _: False)  # type: ignore[assignment]  # ids GOA computes itself
+
+    def _room(self, system: str, *parts: str) -> int:
+        """Characters left for claims and earlier turns in one prompt."""
+        return window.MAX_CHARS - len(system) - sum(map(len, parts)) - 1200
+
     def interpret(self, text, req, state, at):
-        prompt = _with_context(self.conversation(_req_n(req)),
-                               f"Current claims:\n{state.to_yaml()}\nNew message: {text}\n"
-                               "Return only the Constraint or Assumption claims this message states or changes. "
-                               "Reuse an existing id when it changes that claim.")
         system = _SYS.format(lang=self.full_lang) + self._agents_instructions()
+        left = self._room(system, text)
+        talk = window.turns(self.conversation(_req_n(req)), max(1000, min(6000, left // 4)))
+        seen = window.claims(state, text, left - len(talk))
+        prompt = _with_context(talk, f"Current claims:\n{seen.yaml}\nNew message: {text}\n"
+                               "Return only the Constraint or Assumption claims this message states or changes. "
+                               "Reuse an existing id when it changes that claim." + seen.note)
         claim_schema = _CLAIM_SCHEMA if (oauth.writes() and verify.checks_allowed()) else _CLAIM_SCHEMA_NO_CHECKS
-        data = self.llm.json(system, prompt,
+        data = run_with_recovery(lambda: self.llm.json(system, prompt,
                              {"type": "object", "required": ["claims"],
-                              "properties": {"claims": {"type": "array", "items": claim_schema}}})
-        return [c for c in self._claims(data.get("claims"), req, at) if c.type in (CONSTRAINT, ASSUMPTION)]
+                              "properties": {"claims": {"type": "array", "items": claim_schema}}}), max_retries=2)
+        return admit.read(data.get("claims"), state, req, at, self.guarded)
 
     def step_budget(self, state: State, steps_meta: Dict[str, Any]) -> int:
         """Compute step budget dynamically from task scale (subtasks) and real progress, bounded by HARD_MAX_STEPS."""
@@ -1271,6 +1273,9 @@ class LLMSkill(Skill):
         reqs = [c for c in state if c.type == "Request"]
         latest = max([c.at for c in reqs] + [0])
         invalid = [c for c in state if c.status == INVALID]
+        again = worked.redo(state, req, at)
+        if again:
+            return again + self._corrected(state, again, req, at, latest)
         outcome = _json(state.get("progress.outcome"), {})
         if outcome.get("since") == latest and outcome.get("status") in ("stalled", "budget_exhausted", "failed"):
             return None
@@ -1298,13 +1303,7 @@ class LLMSkill(Skill):
                 "remaining": prev_remaining,
                 "reason": f"reached step budget ({n}/{budget})",
             }, ensure_ascii=False), req, label="outcome", at=at)]
-        inv_note = (f" Invalid claims to recompute first: {', '.join(c.id for c in invalid)}." if invalid else "")
         newest = max(reqs, key=lambda c: (c.at, _req_n(c.id)), default=None)
-        yaml_state = state.to_yaml()
-        if len(yaml_state) > 6000:
-            from .runtime import ContextCurator
-            curated = ContextCurator().curate(state, active_ids=[c.id for c in invalid], max_chars=6000)
-            yaml_state = curated["state"].to_yaml()
         created_from_state = _json(state.get("progress.created_missions"), [])
         if not isinstance(created_from_state, list):
             created_from_state = []
@@ -1325,36 +1324,61 @@ class LLMSkill(Skill):
                 + "\nNever say these missions were already running or that no new mission was created. "
                   "If no other separate work remains, set done=true and remaining=[] now.\n"
             )
-        prompt = ("Requests:\n" + "\n".join(f"- {c.id}: {c.value}" for c in reqs) +
-                  f"\nCurrent claims:\n{yaml_state}\n" + created_note +
-                  "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note +
+        work_dir = folder or self.workspace
+        instructions = self._agents_instructions(folder or self.project_dir)
+        checks_on = oauth.writes() and verify.checks_allowed()
+        step_schema = _STEP_SCHEMA if checks_on else _STEP_SCHEMA_NO_CHECKS
+        system = _SYS.format(lang=self.full_lang) + _FORMULAS
+        if work_dir:
+            system += (_WRITES.format(folder=work_dir) + (_CHECKS if checks_on else "")) if oauth.writes() else \
+                _READS.format(folder=work_dir, tools=", ".join(oauth.work_tools()))
+        uses_tools = bool(work_dir) or getattr(self.llm, "reads", False) and bool(oauth.mcp_servers())
+        if uses_tools:
+            system += ("" if work_dir else _NO_WS_TOOLS.format(tools=", ".join(oauth.work_tools()))) + _guard_instructions() + _mcp_instructions()
+        system += instructions
+        latest_text = str(newest.value) if newest else ""
+        left = self._room(system, created_note) - 1500
+        some = max(1000, min(6000, left // 4))   # for the earlier turns, and as much for the requests
+        talk = window.turns(self.conversation(_req_n(newest.id) if newest else _req_n(req)), some)
+        for_requests = max(some, len(latest_text) + 500)
+        seen = window.claims(state, latest_text, left - len(talk) - for_requests)
+        asked = window.requests(state, req, seen.shown, for_requests)
+        shown = {c.id for c in seen.shown}
+        redo = [c.id for c in invalid if c.id in shown]
+        inv_note = f" Invalid claims to recompute first: {', '.join(redo)}." if redo else ""
+        prompt = _with_context(talk, "Requests:\n" + "\n".join(asked) +
+                  f"\nCurrent claims:\n{seen.yaml}\n" + created_note +
+                  "Do the next single unit of work. Recompute claims whose status is invalid first." + inv_note + seen.note +
                   (f" The latest request is {newest.id}: work on it; earlier requests are context." if newest else "") +
                   " Return 1-3 new or recomputed claims, the labels of what remains, and done=true only "
                   "when nothing is missing or invalid. Mark observed/verified facts with evidence='observed' or "
                   "'verified' and assumptions/deductions with evidence='inferred'. Do not add claims that only "
                   "check or restate others.")
-        prompt = _with_context(self.conversation(_req_n(newest.id) if newest else _req_n(req)), prompt)
-        system = _SYS.format(lang=self.full_lang)
-        work_dir = folder or self.workspace
-        instructions = self._agents_instructions(folder or self.project_dir)
-        mcp_note = _mcp_instructions()
-        guard_note = _guard_instructions()
-        tools_csv = ", ".join(oauth.work_tools())
-        checks_on = oauth.writes() and verify.checks_allowed()
-        step_schema = _STEP_SCHEMA if checks_on else _STEP_SCHEMA_NO_CHECKS
-        check_note = _CHECKS if checks_on else ""
-        if work_dir:
-            rules = (_WRITES.format(folder=work_dir) + check_note) if oauth.writes() else _READS.format(folder=work_dir, tools=tools_csv)
-            data = self.llm.work(system + rules + guard_note + mcp_note + instructions,
-                                 prompt, step_schema, 1500, work_dir)
-        elif getattr(self.llm, "reads", False) and oauth.mcp_servers():
-            rules = _NO_WS_TOOLS.format(tools=tools_csv)
-            data = self.llm.work(system + rules + guard_note + mcp_note + instructions,
-                                 prompt, step_schema, 1500, "")
-        else:
-            data = self.llm.json(system + instructions, prompt, step_schema, 1500)
-        claims = [c for c in self._claims(data.get("claims"), req, at) if _new(c, state.get(c.id))]
+        call = (lambda p: self.llm.work(system, p, step_schema, 1500, work_dir)) if uses_tools else \
+            (lambda p: self.llm.json(system, p, step_schema, 1500))
+        data = call(prompt)
+        got = admit.work(data.get("claims"), state, req, at, self.guarded)
+        if got.refused:  # asked once more, with the reasons; what was good the first time is kept
+            data = call(replies.again(prompt, "; ".join(f"{cid or 'a claim'}: {why}" for cid, why in got.refused[:5])))
+            base = State(state)
+            for c in got.claims:
+                base.put(c)
+            more = admit.work(data.get("claims"), base, req, at, self.guarded)
+            fixed = {c.id for c in more.claims}
+            open_formulas = [r for r in got.refused if "its formula" in r[1] and r[0] not in fixed]
+            got = admit.Admitted([c for c in got.claims if c.id not in fixed] + more.claims,
+                                 list(dict(open_formulas + more.refused).items()), got.kept + more.kept)
+            if got.refused and not got.claims:
+                raise replies.BadReply("; ".join(f"{cid}: {why}" for cid, why in got.refused[:3]), 2)
+        claims = [c for c in got.claims if _new(c, state.get(c.id))]
         remaining = [str(x) for x in data.get("remaining") or [] if str(x).strip()]
+        remaining += [cid for cid, why in got.refused if cid not in remaining and "its formula" in why]
+        if claims:   # what follows the new values by a formula is worked out with them
+            after = State(state)
+            for c in claims:
+                after.put(c)
+            after.invalidate([c.id for c in claims if (old := state.get(c.id)) is not None and not same_value(old.value, c.value)], keep=[c.id for c in claims])
+            claims += worked.redo(after, req, at)
         invalid_left = [c for c in invalid if c.id not in {x.id for x in claims}]
         made_progress = bool(claims) and (prev_rem_len is not None and len(remaining) < prev_rem_len)
         new_progress_hits = progress_hits + (1 if made_progress else 0)
@@ -1370,6 +1394,8 @@ class LLMSkill(Skill):
             if created_after and created_after != created_from_state
             else None
         )
+        if got.kept:   # said in the answer: the user's value stays
+            claims.append(Claim("progress.kept", PROGRESS, json.dumps(got.kept, ensure_ascii=False, default=str), req, label="kept", at=at))
         if not claims and not invalid_left:
             if can_finish:
                 done_claims = [
@@ -1416,6 +1442,18 @@ class LLMSkill(Skill):
         }), req, label="steps", at=at))
         return claims
 
+    def _corrected(self, state: State, again: List[Claim], req: str, at: int, latest: int) -> List[Claim]:
+        """The records that close the work when the latest request only changed values and all that followed is done."""
+        only = state.get("progress.correction")
+        left = {c.id for c in state if c.status == INVALID} - {c.id for c in again}
+        if only is None or _int(only.value) < latest or left:
+            return []
+        _log.info("%s only corrects values: finished without the model", req)
+        return [Claim("progress.done", PROGRESS, str(latest), req, label="done", at=at),
+                Claim("progress.remaining", PROGRESS, "[]", req, label="remaining", at=at),
+                Claim("progress.outcome", PROGRESS, json.dumps({"status": "completed", "since": latest, "steps": 0, "remaining": []}),
+                      req, label="outcome", at=at)]
+
     def pending(self, state):
         p = state.get("progress.remaining")
         try:
@@ -1442,3 +1480,10 @@ def default_skills(llm: LLM, lang: str, folder: str = "") -> List[Skill]:
         from .specskill import spec_skills  # declarative domains from goa/specs and GOA_SPECS
         return [TripSkill(lang), CalendarSkill(lang), *spec_skills(lang), UnownedSkill(lang)]
     return [LLMSkill(llm, lang, folder)]
+
+
+def goa_skills(lang: str) -> List[Skill]:
+    """What GOA computes itself beside a model: the specs, without the trip and the calendar, which are demo data."""
+    from .specskill import spec_skills
+
+    return [*spec_skills(lang), UnownedSkill(lang)]

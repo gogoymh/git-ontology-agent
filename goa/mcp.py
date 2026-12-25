@@ -8,12 +8,14 @@ from dataclasses import asdict
 from functools import cached_property
 from typing import Any, BinaryIO, Callable, Dict, Optional
 
+from .patterns import later
 from . import __version__, log, screen
 from .agent import DEFAULT_POLICY, Agent, _policy
 from .gitstore import ANSWERS
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
 from .snapshot_audit import audit_snapshots, clean_ref, safety_request, safety_snapshots
 
+excuse = later("excuse")
 _log = log.get("mcp")
 VERSIONS = ("2025-11-25", "2025-06-18")
 COMMIT_ID = r"^([0-9a-f]{40}|[0-9a-f]{64})$"
@@ -364,7 +366,7 @@ class Server:
             return _tool_error(str(exc))
         except Exception as exc:
             _log.error("%s failed: %s", name, exc)
-            return _tool_error("GOA could not complete this call. See the server's stderr for details.")
+            return _tool_error(f"GOA could not complete this call. {excuse.why(exc, getattr(self.__dict__.get('agent'), 'llm', None), getattr(self.__dict__.get('agent'), 'lang', ''))}.")
         return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                 "structuredContent": data}
 

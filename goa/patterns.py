@@ -27,3 +27,18 @@ def lazy(pattern: str, flags: int = 0) -> Any:
 
 
 __all__ = ["Lazy", "lazy"]
+
+
+class later:
+    """A module of goa that is loaded when something of it is used first: what only work with a model needs costs an
+    offline start nothing."""
+
+    def __init__(self, name: str):
+        self._name = name
+
+    def __getattr__(self, attr: str) -> Any:
+        import importlib
+
+        module = importlib.import_module("goa." + self._name)
+        self.__dict__.update({k: v for k, v in vars(module).items() if not k.startswith("__")})
+        return getattr(module, attr)

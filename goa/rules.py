@@ -421,7 +421,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         got = parse(text, job.skill, state, say)
         if got is not None and not _begins(text, job.skill, got):
             return _set(a, text, n, job, state, got, say)
-    return _with_start(a, text, n, say) if a.llm.offline else None
+    return _with_start(a, text, n, say) if a.offline else None
 
 
 def _begins(text: str, skill: Any, got: Parsed) -> bool:
