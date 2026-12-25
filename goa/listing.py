@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, listask, lists, log, notes, schedule, settled
+from . import i18n, inquiry, listask, listmore, lists, log, notes, numerals, schedule, settled, unplaced
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -18,8 +18,8 @@ if TYPE_CHECKING:
 
 _log = log.get("listing")
 
-_ADD = lazy(r"추가|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
-_REMOVE = lazy(r"(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
+_ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
+_REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
 _ASK_ALL = lazy(r"목록|항목(?:들)?(?:은|이|을)?\s*(?:뭐|무엇|보여|알려|전부|모두)|\b(?:list|show)\b.*\b(?:items?|stages?|list)\b|\bwhat(?:'s| is) on the list\b")
 _MOST = lazy(r"(?:제일|가장|최고로?)\s*(?P<ko>크|큰|비싼|비싸|많|작|작은|싼|적|긴|길|짧)|\b(?P<en>biggest|largest|highest|most expensive|costliest|longest|smallest|cheapest|lowest|shortest)\b")
 _WHEN = lazy(r"언제|며칠|몇 ?일|날짜|\bwhen\b|\bwhat (?:day|date)\b")
@@ -53,6 +53,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if not jobs or len(text) > 400:
         return None
     t = text.lower()
+    got = _rename(a, text, n, jobs)
+    if got is not None:
+        return got
+    got = listmore.answer(a, t, text, n, _about(t, jobs))
+    if got is not None:
+        return got
     if not _others(a, t, text, jobs):
         got = schedule.answer(a, text, n, _about(t, jobs))
         if got is not None:
@@ -63,6 +69,38 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         if got is not None:
             return got
     return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
+
+
+_RENAME = lazy(r"^\W*(?P<old>.{1,40}?)(?:을|를|의|은|는)?\s+(?:이름을\s+)?(?P<new>[^\s].{0,29}?)(?:으로|로|이라고|라고)\s*(?:항목 ?)?(?:이름|명칭)?(?:을|를|만)?\s*(?:바꿔|변경해|고쳐|수정해|불러|해)\s?(?:줘|주세요|줄래)?\W*$")
+_RENAME_EN = lazy(r"^\W*(?:please )?(?:rename (?:the )?(?P<old>.{1,40}?) (?:to|as)|change the name of (?:the )?(?P<old2>.{1,40}?) to|call (?:the )?(?P<old3>[a-z ]{1,40}?)) (?P<new>[a-z][a-z -]{0,29}?)\W*$", re.IGNORECASE)
+
+
+def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
+    """"점심을 저녁으로 이름 바꿔줘": the item keeps its number and its values."""
+    if not re.search(r"이름|명칭|라고|\b(?:rename|name|call)\b", text.lower()) or re.search(r"[?？]", text):
+        return None
+    m = _RENAME.match(text) or _RENAME_EN.match(text)
+    if not m:
+        return None
+    g = m.groupdict()
+    old, new = (g["old"] or g.get("old2") or g.get("old3") or "").strip(), re.sub(r"\s*이름$", "", g["new"].strip())
+    old = re.sub(r"\s*(?:항목|이름|의 이름)$", "", old)
+    hits = [(j, i, x) for j in _about(old.lower(), jobs) for i, x in j.skill.items if x.lower() == old.lower()]
+    if not hits or hits[0][0].ref != "main":
+        return None
+    job, i, was = hits[0]
+    say, skill = inquiry._Words(a.lang), job.skill
+    if any(x.lower() == new.lower() for _, x in skill.items) or "," in new:
+        return notes.tell(a, text, n, "list", say(f"‘{new}’ 항목이 이미 있어 이름을 바꾸지 않았습니다.", f"There is an item “{new}” already, so I renamed nothing."))
+    head = job.state.get(skill.name + ".items")
+
+    def rewrite(state: Any) -> None:
+        for c in state:
+            if re.fullmatch(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link|\.own|\.rule\d+(?:x\d+)?)?", c.id) and c.label.startswith(was):
+                c.label = new + c.label[len(was):]
+    _log.info("req.%d renames item %d of %s", n, i, skill.name)
+    return notes.keep(a, text, n, "name", say(f"‘{was}’ 이름을 ‘{new}’{i18n.josa(new, '으로/로')[len(new):]} 바꿨습니다. 값은 그대로입니다.", f"I renamed “{was}” to “{new}”. Its values are the same."),
+                      [Claim(head.id, CONSTRAINT, ", ".join(new if k == i else x for k, x in skill.items), label=head.label, source_ref=head.source_ref)], rewrite=rewrite, snap=True)
 
 
 def _others(a: "Agent", t: str, text: str, jobs: Sequence["inquiry.Job"]) -> bool:
@@ -84,6 +122,15 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         shown = i18n.number(x.u)
         return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’에서 {shown}은 하나당 값인가요, 모두 합친 값인가요? ‘개당’ 또는 ‘모두 합쳐서’로 답해 주세요.",
                                                   f"In “{x.unclear}”, is {shown} for each one or for all of them? Reply “each” or “in total”."), Unclear=json.dumps(["each", source]))
+    abroad = _currencies(source) if r.kind != lists.PLAN else []
+    if abroad:
+        _log.info("req.%d mixes won with %s: the rate is asked for", n, abroad)
+        if len(abroad) > 1:
+            return notes.tell(a, text, n, "list", say(f"{', '.join(abroad)} 금액이 섞여 있어 더하지 않았습니다. 원으로 바꾼 금액으로 다시 보내 주세요.",
+                                                      "The amounts are in several currencies, so I added nothing up. Please send them all in won."))
+        name = say(abroad[0], {"달러": "dollar", "유로": "euro", "엔": "yen", "위안": "yuan", "파운드": "pound"}[abroad[0]])
+        return notes.tell(a, text, n, "list", say(f"원과 {name} 금액이 섞여 있어 아직 더하지 않았습니다. 1{name}에 몇 원으로 계산할까요? ‘1400원’처럼 답해 주세요.",
+                                                  f"The amounts are in won and {name}s, so I added nothing up yet. How many won is one {name}? Reply like “1400 won”."), Unclear=json.dumps(["rate", source]))
     if r.kind == lists.PLAN and not r.options.get("start") and not r.options.get("finish"):
         names = ", ".join(f"{x.name} {x.d}" + ("일" if say.ko else " days") for x in r.items)
         return notes.tell(a, text, n, "list", say(f"언제 시작하나요? 시작일을 알려 주시면 일정을 짜겠습니다: {names}.", f"When does it start? Tell me the start date and I'll lay out the schedule: {names}."), Unclear=json.dumps(["start", source]))
@@ -103,6 +150,17 @@ def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["A
         a._notices.append("\n" + _grid(skill, state, say))
     _log.info("req.%d begins a %s of %d items", n, r.kind, len(r.items))
     return a._start(text, n, bool(a.open_tasks()), skill, claims)[1]
+
+
+def _currencies(source: str) -> List[str]:
+    """The other currencies in a list that has amounts in won, or in none, beside them."""
+    if unplaced.rate_in(source)[0]:
+        return []
+    _, body = lists._body(source)
+    parts = [p for p in lists._PART.split(body) if p and re.search(r"\d", p)]
+    found = [unplaced._ABROAD.search(p) for p in parts]
+    names = list(dict.fromkeys(unplaced.currency(m.group("s") or m.group("c")) for m in found if m))
+    return names if names and (len(names) > 1 or not all(found)) else []
 
 
 def _grid(skill: lists.ListSkill, state: Any, say: "inquiry._Words") -> str:
@@ -132,6 +190,13 @@ def _settled(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         r = lists.read(f"{source}, 시작일 {day.group()}", known) if day else None
         if r is not None and lists._WEEKDAYS.search(text):
             r.options["basis"] = "weekdays"
+    elif need == "rate":
+        m = re.search(r"(?<![\d.,])(\d[\d,]{0,12}(?:\.\d{1,6})?)\s?(?:원|won\b|krw\b)", numerals.digits(t)) or re.fullmatch(r"\W*(\d[\d,]{0,12}(?:\.\d{1,6})?)\W*", t)
+        if not m:
+            return None
+        source, said = unplaced._in_won(f"{source}, 환율 {m.group(1)}원", re.search(r"[가-힣]", source) is not None)
+        a._notices += said
+        r = lists.read(source, known)
     else:
         each = "each" if _EACH.search(t) else "all" if _ALL.search(t) else ""
         r = lists.read(source, known, each) if each else None
@@ -231,7 +296,7 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
             spot, said = k + (0 if re.match(r"앞|전|이전|before", m.group("at").lower()) else 1), m.group("rest")
     strip = lambda part: re.sub(r"\s*(?:도|을|를)?\s*(?:하나 )?(?:더\s?)?(?:추가|넣어|더해|포함해|끼워)(?:해|서)?\s?(?:줘|주세요|줄래|둬|자)?\s*$|^\W*(?:please |also |can you )*(?:add|include|insert|append)\s+(?:an?\s+(?=[a-z])|the\s+)?|\s+(?:to|in|into|on) (?:the |my )?(?:list|quote|invoice|expenses|schedule|table)$|\s+please$",
                   "", part.strip(), flags=re.IGNORECASE).strip()  # noqa: E731
-    said = re.sub(r"^(?:견적|견적서|목록|지출|일정)에\s*", "", said)
+    said = re.sub(r"^(?:견적|견적서|목록|지출|일정|구독|안건|근무표|레시피)에\s*|^(?:하나 ?더|추가)\s*[:：]?\s*|^(?:one more|also)\s*[:：]\s*", "", said, flags=re.IGNORECASE)
     kind, new, unclear = skill.kind, [], []
     for part in lists._PART.split(said):
         x = lists.item(strip(part or ""), kind)

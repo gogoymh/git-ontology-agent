@@ -25,7 +25,7 @@ _log = log.get("tables")
 MAX_COLUMNS = 4        # results of one sweep
 IMPACT = 10            # percent each input is raised by
 
-_TABLE = lazy(r"표로|표를|표 ?(?:하나|좀|만들|그려|보여)|도표|\btable\b")
+_TABLE = lazy(r"(?<![목대수좌])(?:표로|표를|표 ?(?:하나|좀|만들|그려|보여))|도표|\btable\b")
 _CSV = lazy(r"(?<![a-z])csv(?![a-z])|씨에스브이|(?:엑셀|스프레드시트)(?:에|로|용)|\b(?:for|in|into) (?:excel|a spreadsheet)\b", re.IGNORECASE)
 _JSON = lazy(r"(?<![a-z])json(?![a-z])|제이슨", re.IGNORECASE)
 _IMPACT = lazy(r"영향(?:이|을|력|도)?.{0,12}(?:크|큰|많|미치|주는|순|큰지|뭐|무엇)|(?:민감도|기여도)|가장.{0,10}(?:영향|좌우|크게 ?(?:바꾸|바뀌|움직))|(?:좌우하는|크게 ?바꾸는)"

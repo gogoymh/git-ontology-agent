@@ -1,0 +1,24 @@
+{
+  "name": "brokerage",
+  "title": {"en": "Brokerage fee", "ko": "중개수수료"},
+  "triggers": ["brokerage fee", "realtor fee", "agent commission", "중개수수료", "중개 수수료", "복비", "중개보수"],
+  "inputs": [
+    {"id": "brokerage.price", "currency": "KRW", "type": "Constraint", "label": {"en": "deal amount", "ko": "거래금액"}, "default": 500000000, "parse": "number", "keywords": ["deal amount", "deal price", "transaction amount", "거래금액", "거래 금액", "거래가"], "min": 0, "max": 10000000000000},
+    {"id": "brokerage.rate", "unit": "%", "type": "Constraint", "label": {"en": "rate (%)", "ko": "요율(%)"}, "default": 0.4, "parse": "number", "keywords": ["rate", "요율", "상한 요율"], "min": 0, "max": 10}
+  ],
+  "claims": [
+    {"id": "brokerage.fee", "type": "Decision", "label": {"en": "fee", "ko": "중개수수료 금액"}, "depends_on": ["brokerage.price", "brokerage.rate"], "value": {"round": {"div": [{"mul": [{"ref": "brokerage.price"}, {"ref": "brokerage.rate"}]}, 100]}}},
+    {"id": "brokerage.vat", "type": "Finding", "label": {"en": "VAT on the fee", "ko": "수수료 부가세"}, "depends_on": ["brokerage.fee"], "value": {"round": {"mul": [{"ref": "brokerage.fee"}, 0.1]}}},
+    {"id": "brokerage.total", "type": "Finding", "label": {"en": "fee with VAT", "ko": "부가세 포함 수수료"}, "depends_on": ["brokerage.fee", "brokerage.vat"], "value": {"sum": [{"ref": "brokerage.fee"}, {"ref": "brokerage.vat"}]}},
+    {"id": "brokerage.both", "type": "Finding", "label": {"en": "both sides", "ko": "양쪽 합계"}, "depends_on": ["brokerage.fee"], "value": {"mul": [{"ref": "brokerage.fee"}, 2]}},
+    {"id": "brokerage.summary", "type": "Decision", "label": {"en": "fee summary", "ko": "중개수수료 요약"}, "depends_on": ["brokerage.fee", "brokerage.rate", "brokerage.total"], "value": {"format": {"en": "₩{f} at {r}%, ₩{t} with 10% VAT", "ko": "요율 {r}%로 ₩{f}, 부가세 10%를 더하면 ₩{t}"}, "args": {"f": {"ref": "brokerage.fee"}, "r": {"ref": "brokerage.rate"}, "t": {"ref": "brokerage.total"}}}}
+  ],
+  "examples": [
+    {"text": "중개수수료 계산: 거래금액 3억원, 요율 0.3%", "lang": "ko", "expect": {"brokerage.price": 300000000, "brokerage.rate": 0.3}},
+    {"text": "Brokerage fee: deal amount 200000000, rate 0.5%", "lang": "en", "expect": {"brokerage.price": 200000000, "brokerage.rate": 0.5}},
+    {"text": "복비 봐줘. 거래금액은 7억원이야", "lang": "ko", "expect": {"brokerage.price": 700000000}},
+    {"text": "Brokerage fee at a rate of 0.6%", "lang": "en", "expect": {"brokerage.rate": 0.6}},
+    {"text": "중개수수료 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Brokerage fee: is VAT added", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

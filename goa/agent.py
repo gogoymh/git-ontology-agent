@@ -17,11 +17,12 @@ import os
 import re
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -69,6 +70,8 @@ class Answer:
     relation: str = ""   # k1..k5 when a follow-up triggered it
     source: str = ""     # branch@sha or main@sha the answer was written from
     commit: str = ""     # commit on the `answers` branch
+    quick: bool = field(default=False, compare=False, repr=False)   # a step that took no time: a screen may leave it out (goa.screen)
+    brief: str = field(default="", compare=False, repr=False)       # the same in one short line, for a screen
 
 
 @dataclass
@@ -97,6 +100,7 @@ class Task:
     failure_reason: str = ""
     held_on: Optional[Tuple[str, str]] = None   # (main_head, branch_head) while its work waits for a value from the user
     corrects: bool = False          # it changes inputs of work already on main
+    step_seconds: float = 0.0       # how long the last step took to work out, without its commit
     synced_main_head: str = ""      # main commit head last synced for cross-branch dependency drift
 
     @property
@@ -706,6 +710,9 @@ class Agent:
             if not text:
                 return []
             self._notices = self._intake_notices(taken)
+            text, shown = pasted.read(self, text)
+            if shown is not None:  # a pasted text asks for nothing, and answers no question either
+                return shown
             if self.pending and "percent" in self.pending:
                 meant = self._clarified_percent(text)
                 if meant is not None:
@@ -916,12 +923,12 @@ class Agent:
             if answered is not None:
                 return answered
         if not open_:
-            rel, conf = self._idle_relation(text)
+            rel, conf = self._idle_relation(pasted.own_words(text))
             if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
                 return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
                                   source_ref="main")]
             return self._begin(text, n, independent=False)
-        target, rel, conf, probed = self._judge(text, open_)
+        target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
         wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
         if rel in ("k1", "k2") and (wrong_id or ambiguous):
@@ -987,6 +994,7 @@ class Agent:
 
         def _run_one(item: Tuple[Task, Optional[str], State, int, str, CancelToken]):
             task, head, state, step_clock, folder, token = item
+            began = time.monotonic()
             try:
                 with cancel_scope(token), oauth.on_progress(lambda p, b=task.branch: self._progress(b, p)):
                     claims = run_with_recovery(
@@ -1002,6 +1010,7 @@ class Agent:
             except BaseException as exc:
                 return task, head, state, None, exc
             finally:
+                task.step_seconds = time.monotonic() - began
                 with self.lock:
                     self._finish_inflight(task.branch, token)
                     left = self._wt_inflight.get(task.n, 1) - 1
@@ -1113,7 +1122,8 @@ class Agent:
                         if step_text and step_norm not in seen_norms:
                             task.last_interim = step_text
                             task.interims.append(step_text)
-                            out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha))
+                            quick = task.step_seconds < screen.QUICK
+                            out.append(self._record_answer("interim", step_text, task.req, "", 1.0, task.branch, sha, extra={"Step": "quick" if quick else "long"}, quick=quick))
                         elif step_text:
                             _log.debug("suppressing duplicate step interim for %s: %s", task.branch, step_text)
                     if stale and any(c.id in stale for c in claims):
@@ -1250,6 +1260,7 @@ class Agent:
                 rel = rel_code if rel_code in NAMES else ""
                 ans_text = (blobs.get(f"{sha}:answer.txt") or "").rstrip("\n")
                 items.append({
+                    **({"quick": True} if tr.get("Step") == "quick" else {}),
                     "type": "answer",
                     "kind": kind,
                     "text": ans_text,
@@ -1328,6 +1339,10 @@ class Agent:
             return self._ask_job({"n": n, "text": text, "target": None, "jobs": [r.skill.name for r in found]})
         if found:
             return self._correct_main(found[0], text, n, independent)
+        if self.llm.offline:
+            talk = opening.answer(self, text, n, self._route(text, self.open_tasks() if independent else ()))
+            if talk is not None:
+                return talk
         return self._start(text, n, independent)[1]
 
     def _tell_values(self, asked: List[Tuple[Skill, Claim]], main: State, n: int, independent: bool) -> Answer:
@@ -1421,7 +1436,7 @@ class Agent:
         made = skill is not None
         skill = skill or self._route(text, self.open_tasks() if independent else ())
         base = self.repo.rev("main")
-        task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(text),
+        task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(pasted.own_words(text)),
                     turn_missions_baseline=count_turn_mission_lines())
         self.repo.branch(task.branch, "main")
         try:
@@ -1464,6 +1479,9 @@ class Agent:
                 state.put(c)
                 if not c.depends_on:  # a value of the new work itself follows nothing
                     state.claims.pop(link_id(c.id), None)
+            name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not made else ""
+            if name:
+                state.put(Claim(shelf.name_id(n), CONSTRAINT, name, task.req, label="작업 이름" if i18n.template_lang(self.lang) == "ko" else "work name", at=self.clock))
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
                 state.put(Claim("progress.held", PROGRESS, " ".join(skill.waiting(state)), task.req, label="held",
                                 at=self.clock))
@@ -1625,6 +1643,8 @@ class Agent:
         hint = None
         probed: Dict[str, List[Claim]] = {}
         owned = settled.owners(self.skills, text)
+        if owned and not {s.name for s in owned} & {t.skill.name for t in open_} and settled.sets_input(text, [(t.skill, self.repo.read_state(t.branch)) for t in open_]):
+            owned = []  # "월급을 300만원으로 바꿔줘" while severance pay is worked out: a condition of it, not a payroll
         pointed = settled.refers_to_open(text)
         # the one skill whose work the message is: what another skill's words read in it is not said to that one
         sole = owned[0] if len(owned) == 1 and not pointed else None
@@ -2006,7 +2026,15 @@ class Agent:
         pos = {c.id: i for i, c in enumerate(state)}
         claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
         # one walk for the whole request: a corrected claim is never invalidated by its sibling
+        held = {c.id: c.value for c in state}
+        ruled = {cid for cid, rs in rules.live(state).items()}
         olds, invalid = state.correct_all(claims)
+        if undo is None and not any(".rule" in c.id for c in claims):
+            say, now = inquiry._Words(self.lang), rules.live(state)
+            for c in claims:
+                if c.id in ruled and not same_value(held.get(c.id), c.value):
+                    self._notices.append(say(f"직접 말씀하신 {c.label or c.id} 값을 규칙보다 먼저 씁니다. 규칙은 이제 적용하지 않습니다.", f"The {c.label or c.id} you gave wins over the rule, which no longer applies.") if c.id not in now else
+                                         say(f"{c.label or c.id} 규칙의 조건에 맞으면 규칙 값이 적용됩니다.", f"When a rule for the {c.label or c.id} applies, its value is used."))
         before = {c.id for c in state if c.status == INVALID}
         gone = [(cid, c) for cid, c in undo.before if c is None or c.value is None] if undo else []
         for cid in [i for i in state.claims if undo and "#" in i]:  # the values it left are history of git only
@@ -2028,12 +2056,15 @@ class Agent:
                     self._notices.append(f"{i18n.josa(label, '은/는')} 이제 {i18n.josa(str(link.prev), '을/를')} 따라가지 않습니다." if i18n.template_lang(self.lang) == "ko"
                                          else f"The {label} no longer follows the {link.prev}.")
         links.settle(state, self.skills)
+        if isinstance(target.skill, SpecSkill) and rules.live(state):
+            self._notices += rules.turned(target.skill, state, held, inquiry._Words(self.lang))
         target.skill = target.skill.on(state)  # an item that came or went changes what the work is made of
         invalid += [c.id for c in state if c.status == INVALID and c.id not in before and c.id not in invalid]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
-        fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value) and not links.fed(c.id)]
-        changed = [(c.label or c.id, old.value, c.value) for c, old in fixed]
+        fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value) and not links.beside(c.id)]
+        named = getattr(target.skill, "shown", lambda _, v: v)   # an option is called what this language calls it
+        changed = [(c.label or c.id, named(c.id, old.value), named(c.id, c.value)) for c, old in fixed]
         # the subject names every claim this commit changed, each with its own values
         parts = [f"{c.id}: add ({_short(c.value)})" if old is None else f"{c.id}: correct ({old.value} → {c.value})"
                  for c, old in zip(claims, olds) if old is None or not same_value(old.value, c.value)]
@@ -2046,7 +2077,7 @@ class Agent:
         if target.skill.owns(text) and any(c.type == ASSUMPTION for c, _ in fixed):
             target.title = target.skill.title(text)
         # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
-        added = [c for c, old in zip(claims, olds) if old is None and not links.fed(c.id)]
+        added = [c for c, old in zip(claims, olds) if old is None and not links.beside(c.id)]
         if added and not fixed:
             _log.debug("correction on %s only adds %s", target.branch, [c.id for c in added])
             return self._supplement_facts(target, state, added, same, invalid)
@@ -2435,13 +2466,13 @@ class Agent:
         for c in merged:
             if c.id.startswith("own.") and not c.corrects:  # a formula is said back when it is made
                 continue
-            if links.fed(c.id) or links.computed(merged, c):  # a link is said when it is made, and what follows it was not said
+            if links.beside(c.id) or links.computed(merged, c):  # a link is said when it is made, and what follows it was not said
                 continue
             if c.status != INVALID and c.from_ in reqs and (
                     c.from_ not in first or c.from_ in fixing and c.type in (CONSTRAINT, ASSUMPTION)) and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
-                prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
+                prov.append((c.label or c.id, next((s.shown(c.id, c.value) for s in self.skills if c.id in getattr(s, "_items", ())), c.value), nth, "changed" if c.corrects else "added"))
         conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
                      for c in merged.held() if c.id in involved or c.id.startswith("worktree.conflict.")]
         noted = self._noted(merged, reqs)
@@ -2473,6 +2504,8 @@ class Agent:
         for t in roots:
             t.finalized = True
             self._notices += limits.broken(self, merged, t.skill, reqs)
+            if isinstance(t.skill, SpecSkill):
+                self._notices += rules.ended(t.skill, base, merged, inquiry._Words(self.lang))
         return facts, ", ".join(sorted(reqs, key=_req_num))
 
     def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:
@@ -2540,7 +2573,8 @@ class Agent:
             task.last_interim = stripped
             if stripped and _norm_text(stripped) not in {_norm_text(t) for t in task.interims}:
                 task.interims.append(stripped)
-        return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra)
+        brief = self.responder.brief(facts) if kind == "interim" and self.llm.offline else ""
+        return self._record_answer(kind, text, req, rel, conf, ref, sha, user_text=user_text, extra=extra, brief=brief)
 
     def _sync_created_missions(self, task: Task, state: State, new_claims: Sequence[Claim] = ()) -> List[Dict[str, Any]]:
         """Sync missions created during `task` from the turn log, state progress claim, and newly committed claims."""
@@ -2564,16 +2598,17 @@ class Agent:
 
     def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
                        ref: str, sha: str, user_text: str = "",
-                       extra: Optional[Dict[str, str]] = None) -> Answer:
+                       extra: Optional[Dict[str, str]] = None, quick: bool = False, brief: str = "") -> Answer:
         source = f"{ref}@{self.repo.short(sha)}"
         if self._notices:
+            brief = " ".join([brief, *self._notices]) if brief else ""
             text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
             user_text=whole(user_text))
-        ans = Answer(kind, text, req, rel, source, commit)
+        ans = Answer(kind, text, req, rel, source, commit, quick, brief)
         self.answers.append(ans)
         _log.info("answer %s from %s: %s", kind, source, text)
         if self.on_answer:

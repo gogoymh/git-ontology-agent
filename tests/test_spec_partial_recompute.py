@@ -33,7 +33,8 @@ def correction(skill, item, current):
     cid, parse = item["id"], item["parse"]
     if parse == "number":
         new = (current * 2 if current else 7) if isinstance(current, (int, float)) else 7
-        tries = [(f"{_n(new)} {kw}", new) for kw in item["keywords"]]
+        near = [new, current / 2, current + 1] if isinstance(current, (int, float)) and not isinstance(current, bool) else [new]
+        tries = [(f"{_n(x)} {kw}", x) for x in near for kw in item["keywords"]]   # twice as much may be past what the input takes
     elif parse == "choice":
         tries = [(o, o) for o in item["options"] if o != current]
     elif parse == "choices":

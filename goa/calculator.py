@@ -96,7 +96,7 @@ def _vat(t: str) -> Optional[Answer]:
     return None
 
 
-_DOWN = r"할인|빼|깎|내리|내려|줄|낮|감|인하|하락|off|less|discount"
+_DOWN = r"할인|떼|공제|제하|빼|깎|내리|내려|줄|낮|감|인하|하락|off|less|discount"
 
 
 def _percent(t: str) -> Optional[Answer]:
@@ -107,7 +107,7 @@ def _percent(t: str) -> Optional[Answer]:
     m = _full(rf"{_HEAD_EN}({_A}){pc} of [₩$]?({_A}){_W}", t)
     if m:
         return _result(t, _amt(m.group(1)) * _amt(m.group(2)) / 100)
-    verbs = (r"(?:할인(?:하면|된 ?가격|한 ?가격|한 ?금액|받으면|가|해서)?|빼면|깎으면|내리면|내려가면|줄이면|줄면|낮추면|감소하면|인하하면|하락하면"
+    verbs = (r"(?:할인(?:하면|된 ?가격|한 ?가격|한 ?금액|받으면|가|해서)?|빼면|떼면|떼고 ?나면|공제하면|제하면|깎으면|내리면|내려가면|줄이면|줄면|낮추면|감소하면|인하하면|하락하면"
              r"|올리면|오르면|올라가면|늘리면|늘면|높이면|증가하면|인상하면|상승하면|더하면|붙이면|추가하면)")
     m = _full(rf"({_A}){_W}\s*(?:에서|에|에다|을|를|이|가|짜리(?:를|에서)?)?\s*({_A}){pc}(?:를|을)?\s*({verbs}){_TAIL_KO}", t)
     if m:
@@ -218,8 +218,10 @@ def _exchange(t: str) -> Optional[Answer]:
                         f"Exchange rates change every day, so I don't assume one. Tell me how many won one {_EN_MONEY[other].rstrip('s')} is, "
                         f"like “{m.group(1)} {_EN_MONEY[a]} in {_EN_MONEY[b]}, rate 1400”.")
     r = _amt(rate.group(2))
-    value = _amt(m.group(1)) * r if b == "원" else _amt(m.group(1)) / r
-    return Answer(f"{_n(value)}{b}입니다. 말씀하신 환율 {_n(r)}원으로 계산했습니다.", f"That is {_n(value)} {_EN_MONEY[b]}, at the rate of {_n(r)} you gave.")
+    hundred = "엔" in (a, b) and r >= 100 and not rate.group(1)   # the rate of the yen is quoted for a hundred of them
+    value = _amt(m.group(1)) * (r / 100 if hundred else r) if b == "원" else _amt(m.group(1)) / (r / 100 if hundred else r)
+    each_ko, each_en = ("100엔에 ", " per 100 yen") if hundred else ("", "")
+    return Answer(f"{_n(value)}{b}입니다. 말씀하신 환율 {each_ko}{_n(r)}원으로 계산했습니다.", f"That is {_n(value)} {_EN_MONEY[b]}, at the rate of {_n(r)}{each_en} you gave.")
 
 
 # unit -> (what it measures, how many of the smallest one it is, its name in an answer)
@@ -354,7 +356,7 @@ _READERS: List[Callable[[str], Optional[Answer]]] = [_dates, _exchange, _units, 
 def answer(text: str, lang: str, readers: Optional[List[Callable[[str], Optional[Answer]]]] = None) -> Optional[str]:
     """The answer to a sum said in full, a sentence that says what is missing, or None when `text` is something else."""
     t = " ".join(text.lower().split()).strip().rstrip("?？.! ")
-    if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|내일|모레|어제|다음 ?주|이번 ?주|지난 ?주|[다이]음 ?달|번 ?달|까지|언제|요일|today|tomorrow|next|this|last|until|till|when").search(t):
+    if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|내일|모레|어제|다음 ?주|이번 ?주|지난 ?주|[다이]음 ?달|번 ?달|까지|언제|요일|roman|로마|아라비아|몇 ?시|now|today|tomorrow|next|this|last|until|till|when").search(t):
         return None
     ko = i18n.template_lang(lang) == "ko"
     asked = t + ("?" if _re(r"[?？]").search(text) else "")

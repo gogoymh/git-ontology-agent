@@ -11,7 +11,7 @@ from .patterns import lazy
 UP, DOWN, ADD, TIMES, PERCENT, RATIO = "up", "down", "add", "times", "percent", "ratio"
 
 _KO_UP = r"늘려|늘리|늘릴|늘렸|늘어|올려|올리|올릴|올렸|높여|높이|높일|인상|증가|더해|키워|키우|오르|오른|올랐|올라|뛰|상승|늘(?=$|면|어|었|[\s?])"
-_KO_DOWN = r"줄여|줄이|줄일|줄였|낮춰|낮추|낮출|내려|내리|내릴|내렸|깎아|깎으|깎을|인하|감소|덜어|떨어|하락|빠지|줄(?=$|면|어|었|[\s?])"
+_KO_DOWN = r"줄여|줄이|줄일|줄였|낮춰|낮추|낮출|내려|내리|내릴|내렸|깎아|깎으|깎을|인하|감소|덜어|떨어|하락|빠지|빼(?= ?(?:줘|주|줄|고|자|야|면|서|도|$|[\s.,!?]))|뺄|뺐|줄(?=$|면|어|었|[\s?])"
 _KO_POINT = r"%\s?p(?![a-z])|%\s?포인트|퍼센트\s?포인트|(?:percentage )?points?(?![a-z])"
 _PERCENT = r"%|퍼센트|프로(?![가-힣]{2})|percent(?![a-z])"
 _KO_AFTER = lazy(rf"\s*(?P<ratio>비율로\s*)?(?:만큼|정도|쯤|씩|을|를|만)?\s*(?:추가로\s*)?(?P<more>더|덜)?\s*"
@@ -21,6 +21,8 @@ _EN_UP = r"rais|increas|ris|go(?:es|ing)? up|went up|bump|grow|extend|add|up(?![
 _EN_DOWN = r"fall|go(?:es|ing)? down|went down|lower|reduc|decreas|cut|drop|shrink|trim|shorten"
 _EN_VERB = lazy(rf"(?<![a-z])(?:(?P<up>{_EN_UP})|(?P<down>{_EN_DOWN}))[a-z]*")
 _EN_MORE = lazy(r"\s*(?:(?P<up>more|extra|additional|higher)|(?P<down>fewer|less|lower))(?![a-z])(?!\s+or\b)")
+_KO_ONE = lazy(r"(?<![가-힣])하나(?=(?:만|씩|를)?\s?(?:더|덜|추가|줄|늘|빼|뺄|올|내려))")
+_TAKE_OFF = lazy(r"\s*off(?![a-z])")
 _KO_TIMES = lazy(r"(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?|두|세|네|다섯|열)\s?배(?=로|만큼|\s|$|[.!?]|늘|올|더|면|이면|가|이|인상|오르|뛰)")
 _KO_N = {"두": 2, "세": 3, "네": 4, "다섯": 5, "열": 10}
 _KO_HALF = lazy(r"(?:절반|(?<![가-힣])반)(?=\s?(?:$|으로|만|만큼|이면|이 ?되|줄|낮|깎|내))")
@@ -65,6 +67,8 @@ def find(t: str, numbers: Sequence[Tuple[int, int, Any]], hits: Sequence[Hit], p
     where it says a name or a unit of an input, `percents` the inputs that are percentages themselves."""
     out: List[Change] = []
     taken: List[Tuple[int, int]] = []
+    if any(not h.unit for h in hits):  # "수량 하나 줄여줘", "하나만 더 추가해줘"
+        numbers = [*numbers, *((m.start(), m.end(), 1) for m in _KO_ONE.finditer(t) if not any(a < m.end() and m.start() < b for a, b, _ in numbers))]
     for pat in (_KO_TIMES, _KO_HALF, _EN_TIMES):
         for m in pat.finditer(t):
             g = m.groupdict()
@@ -131,6 +135,8 @@ def find(t: str, numbers: Sequence[Tuple[int, int, Any]], hits: Sequence[Hit], p
                     or (percent or point) and not re.search(r"\bto\b", clause[verb.end():])
                     or verb.group().startswith("add")):
                 op = ADD if verb.group().startswith("add") else UP if verb.group("up") else DOWN
+            elif not percent and re.search(r"\b(?:take|takes|taking|knock)\s*(?:another )?[₩$]?\s*$", clause) and _TAKE_OFF.match(t, stop):
+                op, stop = DOWN, _TAKE_OFF.match(t, stop).end()
             else:  # "10% 올린" said the other way round: "by 10%" with the verb after it
                 late = re.match(r"\s*(?:increase|raise|cut|decrease|reduction|drop)(?![a-z])", t[stop:]) if percent else None
                 if late:

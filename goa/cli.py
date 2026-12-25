@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, connect, env, i18n, log, mock, oauth, recent, term, theme, tuning
+from . import __version__, connect, env, i18n, log, mock, oauth, recent, screen, term, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .decision import PROVIDERS as DECISIONS
 from .llm import PROVIDERS as LLMS
@@ -192,7 +192,7 @@ def _tuned(agent: Agent, args) -> Agent:
     return agent
 
 
-def _streaming_agent(args, repo: str, lang: str, pause: float = 0.0) -> Agent:
+def _streaming_agent(args, repo: str, lang: str, pause: float = 0.0, verbose: bool = False) -> Agent:
     """Answers print the moment they exist; every work commit updates the live line.
     pause > 0 (demo only): show 'Agent is typing…' for that long before each answer."""
     def on_answer(a: Answer) -> None:
@@ -201,7 +201,7 @@ def _streaming_agent(args, repo: str, lang: str, pause: float = 0.0) -> Agent:
             time.sleep(pause)
         _print_answers([a])
     return Agent(repo, llm=args.llm, decision=args.decision, lang=lang,
-                 on_answer=on_answer, on_step=lambda b, s: _live.show(f"{b} · {s}"),
+                 on_answer=screen.Screen(on_answer, verbose or getattr(args, "verbose", False)), on_step=lambda b, s: _live.show(f"{b} · {s}"),
                  on_progress=lambda b, p: _live.show(f"{b} · {p}" if b else p))
 
 
@@ -238,7 +238,7 @@ def cmd_demo(args) -> int:
     _log.debug("demo delay %.2fs between turns, %.2fs before answers (%s)", delay, delay / 2,
                "--delay/GOA_DEMO_DELAY" if args.delay is not None else "default for tty" if delay else "default, not a tty")
     with _mock(args) as sim:
-        agent = _streaming_agent(args, repo, lang, pause=delay / 2)
+        agent = _streaming_agent(args, repo, lang, pause=delay / 2, verbose=True)  # a demo is about the steps
         sim_tag = " (simulated)" if sim else ""
         print(_c("1", f"Git Ontology Agent · scenario '{args.scenario}' · repo {repo}"))
         if sim:
@@ -473,6 +473,8 @@ def _chat_resume(args, agent: Agent, arg: str) -> Agent:
     recent.remember(row["repo"])
     _say(f"resumed: {row['title'] or row['repo']}")
     for item in nxt.history(limit=REPLAY):
+        if item.get("quick") and not screen.wanted(args.verbose):
+            continue
         if item["type"] == "user":
             _print_user(item["n"], item["text"])
         else:
@@ -569,8 +571,9 @@ def cmd_ask(args) -> int:
     _resolve(args)
     with _mock(args):
         ev = Events(sys.stdout) if args.json else None
+        show = screen.Screen(ev.answer if ev else lambda a: _print_answers([a]), args.verbose)
         agent = Agent(args.repo, llm=args.llm, decision=args.decision, lang=args.lang,
-                      on_answer=ev.answer if ev else lambda a: _print_answers([a]),
+                      on_answer=show,
                       on_step=(lambda b, s: ev.emit("step", branch=b, subject=s)) if ev
                       else lambda b, s: _live.show(f"{b} · {s}"),
                       on_progress=(lambda b, p: ev.emit("progress", branch=b, text=p)) if ev
@@ -602,6 +605,8 @@ def cmd_ask(args) -> int:
             else:
                 print(_c("31", f"error: {e}"), file=sys.stderr)
             return 1
+        finally:
+            show.close()
         _live.clear()
         left = pending(agent)
         if left:  # the run ends on a question: the next `goa ask` message is its reply, so say it last
@@ -620,7 +625,7 @@ def cmd_serve(args) -> int:
         return serve(lambda on_answer, on_step: _tuned(Agent(args.repo, llm=args.llm, decision=args.decision,
                                                              lang=args.lang, on_answer=on_answer, on_step=on_step),
                                                        args),
-                     history_limit=args.history)
+                     history_limit=args.history, verbose=args.verbose)
 
 
 def cmd_mcp(args) -> int:
@@ -1229,6 +1234,8 @@ def main(argv=None) -> int:
                         help="MCP servers JSON file (same format as Claude/Preconquer mcp.json; env GOA_MCP_CONFIG)")
         sp.add_argument("--mock", action="store_true",
                         help="simulate the provider APIs (no key, no network); defaults to anthropic + typesafe")
+        sp.add_argument("--verbose", action="store_true",
+                        help="show the report of every step; without it, steps that take under a second are only in `goa log` (env GOA_VERBOSE)")
 
     u = sub.add_parser("ui", help="the React terminal UI (what bare `goa` opens)")
     common(u, ".goa")

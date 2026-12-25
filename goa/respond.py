@@ -175,6 +175,22 @@ class Responder:
                 _log.warning("LLM answer failed, using template: %s", e)
         return self.template(facts)
 
+    def brief(self, f: Dict[str, Any]) -> str:
+        """A correction in one short line, for a screen: what it was and what it is now. "" for anything else."""
+        if f.get("kind") != "correction" or not f.get("changed") or f.get("refused"):
+            return ""
+        ko = self.t == "ko"
+        rows = [(label, shown(old), shown(new)) for label, old, new in f["changed"]]
+        more = len(rows) - 3
+        if ko:
+            said = ", ".join(f"{i18n.josa(label, '을/를')} {old}에서 {_to(new)}" for label, old, new in rows[:3]) + (f" 등 {len(rows)}가지를" if more > 0 else "") + " 바꿨습니다."
+            said = f"{f['undone']} 요청을 되돌렸습니다. {said}" if f.get("undone") else said
+        else:
+            said = "Changed " + i18n.join([f"{_the(label)} from {old} to {new}" for label, old, new in rows[:3]] + ([f"{more} more"] if more > 0 else []), "en") + "."
+            said = f"I took back your {f['undone']} request. {said}" if f.get("undone") else said
+        new = self._new({"new": [(label, shown(v)) for label, v in f.get("new") or []]}, ko)
+        return " ".join(p for p in (said, self._applied(new, ko) if new else "") if p)
+
     # --- templates ------------------------------------------------------------
     def template(self, f: Dict[str, Any]) -> str:
         ko = self.t == "ko"

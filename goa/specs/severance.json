@@ -1,0 +1,24 @@
+{
+  "name": "severance",
+  "title": {"en": "Severance pay", "ko": "퇴직금"},
+  "triggers": ["severance", "퇴직금"],
+  "inputs": [
+    {"id": "severance.pay", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly pay", "ko": "월급"}, "default": 3000000, "parse": "number", "keywords": ["monthly pay", "monthly salary", "pay", "월급", "월 급여", "월평균 임금", "평균 임금"], "min": 0, "max": 10000000000000},
+    {"id": "severance.years", "type": "Constraint", "label": {"en": "years of service", "ko": "근속 연수"}, "default": 3, "parse": "number", "keywords": ["years of service", "of service", "years", "근속 연수", "근속", "근무 기간", "년"], "min": 0, "max": 60, "convert": {"개월": [1, 12], "months": [1, 12]}}
+  ],
+  "claims": [
+    {"id": "severance.daily", "type": "Finding", "label": {"en": "pay for a day", "ko": "하루 임금"}, "depends_on": ["severance.pay"], "value": {"round": {"div": [{"ref": "severance.pay"}, 30]}}},
+    {"id": "severance.a_year", "type": "Finding", "label": {"en": "pay for each year", "ko": "1년치 퇴직금"}, "depends_on": ["severance.pay"], "value": {"mul": [{"ref": "severance.pay"}, 1]}},
+    {"id": "severance.amount", "type": "Decision", "label": {"en": "severance pay", "ko": "퇴직금 금액"}, "depends_on": ["severance.years", "severance.pay"], "value": {"if": [{"lte": [{"ref": "severance.years"}, 0.999]}, 0, {"round": {"mul": [{"ref": "severance.pay"}, {"ref": "severance.years"}]}}]}},
+    {"id": "severance.half", "type": "Finding", "label": {"en": "six months more", "ko": "6개월 더 일하면"}, "depends_on": ["severance.years", "severance.pay"], "value": {"if": [{"lte": [{"ref": "severance.years"}, 0.499]}, 0, {"round": {"mul": [{"ref": "severance.pay"}, {"sum": [{"ref": "severance.years"}, 0.5]}]}}]}},
+    {"id": "severance.summary", "type": "Decision", "label": {"en": "severance summary", "ko": "퇴직금 요약"}, "depends_on": ["severance.amount", "severance.years"], "value": {"format": {"en": "₩{a} before tax for {y} years; simplified as monthly pay × years, and nothing under one year", "ko": "{y}년 근속에 세전 ₩{a}, 월급 × 근속 연수로 단순 계산했고 1년 미만은 0원"}, "args": {"a": {"ref": "severance.amount"}, "y": {"ref": "severance.years"}}}}
+  ],
+  "examples": [
+    {"text": "퇴직금 계산: 월급 280만원, 근속 4년", "lang": "ko", "expect": {"severance.pay": 2800000, "severance.years": 4}},
+    {"text": "Severance pay: monthly pay 2500000, 6 years of service", "lang": "en", "expect": {"severance.pay": 2500000, "severance.years": 6}},
+    {"text": "근속 8년이면 퇴직금 계산해줘", "lang": "ko", "expect": {"severance.years": 8}},
+    {"text": "Severance for monthly pay of 4000000", "lang": "en", "expect": {"severance.pay": 4000000}},
+    {"text": "내 퇴직금 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Severance: how is it worked out", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

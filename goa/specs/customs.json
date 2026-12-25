@@ -1,0 +1,25 @@
+{
+  "name": "customs",
+  "title": {"en": "Import duty", "ko": "관세"},
+  "triggers": ["import duty", "customs duty", "관세"],
+  "inputs": [
+    {"id": "customs.goods", "currency": "KRW", "type": "Constraint", "label": {"en": "value of the goods", "ko": "물품가"}, "default": 1000000, "parse": "number", "keywords": ["value of the goods", "goods", "물품가", "물품 가격", "과세가격", "물건값"], "min": 0, "max": 10000000000000},
+    {"id": "customs.duty", "unit": "%", "type": "Constraint", "label": {"en": "duty rate (%)", "ko": "관세율(%)"}, "default": 8, "parse": "number", "keywords": ["duty rate", "duty", "관세율"], "min": 0, "max": 1000},
+    {"id": "customs.vat", "unit": "%", "type": "Constraint", "label": {"en": "VAT rate (%)", "ko": "부가세율(%)"}, "default": 10, "parse": "number", "keywords": ["vat rate", "vat", "부가세율", "부가세"], "min": 0, "max": 100}
+  ],
+  "claims": [
+    {"id": "customs.duty_amount", "type": "Finding", "label": {"en": "duty", "ko": "관세액"}, "depends_on": ["customs.goods", "customs.duty"], "value": {"round": {"div": [{"mul": [{"ref": "customs.goods"}, {"ref": "customs.duty"}]}, 100]}}},
+    {"id": "customs.vat_amount", "type": "Finding", "label": {"en": "VAT", "ko": "부가세액"}, "depends_on": ["customs.goods", "customs.duty_amount", "customs.vat"], "value": {"round": {"div": [{"mul": [{"sum": [{"ref": "customs.goods"}, {"ref": "customs.duty_amount"}]}, {"ref": "customs.vat"}]}, 100]}}},
+    {"id": "customs.tax", "type": "Finding", "label": {"en": "tax in all", "ko": "세금 합계"}, "depends_on": ["customs.duty_amount", "customs.vat_amount"], "value": {"sum": [{"ref": "customs.duty_amount"}, {"ref": "customs.vat_amount"}]}},
+    {"id": "customs.total", "type": "Decision", "label": {"en": "total with tax", "ko": "세금 포함 금액"}, "depends_on": ["customs.goods", "customs.tax"], "value": {"sum": [{"ref": "customs.goods"}, {"ref": "customs.tax"}]}},
+    {"id": "customs.summary", "type": "Decision", "label": {"en": "duty summary", "ko": "관세 요약"}, "depends_on": ["customs.duty_amount", "customs.vat_amount", "customs.total"], "value": {"format": {"en": "₩{d} duty and ₩{v} VAT, ₩{t} in all; exemptions are not considered", "ko": "관세 ₩{d}, 부가세 ₩{v}, 합계 ₩{t}, 면세 한도는 반영하지 않음"}, "args": {"d": {"ref": "customs.duty_amount"}, "v": {"ref": "customs.vat_amount"}, "t": {"ref": "customs.total"}}}}
+  ],
+  "examples": [
+    {"text": "관세 계산: 물품가 50만원, 관세율 13%, 부가세율 10%", "lang": "ko", "expect": {"customs.goods": 500000, "customs.duty": 13, "customs.vat": 10}},
+    {"text": "Import duty: goods 2000000, duty rate 5%", "lang": "en", "expect": {"customs.goods": 2000000, "customs.duty": 5}},
+    {"text": "관세 봐줘. 물품가는 70만원이야", "lang": "ko", "expect": {"customs.goods": 700000}},
+    {"text": "Customs duty at a duty rate of 3%", "lang": "en", "expect": {"customs.duty": 3}},
+    {"text": "해외 직구 관세 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Import duty: is there an exemption", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

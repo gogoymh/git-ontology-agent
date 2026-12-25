@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import explain, i18n, links, lists, log, relative, seek, settled, speech
+from . import explain, i18n, links, lists, log, relative, rules, seek, settled, speech
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
@@ -53,7 +53,7 @@ _WHY_ONLY = lazy(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|�
 _COMPARE = lazy(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
 _AT_MOST = lazy(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지|넘기지|미만|초과하지|못 ?넘|\b(?:under|below|within|at most|up to|no more than"
                       r"|not exceed|less than|or less|max(?:imum)? of)\b")
-_AT_LEAST = lazy(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
+_AT_LEAST = lazy(r"이상|(?:최소|적어도)(?=\s*[\d₩])|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
 _HOW_FAR = lazy(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
                       r"|\b(?:max(?:imum)?|min(?:imum)?|most|least|largest|biggest|highest|lowest|smallest)\b|\bwhat\b")
 _GOAL = lazy(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bbrings?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
@@ -392,6 +392,14 @@ def _source(c: Claim, skill: Skill, say: _Words) -> str:
     return say.nth(c.from_)
 
 
+def _by_keyword(t: str, skill: Skill, state: State) -> List[Said]:
+    """An input `t` calls by a word of its own that is no full name: "할인" for "할인율"."""
+    if not isinstance(skill, SpecSkill):
+        return []
+    return [Said(*span, i["id"]) for i in skill.inputs if state.get(i["id"]) is not None for w in skill.called(i["id"])[:4] if not skill.owns(w)
+            for span in [settled._at(w, t)] if span][:1]
+
+
 def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
     formula = explain.asked(t)
@@ -399,7 +407,7 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
         return None
     said = _spoken(t, skill, job.state) if not skill.pending(job.state) else []
     state = _finish(skill, job.state.copy())
-    said = said or _spoken(t, skill, state)
+    said = said or _spoken(t, skill, state) or _by_keyword(t, skill, state)
     ids = list(dict.fromkeys(s.cid for s in said))
     # "단가가 왜 15000원이야?": the value it has is no other subject
     bare = re.sub(r"[₩$]?\d[\d,.]*\s?(?:%|[가-힣]{1,3}?(?=이|인|야|예|으|로|\s|\?|$))?(?:이야|야|이에요|예요|인가요|인지|이죠|으로|로)?", lambda m: " " * len(m.group()), t)
@@ -425,7 +433,10 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
         label = c.label or cid
         value = say.value(skill, cid, c.value)
         deps = [state.get(d) for d in c.depends_on if state.get(d) is not None and state.get(d).status == CONFIRMED]
-        if cid not in skill.produces or not deps:
+        if cid not in skill.produces or not deps:  # what was said, or what a rule or other work gives it
+            if rules.why(skill, state, cid, say):
+                out.append(rules.why(skill, state, cid, say))
+                continue
             link = state.get(link_id(cid))
             if link is not None and link.source_ref:  # "단가가 왜 20500원이야?": the other work it follows
                 out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다. {say.nth(link.from_)}에서 {i18n.josa(str(link.value), '을/를')} 따라가도록 연결한 값입니다.",
@@ -500,6 +511,8 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
         return None
     n = numbers[0]
     before = [s for s in said if s.end <= n.start]
+    if not before and supposes(t) and re.match(r"\s?[가-힣%]{0,3}?(?:이라면|라면|이면|면)(?:은|요)?[\s,]", t[n.end:]) and skill.interpret(_premise(text), "probe", job.state, 0):
+        return None  # "20년이면 월 상환액이 얼마야?": a condition is supposed, and the result asked for comes after it
     if before and before[-1].cid not in skill.produces:
         return None  # "수량이 30이면 합계가 얼마야?": the amount is said of the input
     out = before[-1].cid if before and before[-1] in results else results[0].cid
@@ -751,14 +764,15 @@ def _pieces(repo: Repo, skill: Skill) -> List[Piece]:
     starts: List[Tuple[str, str]] = []   # (request, main before it)
     for sha, parent in reversed(repo.first_parents("main", MAX_COMMITS)):
         opened = _opening(repo, sha, parent)
-        if opened is None or opened[1].get("Corrects") or opened[1].get("Chooses"):
+        if opened is None or opened[1].get("Corrects") or opened[1].get("Chooses") or opened[1].get("Keeps"):
             continue
         request = opened[1].get("Request", "")
         c = repo.read_state(sha).get(request)
         if c is not None and skill.owns(reading(str(c.value or ""))):
             starts.append((request, parent or sha))
     ends = [parent for _, parent in starts[1:]] + ["main"]
-    return [Piece(req, repo.read_state(end)) for (req, _), end in zip(starts, ends)]
+    gone = {c.id for c in repo.read_state("main").of(REQUEST) if c.source_ref.startswith("deleted:")}   # see goa.removal
+    return [Piece(req, repo.read_state(end)) for (req, _), end in zip(starts, ends) if req not in gone]
 
 
 def _opening(repo: Repo, sha: str, parent: Optional[str]) -> Optional[Tuple[str, Dict[str, str]]]:
@@ -842,6 +856,10 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
                 return Reply("value", said, j.ref)
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
+    if own and not among:
+        theirs_ = {s.name for s in settled.about_held(text, [(j.skill, j.state) for j in jobs])}
+        if theirs_:
+            among, own = [j for j in jobs if j.skill.name in theirs_], set()
     if own and supposes(t):  # "만약 택시가 1만원이면 견적 합계는?": the premise is about a value of the other work
         said = _premise(text).lower()
         theirs = [j for j in jobs if j not in among and _names_input(said, j.skill)]

@@ -4,12 +4,13 @@ Each item is one Assumption claim (`todo.<n>_<i>`) whose value is what to do; a 
 (`todo.<n>_<i>.done`) that depends on it, so when it was done, and by which request, is in Git."""
 from __future__ import annotations
 
+import datetime
 import re
 from typing import TYPE_CHECKING, List, Optional
 
-from . import inquiry, log, notes, settled
+from . import i18n, inquiry, lists, log, notes, settled
 from .patterns import lazy
-from .ontology import ASSUMPTION, FINDING, Claim, State
+from .ontology import ASSUMPTION, CONSTRAINT, FINDING, Claim, State
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
@@ -18,26 +19,36 @@ _log = log.get("todo")
 
 PREFIX = "todo."
 MAX_ITEMS = 50
-_WORD = r"(?:할 ?일|투두|to-?do(?:s| list)?|tasks?)"
+_WORD = r"(?:할 ?일|투두|체크 ?리스트|준비물|챙길 ?(?:것|거)|check ?list|packing list|to-?do(?:s| list)?|tasks?)"
 _ADD = lazy(rf"^\W*(?:(?:오늘|내일|이번 ?주|내|my|today['’]?s?)\s*)?(?:새 |추가 )?{_WORD}(?:\s*(?:목록|리스트|추가|list))?\s*[:：]\s*(?P<items>.+)$", re.IGNORECASE | re.DOTALL)
 _ADD_TO = lazy(r"^\W*할 ?일(?: ?목록)?에\s*(?P<items>.+?)(?:을|를|도)?\s*(?:추가|넣어|더해|적어)\s?(?:해)?\s?(?:줘|주세요|둬)?\W*$|^\W*add (?P<en>.+?) to (?:my |the )?(?:to-?do(?: list)?|tasks?)\W*$", re.IGNORECASE)
 _ADD_MORE = lazy(r"^\W*(?P<items>[^\d?？]{2,60}?)(?:을|를|도)?\s*(?:도 )?추가\s?(?:해)?\s?(?:줘|주세요|둬)\W*$|^\W*(?:please )?add (?P<en>[^\d?]{2,60}?)(?: too| please)?\W*$", re.IGNORECASE)
-_LIST = lazy(r"^\W*(?:지금|아직|오늘)?\s*(?:남은|안 ?끝난|못 ?한|해야 ?할|전체|모든|내)?\s*(?:할 ?일|투두)(?: ?목록| ?리스트)?(?:은|는|이|가|을|를)?\s*(?:좀 )?(?:뭐|무엇|뭔|몇|있|남|알려|보여|정리|말해)?[^\d:]{0,14}[?？.!]*\s*$"
-                   r"|^\W*(?:what['’]?s|what is|what are|show(?: me)?|list)\b.*\b(?:to-?dos?(?: list)?|tasks?|left to do)\W*(?:left|remaining|now)?\W*$", re.IGNORECASE)
-_DONE = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를|도|이|가)?\s*(?:다\s*)?(?:끝냈|끝났|완료|했어|했다|했습니다|마쳤|다 ?썼|처리했|보냈)(?:어|다|습니다|음|했어|했습니다|로 표시해 ?줘|처리해 ?줘|해)?(?:요)?\W*$"
-                   r"|^\W*(?:i (?:have )?)?(?:finished|completed|did|done with)\s+(?P<en>.+?)\W*$|^\W*(?P<en2>.+?) (?:is|are) (?:done|finished|complete)\W*$", re.IGNORECASE)
+_LIST = lazy(r"^\W*(?:이제|아직|그럼)?\s*(?:뭐|뭘|무엇|무엇이|뭐가|몇 ?개)\s*(?:가\s*)?(?:더\s*)?(?:남았|남아|안 ?챙겼|빠졌|챙겨야)[가-힣 ]*\W*$|^\W*(?:지금|아직|오늘)?\s*(?:남은|안 ?끝난|못 ?한|해야 ?할|안 ?챙긴|전체|모든|내)?\s*(?:할 ?일|투두|체크 ?리스트|준비물)(?: ?목록| ?리스트)?(?:은|는|이|가|을|를)?\s*(?:좀 )?(?:뭐|무엇|뭔|몇|있|남|알려|보여|정리|말해)?[^\d:]{0,14}[?？.!]*\s*$"
+                   r"|^\W*what (?:is|['’]s) (?:still )?left(?: to (?:pack|do))?\W*$|^\W*(?:what['’]?s|what is|what are|show(?: me)?|list)\b.*\b(?:to-?dos?(?: list)?|tasks?|left to do)\W*(?:left|remaining|now)?\W*$", re.IGNORECASE)
+_DONE = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를|도|이|가)?\s*(?:다\s*)?(?:끝냈|끝났|완료|했어|했다|했습니다|마쳤|다 ?썼|처리했|보냈|챙겼|챙김|넣었|샀)(?:어|다|습니다|음|했어|했습니다|로 표시해 ?줘|처리해 ?줘|해)?(?:요)?\W*$"
+                   r"|^\W*(?:i (?:have )?)?(?:finished|completed|did|done with|packed|bought)\s+(?P<en>.+?)\W*$|^\W*(?P<en2>.+?) (?:is|are) (?:done|finished|complete|packed)\W*$", re.IGNORECASE)
 _NTH = lazy(r"^(\d+)\s?(?:번|번째)(?: ?할 ?일)?$")
 _REOPEN = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를)?\s*(?:아직 ?(?:안 ?끝|못 ?끝|안 ?했)|완료 ?취소|다시 ?(?:열어|해야))[가-힣 ]*\W*$")
 _DROP = lazy(r"^\W*(?:할 ?일(?: ?목록)?에서\s*)?(?P<name>.+?)(?:은|는|을|를)?\s*(?:빼|지워|삭제해|없애)\s?(?:줘|주세요)\W*$")
 
 
+_DUE = lazy(r"^\W*(?P<name>.{2,40}?)(?:은|는|을|를|의)?\s*(?:마감일?은 |기한은 )?(?P<day>\d{4}-\d{2}-\d{2})(?:\s?(?:까지|이|로|으로|에))?\s*(?:까지)?\s*(?:야|이야|예요|이에요|입니다|해야 ?(?:해|돼|합니다)|끝내야 ?(?:해|돼|합니다)|마감|마감이야|(?:마감일?|기한)(?:으로|로)?\s?(?:잡아|정해|바꿔|해)\s?(?:줘|주세요)|바꿔 ?(?:줘|주세요))?\W*$"
+             r"|^\W*(?P<en>.{2,40}?) (?:is |must be done |has to be done )?(?:due|by|due on|due by)(?: on)? (?P<day_en>\d{4}-\d{2}-\d{2})\W*$", re.IGNORECASE)
+_URGENT = lazy(r"(?:제일|가장|먼저|더)\s*(?:급|먼저|빨리|우선|시급)|(?:급한|시급한) ?(?:일|거|것|건)|(?:뭐|무엇|어떤)[가-힣 ]{0,8}(?:먼저|급)|\bmost urgent\b|\bwhat (?:should i do|is due|comes) (?:first|next)\b|\bdue (?:first|next)\b")
+
+
 def _items(state: State) -> List[Claim]:
-    return [c for c in notes.kept(state, PREFIX) if not c.id.endswith(".done")]
+    return [c for c in notes.kept(state, PREFIX) if not c.id.endswith((".done", ".due"))]
 
 
 def _done(state: State, c: Claim) -> Optional[Claim]:
     got = state.get(c.id + ".done")
     return got if got is not None and got.status == "confirmed" else None
+
+
+def _due(state: State, c: Claim) -> str:
+    got = state.get(c.id + ".due")
+    return str(got.value) if got is not None and got.status == "confirmed" else ""
 
 
 def _find(state: State, said: str) -> List[Claim]:
@@ -59,10 +70,35 @@ def _listed(state: State, say: "inquiry._Words", every: bool = False) -> str:
     left = [c for c in items if _done(state, c) is None]
     done = [c for c in items if _done(state, c) is not None]
     out = [say(f"남은 할 일은 {len(left)}개입니다.", f"{len(left)} to do.") if left else say("남은 할 일이 없습니다.", "Nothing is left to do.")]
-    out += [f"{items.index(c) + 1}. {c.value}" for c in left]
+    out += [f"{items.index(c) + 1}. {c.value}" + (say(f" ({_due(state, c)}까지)", f" (due {_due(state, c)})") if _due(state, c) else "") for c in left]
     if done and every:
         out.append(say("끝낸 일: ", "Done: ") + ", ".join(str(c.value) for c in done))
     return "\n".join(out)
+
+
+def _deadlines(a: "Agent", text: str, n: int, state: State, items: List[Claim], say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """When an item has to be done ("보고서 쓰기는 3월 2일까지야"), and which one comes first."""
+    left = [c for c in items if _done(state, c) is None]
+    if _URGENT.search(text.lower()) and len(text) < 60 and inquiry._asks(text.lower()):
+        rows = sorted((_due(state, c), str(c.value)) for c in left if _due(state, c))
+        if not rows:
+            return notes.tell(a, text, n, "todo", say("마감일을 정한 할 일이 없습니다. ‘보고서 쓰기는 3월 2일까지야’처럼 알려 주세요.", "No item has a due date yet. Say one like “write the report is due 2027-03-02”."))
+        first = [name for day, name in rows if day == rows[0][0]]
+        days = (datetime.date.fromisoformat(rows[0][0]) - datetime.date.today()).days
+        when = say(f"{days}일 남음" if days > 0 else "오늘" if days == 0 else f"{-days}일 지남", f"{days} days left" if days > 0 else "today" if days == 0 else f"{-days} days late")
+        return notes.tell(a, text, n, "todo", say(f"가장 급한 일은 {', '.join(first)}입니다. 마감은 {rows[0][0]}({when})입니다.", f"The most urgent is {', '.join(first)}, due {rows[0][0]} ({when})."))
+    m = _DUE.match(lists.dates(text))
+    hits = _find(state, m.group("name") or m.group("en")) if m else []
+    if m is None or len(hits) != 1:
+        return None
+    c, day = hits[0], m.group("day") or m.group("day_en")
+    try:
+        datetime.date.fromisoformat(day)
+    except ValueError:
+        return None
+    made = Claim(c.id + ".due", CONSTRAINT, day, depends_on=[c.id], label=say("마감일", "due"))
+    state.put(made)
+    return notes.keep(a, text, n, "to-dos", say(f"‘{c.value}’ 마감일을 {i18n.josa(day, '으로/로')} 적어 두었습니다. ", f"“{c.value}” is due {day}. ") + _listed(state, say), [made], snap=True)
 
 
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
@@ -91,6 +127,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return notes.tell(a, text, n, "todo", _listed(state, say, re.search(r"전체|모든|목록|리스트|list|all", text, re.IGNORECASE) is not None) if items else say("적어 둔 할 일이 없습니다. ‘할 일: 보고서 쓰기, 메일 보내기’처럼 알려 주세요.", "The to-do list is empty. Add to it with “To do: write the report, send the mail”."))
     if not items or len(text) > 120:
         return None
+    got = _deadlines(a, text, n, state, items, say)
+    if got is not None:
+        return got
     for kind, pat in (("reopen", _REOPEN), ("drop", _DROP), ("done", _DONE)):
         m = pat.match(text)
         if not m:
@@ -102,9 +141,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             return notes.tell(a, text, n, "todo", say(f"할 일이 여럿입니다: {', '.join(str(c.value) for c in hits)}. 하나를 말씀해 주세요.", f"Several match: {', '.join(str(c.value) for c in hits)}. Which one?"))
         c, mark = hits[0], _done(state, hits[0])
         if kind == "drop":
-            drop = [c.id] + ([mark.id] if mark else [])
+            drop = [c.id] + ([mark.id] if mark else []) + ([c.id + ".due"] if _due(state, c) else [])
             notes.put(state, (), drop)
-            return notes.keep(a, text, n, "to-dos", say(f"‘{c.value}’ 항목을 뺐습니다. ", f"Took “{c.value}” off the list. ") + _listed(state, say), drop=drop)
+            return notes.keep(a, text, n, "to-dos", say(f"‘{c.value}’ 항목을 뺐습니다. ", f"Took “{c.value}” off the list. ") + _listed(state, say), drop=drop, snap=True)
         if kind == "reopen":
             if mark is None:
                 return notes.tell(a, text, n, "todo", _listed(state, say))

@@ -1,0 +1,24 @@
+{
+  "name": "uptime",
+  "title": {"en": "Uptime", "ko": "가동률"},
+  "triggers": ["uptime", "availability target", "가동률", "서비스 가용성"],
+  "inputs": [
+    {"id": "uptime.target", "unit": "%", "type": "Constraint", "label": {"en": "target (%)", "ko": "목표 가동률(%)"}, "default": 99.9, "parse": "number", "keywords": ["target", "목표 가동률", "목표"], "min": 0, "max": 100},
+    {"id": "uptime.days", "type": "Constraint", "label": {"en": "period (days)", "ko": "기간(일)"}, "default": 30, "parse": "number", "keywords": ["period", "over", "기간", "일"], "min": 1, "max": 36600, "convert": {"년": [365, 1], "개월": [30, 1]}, "counts": ["일", "days", "day", "일간"]}
+  ],
+  "claims": [
+    {"id": "uptime.minutes", "type": "Finding", "label": {"en": "minutes in the period", "ko": "전체 분"}, "depends_on": ["uptime.days"], "value": {"mul": [{"ref": "uptime.days"}, 1440]}},
+    {"id": "uptime.down", "type": "Decision", "label": {"en": "downtime allowed (minutes)", "ko": "허용 중단 시간(분)"}, "depends_on": ["uptime.minutes", "uptime.target"], "value": {"round": [{"div": [{"mul": [{"ref": "uptime.minutes"}, {"sub": [100, {"ref": "uptime.target"}]}]}, 100]}, 2]}},
+    {"id": "uptime.a_day", "type": "Finding", "label": {"en": "a day (seconds)", "ko": "하루 허용 중단(초)"}, "depends_on": ["uptime.target"], "value": {"round": [{"mul": [{"sub": [100, {"ref": "uptime.target"}]}, 864]}, 2]}},
+    {"id": "uptime.a_year", "type": "Finding", "label": {"en": "a year (hours)", "ko": "1년 허용 중단(시간)"}, "depends_on": ["uptime.target"], "value": {"round": [{"mul": [{"sub": [100, {"ref": "uptime.target"}]}, 87.6]}, 2]}},
+    {"id": "uptime.summary", "type": "Decision", "label": {"en": "uptime summary", "ko": "가동률 요약"}, "depends_on": ["uptime.target", "uptime.days", "uptime.down"], "value": {"format": {"en": "{t}% over {d} days allows {m} minutes down", "ko": "{d}일 동안 {t}%를 지키려면 중단은 {m}분까지"}, "args": {"t": {"ref": "uptime.target"}, "d": {"ref": "uptime.days"}, "m": {"ref": "uptime.down"}}}}
+  ],
+  "examples": [
+    {"text": "가동률 계산: 목표 99.5%, 기간 90일", "lang": "ko", "expect": {"uptime.target": 99.5, "uptime.days": 90}},
+    {"text": "Uptime: target 99.95%, period 365 days", "lang": "en", "expect": {"uptime.target": 99.95, "uptime.days": 365}},
+    {"text": "기간 7일로 가동률 계산해줘", "lang": "ko", "expect": {"uptime.days": 7}},
+    {"text": "Uptime with a target of 99%", "lang": "en", "expect": {"uptime.target": 99}},
+    {"text": "우리 서비스 가동률 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Uptime: how much downtime is that", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

@@ -1,6 +1,7 @@
 {
   "name": "profit",
   "title": {"en": "Profit and loss", "ko": "손익계산"},
+  "unless": ["주식 손익"],
   "triggers": ["profit and loss", "income statement", "p&l", "손익계산", "손익 계산"],
   "inputs": [
     {"id": "profit.revenue", "currency": "KRW", "type": "Constraint", "label": {"en": "revenue", "ko": "매출"}, "default": 10000000, "parse": "number", "keywords": ["revenue", "sales", "매출", "매출액"], "min": 0, "max": 1000000000000},

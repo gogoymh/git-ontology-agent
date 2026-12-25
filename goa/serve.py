@@ -63,7 +63,7 @@ import threading
 from typing import IO, Any, Dict, Iterator, Optional, Set
 
 from .intake import redact, whole
-from . import __version__, log, theme, tuning
+from . import __version__, log, screen, theme, tuning
 from .agent import NAMES, Agent, Answer
 from .skills import workspace
 
@@ -147,10 +147,11 @@ def next_number(agent: Agent, text: str) -> Optional[int]:
 
 
 class Server:
-    def __init__(self, make_agent, inp: IO[str], out: IO[str], history_limit: int = HISTORY_LIMIT):
+    def __init__(self, make_agent, inp: IO[str], out: IO[str], history_limit: int = HISTORY_LIMIT, verbose: bool = False):
         self.ev = Events(out)
         self.inp = inp
-        self.agent: Agent = make_agent(self.ev.answer, lambda b, s: self.ev.emit("step", branch=b, subject=s))
+        self.screen = screen.Screen(self.ev.answer, verbose)
+        self.agent: Agent = make_agent(self.screen, lambda b, s: self.ev.emit("step", branch=b, subject=s))
         if hasattr(self.agent, "on_progress") and self.agent.on_progress is None:
             self.agent.on_progress = lambda b, text: self.ev.emit("progress", branch=b, text=text)
         self.stop = threading.Event()
@@ -173,6 +174,8 @@ class Server:
             return
         before = self.oldest if before is None else before
         items = self.agent.history(limit=limit, before=before) if limit > 0 else []
+        if not self.screen.verbose:
+            items = [i for i in items if not i.pop("quick", False)] or items
         shas = [i["commit"] for i in items if i["type"] == "answer"]
         if shas:
             self.oldest = shas[0]
@@ -710,5 +713,5 @@ class Server:
         return 0
 
 
-def serve(make_agent, inp: IO[str] = None, out: IO[str] = None, history_limit: int = HISTORY_LIMIT) -> int:
-    return Server(make_agent, inp or sys.stdin, out or sys.stdout, history_limit=history_limit).run()
+def serve(make_agent, inp: IO[str] = None, out: IO[str] = None, history_limit: int = HISTORY_LIMIT, verbose: bool = False) -> int:
+    return Server(make_agent, inp or sys.stdin, out or sys.stdout, history_limit=history_limit, verbose=verbose).run()

@@ -1,0 +1,25 @@
+{
+  "name": "capitalgain",
+  "title": {"en": "Capital gain", "ko": "양도 차익"},
+  "triggers": ["capital gain", "capital gains", "양도 차익", "양도차익"],
+  "inputs": [
+    {"id": "capitalgain.bought", "currency": "KRW", "type": "Constraint", "label": {"en": "acquisition price", "ko": "취득가"}, "default": 300000000, "parse": "number", "keywords": ["acquisition price", "acquisition", "buying price", "취득가", "취득 가격", "취득가액"], "min": 0, "max": 10000000000000},
+    {"id": "capitalgain.sold", "currency": "KRW", "type": "Constraint", "label": {"en": "transfer price", "ko": "양도가"}, "default": 400000000, "parse": "number", "keywords": ["transfer price", "sale price", "양도가", "양도 가격", "양도가액"], "min": 0, "max": 10000000000000},
+    {"id": "capitalgain.costs", "currency": "KRW", "type": "Constraint", "label": {"en": "deductible costs", "ko": "필요경비"}, "default": 0, "parse": "number", "keywords": ["deductible costs", "costs", "expenses", "필요경비", "필요 경비", "경비"], "min": 0, "max": 10000000000000}
+  ],
+  "claims": [
+    {"id": "capitalgain.gross", "type": "Finding", "label": {"en": "price difference", "ko": "가격 차이"}, "depends_on": ["capitalgain.sold", "capitalgain.bought"], "value": {"sub": [{"ref": "capitalgain.sold"}, {"ref": "capitalgain.bought"}]}},
+    {"id": "capitalgain.gain", "type": "Decision", "label": {"en": "gain", "ko": "차익"}, "depends_on": ["capitalgain.gross", "capitalgain.costs"], "value": {"sub": [{"ref": "capitalgain.gross"}, {"ref": "capitalgain.costs"}]}},
+    {"id": "capitalgain.rate", "type": "Finding", "label": {"en": "gain on the price paid (%)", "ko": "취득가 대비 차익률(%)"}, "depends_on": ["capitalgain.bought", "capitalgain.gain"], "value": {"if": [{"lte": [{"ref": "capitalgain.bought"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "capitalgain.gain"}, 100]}, {"ref": "capitalgain.bought"}]}, 2]}]}},
+    {"id": "capitalgain.even", "type": "Finding", "label": {"en": "price with no gain", "ko": "차익이 0이 되는 양도가"}, "depends_on": ["capitalgain.bought", "capitalgain.costs"], "value": {"sum": [{"ref": "capitalgain.bought"}, {"ref": "capitalgain.costs"}]}},
+    {"id": "capitalgain.summary", "type": "Decision", "label": {"en": "gain summary", "ko": "양도 차익 요약"}, "depends_on": ["capitalgain.gain", "capitalgain.rate"], "value": {"format": {"en": "₩{g} ({r}%); tax and deductions are not worked out", "ko": "₩{g}({r}%), 공제와 세금은 계산하지 않음"}, "args": {"g": {"ref": "capitalgain.gain"}, "r": {"ref": "capitalgain.rate"}}}}
+  ],
+  "examples": [
+    {"text": "양도 차익 계산: 취득가 2억원, 양도가 3억 5천만원, 필요경비 500만원", "lang": "ko", "expect": {"capitalgain.bought": 200000000, "capitalgain.sold": 350000000, "capitalgain.costs": 5000000}},
+    {"text": "Capital gain: acquisition price 100000000, transfer price 150000000", "lang": "en", "expect": {"capitalgain.bought": 100000000, "capitalgain.sold": 150000000}},
+    {"text": "양도가 6억원이면 양도 차익 계산해줘", "lang": "ko", "expect": {"capitalgain.sold": 600000000}},
+    {"text": "Capital gain with deductible costs of 3000000", "lang": "en", "expect": {"capitalgain.costs": 3000000}},
+    {"text": "아파트 양도 차익 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Capital gain: is tax included", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

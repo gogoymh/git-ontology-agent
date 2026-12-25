@@ -136,7 +136,7 @@ class BackAndForth(unittest.TestCase):
         for lang, ask, thanks in (("ko", "뭘 할 수 있어?", "고마워"), ("en", "What can you do?", "Thanks")):
             talk = Talk(self, lang=lang)
             said = talk.say(ask)
-            self.assertLessEqual(len(said), 900)
+            self.assertLessEqual(len(said), 1200)
             for name in SPECS:
                 self.assertIn(SPECS[name]["title"][lang].lower(), said.lower())
             self.assertNotIn("처리할 수 없" if lang == "ko" else "can't handle", talk.say(thanks))

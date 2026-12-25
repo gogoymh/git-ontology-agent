@@ -17,9 +17,9 @@ from .skills import _QUESTION, _TELL, Skill
 _log = log.get("settled")
 
 # The message says it changes a value, so an unnamed or owned one is a correction and not a request of its own.
-CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아"
+CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가"
                     r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bcut\b|\badd\b"
-                    r"|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
+                    r"|\b(?:take|knock)\b[^.,;]{0,24}\boff\b|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
                     r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
 # "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
 _ONLY_AMOUNT = lazy(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|그거|그건|그것은?|이거|이건|저거|oh|ok|okay|no|sorry|actually|then|make it|that)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
@@ -76,6 +76,18 @@ def owners(skills: Iterable[Skill], text: str) -> List[Skill]:
 
 def _live(state: State) -> List[Claim]:
     return [c for c in state if c.type not in (REQUEST, PROGRESS) and c.status != SUPERSEDED and "#" not in c.id]
+
+
+_OPENING = lazy(r"[:：]|계산(?!된|한|식)|\bcalculat|\bwork out\b")
+
+
+def about_held(text: str, among: Iterable[Tuple[Skill, State]]) -> List[Skill]:
+    """The skills whose work names what `text` is about in full, though a word in it begins other work too: "연장 수당 값이
+    왜 이렇게 나왔어?" of a payslip, "월급을 300만원으로 바꿔줘" of severance pay. A message that opens work is about none."""
+    t = text.lower()
+    if _OPENING.search(t):
+        return []
+    return [s for s, state in among if any(c.id in s.produces and len(c.label) > 2 and _at(c.label.lower(), t) for c in _live(state))]
 
 
 def jobs(skills: Iterable[Skill], state: State) -> List[Skill]:
@@ -148,6 +160,17 @@ def asked_values(text: str, skills: Sequence[Skill], state: State) -> List[Tuple
     return out
 
 
+_NEW_VALUE = lazy(r"(?:으로|로)\s*(?:다시\s*)?(?:바꿔|바꾸|변경|수정|고쳐|정정|올려|내려|낮춰|늘려|줄여)|\b(?:change|update|raise|lower|switch|set)\b.*\bto\b")
+
+
+def sets_input(text: str, among: Iterable[Tuple[Skill, State]]) -> List[Skill]:
+    """The skills an input of whose work `text` calls by its name and gives a new value."""
+    t = text.lower()
+    if not _NEW_VALUE.search(t):
+        return []
+    return [s for s, state in among if any(state.get(c.id) is not None and any(_at(n.lower(), t) for n in s.names(c.id)) for c in s.interpret(text, "probe", state, 0))]
+
+
 def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Reading]:
     """The finished jobs on `state` that `text` changes an input of; more than one when it does not say which."""
     held = jobs(skills, state)
@@ -162,7 +185,7 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
         names = {s.name for s in own}
         if not change or any(another(text, s) for s in own):
             return []  # a request for that work, asked again: all of it is done again
-        held = [s for s in held if s.name in names]
+        held = [s for s in held if s.name in names] or sets_input(text, [(s, state) for s in held])
     out: List[Reading] = []
     for s in held:
         claims = s.interpret(text, "probe", state, 0)

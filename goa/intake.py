@@ -6,6 +6,7 @@ git, but only its first READ_CHARS characters are interpreted: `Message` is that
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import NamedTuple, Optional, Tuple
 
 READ_CHARS = 8000  # characters of a message that are interpreted
@@ -140,6 +141,14 @@ def written(text: str) -> str:
     return _ODD.sub("\ufffd", text) if _ODD.search(text) else text
 
 
+_JAMO = re.compile("[\u1100-\u11ff\ua960-\ua97f\ud7b0-\ud7ff]")
+
+
+def composed(text: str) -> str:
+    """`text` with Hangul written letter by letter (NFD, as macOS file names and some keyboards send it) as syllables."""
+    return unicodedata.normalize("NFC", text) if _JAMO.search(text) else text
+
+
 _FENCED = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _BLANKS = re.compile(r"\s{40,}")
 
@@ -173,8 +182,8 @@ def take(raw: str) -> Taken:
     clean = redact(full)
     redacted = clean != full or getattr(raw, "redacted", False)
     if isinstance(raw, Message):  # taken before, by `Agent.split_intents`
-        return Taken(Message(squeezed(redact(written(str(raw)))).strip(), clean, redacted), redacted, len(squeezed(clean)) > READ_CHARS)
-    read = squeezed(clean)
+        return Taken(Message(squeezed(composed(redact(written(str(raw))))).strip(), clean, redacted), redacted, len(squeezed(clean)) > READ_CHARS)
+    read = squeezed(composed(clean))
     if len(read) <= READ_CHARS:
         return Taken(clean if read == clean else Message(read, clean, redacted), redacted, False)
     return Taken(Message(read[:READ_CHARS].strip(), clean, redacted), redacted, True)

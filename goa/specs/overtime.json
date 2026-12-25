@@ -1,0 +1,25 @@
+{
+  "name": "overtime",
+  "title": {"en": "Overtime pay", "ko": "연장근로수당"},
+  "triggers": ["overtime pay", "연장근로수당", "연장 근로 수당", "연장수당", "연장 수당", "야근 수당", "야근수당"],
+  "inputs": [
+    {"id": "overtime.wage", "currency": "KRW", "type": "Constraint", "label": {"en": "hourly wage", "ko": "시급"}, "default": 10000, "parse": "number", "keywords": ["hourly wage", "hourly pay", "wage", "시급", "통상시급"], "min": 0, "max": 10000000000000},
+    {"id": "overtime.hours", "type": "Constraint", "label": {"en": "overtime hours", "ko": "연장 시간"}, "default": 10, "parse": "number", "keywords": ["overtime hours", "hours", "연장 시간", "연장 근로 시간", "연장", "시간"], "min": 0, "max": 1000},
+    {"id": "overtime.extra", "unit": "%", "type": "Constraint", "label": {"en": "extra (%)", "ko": "가산율(%)"}, "default": 50, "parse": "number", "keywords": ["extra", "premium", "가산율", "가산"], "min": 0, "max": 300}
+  ],
+  "claims": [
+    {"id": "overtime.base", "type": "Finding", "label": {"en": "pay before the extra", "ko": "기본 몫"}, "depends_on": ["overtime.wage", "overtime.hours"], "value": {"round": {"mul": [{"ref": "overtime.wage"}, {"ref": "overtime.hours"}]}}},
+    {"id": "overtime.bonus", "type": "Finding", "label": {"en": "the extra", "ko": "가산 몫"}, "depends_on": ["overtime.base", "overtime.extra"], "value": {"round": {"div": [{"mul": [{"ref": "overtime.base"}, {"ref": "overtime.extra"}]}, 100]}}},
+    {"id": "overtime.amount", "type": "Decision", "label": {"en": "overtime pay", "ko": "수당 금액"}, "depends_on": ["overtime.base", "overtime.bonus"], "value": {"sum": [{"ref": "overtime.base"}, {"ref": "overtime.bonus"}]}},
+    {"id": "overtime.rate", "type": "Finding", "label": {"en": "pay for one overtime hour", "ko": "연장 1시간 수당"}, "depends_on": ["overtime.wage", "overtime.extra"], "value": {"round": {"div": [{"mul": [{"ref": "overtime.wage"}, {"sum": [100, {"ref": "overtime.extra"}]}]}, 100]}}},
+    {"id": "overtime.summary", "type": "Decision", "label": {"en": "overtime summary", "ko": "연장근로수당 요약"}, "depends_on": ["overtime.amount", "overtime.hours", "overtime.rate", "overtime.extra"], "value": {"format": {"en": "₩{a} for {h} hours at ₩{r} each, {e}% extra included", "ko": "{h}시간에 ₩{a}, 가산 {e}%를 더해 시간당 ₩{r}"}, "args": {"a": {"ref": "overtime.amount"}, "h": {"ref": "overtime.hours"}, "r": {"ref": "overtime.rate"}, "e": {"ref": "overtime.extra"}}}}
+  ],
+  "examples": [
+    {"text": "연장근로수당 계산: 시급 11000원, 연장 8시간", "lang": "ko", "expect": {"overtime.wage": 11000, "overtime.hours": 8}},
+    {"text": "Overtime pay: hourly wage 15000, overtime hours 6", "lang": "en", "expect": {"overtime.wage": 15000, "overtime.hours": 6}},
+    {"text": "야근 수당 봐줘. 시급은 13000원이야", "lang": "ko", "expect": {"overtime.wage": 13000}},
+    {"text": "Overtime pay with an extra of 100%", "lang": "en", "expect": {"overtime.extra": 100}},
+    {"text": "이번 달 연장수당 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Overtime pay: what is the extra", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}
