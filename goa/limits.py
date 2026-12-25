@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Sequence, Tup
 
 from . import i18n, inquiry, log, notes, seek, settled
 from .intake import Message, whole
-from .ontology import CONFIRMED, CONSTRAINT, Claim, State
+from .ontology import CONFIRMED, CONSTRAINT, DECISION, FINDING, Claim, State
 from .specskill import SpecSkill, _tokens
 
 if TYPE_CHECKING:
@@ -45,19 +45,28 @@ _ANYWAY = re.compile(r"^\W*(?:네|응|아니|괜찮아|상관 ?없어|알아|ok|
                      r"|^\W*(?:yes|ok|okay|no)?[\s,]*(?:please )?(?:change|do|apply|make|go ahead)(?: (?:it|that|the change|ahead|so))*\s*(?:anyway|regardless|nevertheless|still)?\W*$")
 
 
+def amount_in(value: Any) -> Any:
+    """The one amount of a value: a number, or the number a model wrote as text ("₩440,000"). None: there is none, or more."""
+    if inquiry._number(value):
+        return value
+    found = [x.value for x in _tokens(value.lower()) if x.value is not None] if isinstance(value, str) and len(value) <= 80 else []
+    return found[0] if len(found) == 1 else None
+
+
 class Limit(NamedTuple):
     target: str
     op: str
     bound: Any
 
     def holds(self, value: Any) -> bool:
-        if not inquiry._number(value):
+        value = amount_in(value)
+        if value is None:
             return True
         return {"<=": value <= self.bound, "<": value < self.bound, ">=": value >= self.bound, ">": value > self.bound}[self.op]
 
     def off(self, value: Any) -> float:
         """How far `value` is past the bound."""
-        return 0 if self.holds(value) else abs(value - self.bound)
+        return 0 if self.holds(value) else abs(amount_in(value) - self.bound)
 
     @property
     def upper(self) -> bool:
@@ -175,7 +184,7 @@ def _set(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim,
         return None
     first = _target(a, t, len(t))
     if first is None:
-        return None
+        return _set_on_words(a, text, n, main, held, numbers, say)
     named = inquiry._spoken(t, first[0].skill, first[0].state)
     numbers = [x for x in numbers if not any(s.start <= x.start < s.end for s in named)]
     if len(numbers) != 1:
@@ -199,6 +208,26 @@ def _set(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim,
                        f"I noted the limit: {shown}. It is {say.exact(job.skill, cid, now)} now, which breaks the limit already. No value was changed.")
     if other is not None:
         said += say(f" 앞서 정한 {_show(a, job.state, other, say)} 조건과 함께 지킬 수는 없습니다.", f" It cannot hold together with the earlier limit: {_show(a, job.state, other, say)}.")
+    return notes.keep(a, text, n, "limits", said, [claim])
+
+
+def _set_on_words(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim, Limit]], numbers: Sequence[Any], say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """With a model connected: a limit on a finished value it wrote, called by its label. The model reads the limit with the
+    rest of the state, and a result that breaks it says so (see `broken`)."""
+    t = text.lower()
+    if a.llm.offline or a.open_tasks() or len(numbers) != 1:
+        return None
+    hits = [c for c in main if c.type in (FINDING, DECISION) and c.status == CONFIRMED and "#" not in c.id and " " not in c.id
+            and amount_in(c.value) is not None and settled._at((c.label or c.id).lower(), t)]
+    if len(hits) != 1:
+        return None
+    x = Limit(hits[0].id, _op(t), numbers[0].value)
+    old = next((c for c, y in held if y.target == x.target and y.upper == x.upper), None)
+    claim = Claim(old.id if old is not None else f"{PREFIX}{n}", CONSTRAINT, f"{x.target} {x.op} {x.bound}", label=say("한도", "limit"))
+    shown = _show(a, main, x, say)
+    said = say(f"{shown} 조건을 지키겠습니다. 지금은 {hits[0].value}입니다.", f"I'll keep the {shown}. It is {hits[0].value} now.") if x.holds(hits[0].value) else \
+        say(f"{shown} 조건을 기억했습니다. 지금 값 {i18n.josa(str(hits[0].value), '은/는')} 이미 이 한도를 어긴 상태입니다. 값은 바꾸지 않았습니다.",
+            f"I noted the limit: {shown}. It is {hits[0].value} now, which breaks the limit already. No value was changed.")
     return notes.keep(a, text, n, "limits", said, [claim])
 
 
@@ -295,8 +324,8 @@ def _anyway(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         a.over_limit = False
 
 
-def broken(a: "Agent", state: State, skill: Any) -> List[str]:
-    """What finished work of `skill` breaks, for its final answer."""
+def broken(a: "Agent", state: State, skill: Any, requests: Sequence[str]) -> List[str]:
+    """What finished work of `skill` breaks, for the final answer to `requests`."""
     say = inquiry._Words(a.lang)
     return [say(f"{_show(a, state, x, say)} 한도를 어긴 상태입니다.", f"This breaks the limit: {_show(a, state, x, say)}.")
-            for _, x in kept(state) if state.get(x.target) is not None and not x.holds(state.get(x.target).value) and skill.names(x.target)]
+            for _, x in kept(state) if state.get(x.target) is not None and not x.holds(state.get(x.target).value) and (skill.names(x.target) or not a.llm.offline and state.get(x.target).from_ in requests)]

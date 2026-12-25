@@ -766,8 +766,13 @@ class CalendarSkill(Skill):
     name = "calendar"
     produces = ("meeting.tomorrow",)
 
+    # what a meeting leaves behind, where it is, and meetings of other days: the demo calendar holds none of it
+    _OTHER = re.compile(r"회의(?:록|실|자료)|회의 ?(?:내용|결과|참석자)|미팅 ?(?:노트|내용|결과)|(?:지난|저번|어제|그제|모레|다음 ?주|다음 ?달|이번 ?달)[^.?!]{0,12}(?:회의|미팅)"
+                        r"|\bmeeting (?:room|notes?|minutes|summary)\b|\b(?:last|yesterday|next (?:week|month))\b[^.?!]{0,20}\bmeeting\b|\bmeeting\b[^.?!]{0,20}\b(?:yesterday|last week|next week)\b")
+
     def owns(self, text):
-        return bool(re.search(r"회의|미팅|meeting|calendar|캘린더", text.lower()))
+        t = text.lower()
+        return bool(re.search(r"회의|미팅|meeting|calendar|캘린더", t)) and not self._OTHER.search(t)
 
     def mentions(self, text):
         return self.owns(text)

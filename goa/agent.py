@@ -2441,7 +2441,7 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-            self._notices += limits.broken(self, merged, t.skill)
+            self._notices += limits.broken(self, merged, t.skill, reqs)
         return facts, ", ".join(sorted(reqs, key=_req_num))
 
     def _final(self, roots: List[Task], merged: State, sha: str) -> Answer:
