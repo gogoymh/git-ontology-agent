@@ -1,0 +1,26 @@
+{
+  "name": "admix",
+  "title": {"en": "Ad budget split", "ko": "광고 예산 배분"},
+  "triggers": ["ad budget split", "media mix", "split the ad budget", "광고 예산 배분", "광고비 배분", "매체 배분"],
+  "inputs": [
+    {"id": "admix.budget", "type": "Constraint", "label": {"en": "total ad budget", "ko": "총 광고비"}, "default": 10000000, "parse": "number", "keywords": ["budget", "won", "총액", "원"], "min": 0, "max": 1000000000000},
+    {"id": "admix.reserve", "type": "Constraint", "label": {"en": "reserve (%)", "ko": "예비비(%)"}, "default": 10, "parse": "number", "keywords": ["reserve", "%", "예비비"], "min": 0, "max": 100},
+    {"id": "admix.goal", "type": "Assumption", "label": {"en": "goal", "ko": "광고 목표"}, "default": "Sales", "parse": "choice", "options": ["Sales", "Awareness", "Retention"]}
+  ],
+  "claims": [
+    {"id": "admix.held", "type": "Finding", "label": {"en": "held back", "ko": "예비 금액"}, "depends_on": ["admix.budget", "admix.reserve"], "value": {"round": {"mul": [{"ref": "admix.budget"}, {"ref": "admix.reserve"}, 0.01]}}},
+    {"id": "admix.spend", "type": "Finding", "label": {"en": "spend", "ko": "집행 금액"}, "depends_on": ["admix.budget", "admix.held"], "value": {"sub": [{"ref": "admix.budget"}, {"ref": "admix.held"}]}},
+    {"id": "admix.search", "type": "Finding", "label": {"en": "search ads", "ko": "검색 광고"}, "depends_on": ["admix.spend", "admix.goal"], "value": {"round": {"mul": [{"ref": "admix.spend"}, {"lookup": {"ref": "admix.goal"}, "table": {"Sales": 0.6, "Awareness": 0.2, "Retention": 0.3}, "default": 0.4}]}}},
+    {"id": "admix.video", "type": "Finding", "label": {"en": "video ads", "ko": "영상 광고"}, "depends_on": ["admix.spend", "admix.goal"], "value": {"round": {"mul": [{"ref": "admix.spend"}, {"lookup": {"ref": "admix.goal"}, "table": {"Sales": 0.1, "Awareness": 0.6, "Retention": 0.2}, "default": 0.3}]}}},
+    {"id": "admix.social", "type": "Finding", "label": {"en": "social ads", "ko": "소셜 광고"}, "depends_on": ["admix.spend", "admix.search", "admix.video"], "value": {"sub": [{"ref": "admix.spend"}, {"sum": [{"ref": "admix.search"}, {"ref": "admix.video"}]}]}},
+    {"id": "admix.plan", "type": "Decision", "label": {"en": "split", "ko": "배분안"}, "depends_on": ["admix.search", "admix.video", "admix.social", "admix.goal"], "value": {"format": "₩{a} search, ₩{b} video, ₩{c} social for {g}", "args": {"a": {"ref": "admix.search"}, "b": {"ref": "admix.video"}, "c": {"ref": "admix.social"}, "g": {"ref": "admix.goal"}}}}
+  ],
+  "examples": [
+    {"text": "광고비 배분: 총액 2000만원, 예비비 5%", "lang": "ko", "expect": {"admix.budget": 20000000, "admix.reserve": 5}},
+    {"text": "Media mix with a budget of 8,000,000 won and 15% reserve", "lang": "en", "expect": {"admix.budget": 8000000, "admix.reserve": 15}},
+    {"text": "Awareness 중심으로 매체 배분해줘", "lang": "ko", "expect": {"admix.goal": "Awareness"}},
+    {"text": "Split the ad budget for Retention", "lang": "en", "expect": {"admix.goal": "Retention"}},
+    {"text": "광고비 배분 다시 해줘", "lang": "ko", "expect": {}},
+    {"text": "Media mix: more video ads", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

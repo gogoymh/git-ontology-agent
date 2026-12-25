@@ -5,7 +5,8 @@
 # Ran from the Preconquer workflow 'Main into preconquer' until it was removed (GOA-108); run it by hand in the project
 # folder, whatever branch that folder has checked out:
 #
-#   git show preconquer-gogoymh:scripts/main_to_work.sh | WORK_BRANCH=preconquer-gogoymh sh
+#   branch="${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}"
+#   git show "$branch:scripts/main_to_work.sh" | WORK_BRANCH="$branch" sh
 #
 # One run:
 #   1. fetches main and the work branch from the remote. No git folder, no remote, or no main there: says why and
@@ -23,10 +24,11 @@
 #      run tries again. Then pushes the result to the remote work branch, never forced.
 # Every line said also goes to the Preconquer log ($PRECONQUER_HOME, else ~/.preconquer, logs/preconquer.log).
 # Status 1 only when git or the remote fails.
-# Usage: [WORK_BRANCH=preconquer-gogoymh] [MAIN_BRANCH=main] sh main_to_work.sh [remote]
+# Usage: [WORK_BRANCH=<branch>] [MAIN_BRANCH=main] sh main_to_work.sh [remote]
 set -u
 REMOTE="${1:-origin}"
-WORK="${WORK_BRANCH:-preconquer-gogoymh}"
+# The work branch is the app's to name: Preconquer passes it to a routine and keeps it in the git config.
+WORK="${WORK_BRANCH:-${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}}"
 MAIN="${MAIN_BRANCH:-main}"
 LOGS="${PRECONQUER_HOME:-$HOME/.preconquer}/logs"
 say() {
@@ -53,6 +55,7 @@ fi
 export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-60}"
 
 COMMON=$(git rev-parse --git-common-dir 2>/dev/null) || idle "$(pwd) is not a git folder"
+[ -n "$WORK" ] || idle "no work branch: neither WORK_BRANCH, PRECONQUER_WORK_BRANCH nor git config preconquer.workBranch names one"
 git remote get-url "$REMOTE" >/dev/null 2>&1 || idle "no remote '$REMOTE' in $(pwd)"
 # Fetch straight away: only a failed fetch asks the remote (one more round trip) whether a branch is missing there,
 # which ends the run quietly, or the remote cannot be reached.

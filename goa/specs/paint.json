@@ -1,0 +1,25 @@
+{
+  "name": "paint",
+  "title": {"en": "Room painting", "ko": "페인트 작업"},
+  "triggers": ["paint job", "room painting", "repaint", "페인트", "도색"],
+  "inputs": [
+    {"id": "paint.area", "type": "Constraint", "label": {"en": "wall area (m²)", "ko": "벽 면적(㎡)"}, "default": 60, "parse": "number", "keywords": ["m2", "m²", "square meters", "면적", "㎡"], "min": 1, "max": 1000000},
+    {"id": "paint.coats", "type": "Constraint", "label": {"en": "coats", "ko": "도장 횟수"}, "default": 2, "parse": "number", "keywords": ["coats", "coat", "회"], "min": 1, "max": 10},
+    {"id": "paint.can_price", "type": "Constraint", "label": {"en": "price per can", "ko": "통당 가격"}, "default": 45000, "parse": "number", "keywords": ["per can", "won", "가격", "원"], "min": 0, "max": 100000000}
+  ],
+  "claims": [
+    {"id": "paint.litres", "type": "Finding", "label": {"en": "paint needed (L)", "ko": "필요 페인트(L)"}, "depends_on": ["paint.area", "paint.coats"], "value": {"round": [{"div": [{"mul": [{"ref": "paint.area"}, {"ref": "paint.coats"}]}, 10]}, 1]}},
+    {"id": "paint.cans", "type": "Finding", "label": {"en": "cans", "ko": "페인트 통 수"}, "depends_on": ["paint.litres"], "value": {"ceil": {"div": [{"ref": "paint.litres"}, 4]}}},
+    {"id": "paint.materials", "type": "Finding", "label": {"en": "materials cost", "ko": "재료비"}, "depends_on": ["paint.cans", "paint.can_price"], "value": {"mul": [{"ref": "paint.cans"}, {"ref": "paint.can_price"}]}},
+    {"id": "paint.days", "type": "Finding", "label": {"en": "working days", "ko": "작업 일수"}, "depends_on": ["paint.area", "paint.coats"], "value": {"ceil": {"div": [{"mul": [{"ref": "paint.area"}, {"ref": "paint.coats"}]}, 80]}}},
+    {"id": "paint.plan", "type": "Decision", "label": {"en": "painting plan", "ko": "도색 계획"}, "depends_on": ["paint.cans", "paint.days", "paint.materials"], "value": {"format": "{c} cans over {d} day(s), ₩{m} in paint", "args": {"c": {"ref": "paint.cans"}, "d": {"ref": "paint.days"}, "m": {"ref": "paint.materials"}}}}
+  ],
+  "examples": [
+    {"text": "페인트 작업: 면적 85, 3회", "lang": "ko", "expect": {"paint.area": 85, "paint.coats": 3}},
+    {"text": "Paint job for 120 square meters with 2 coats", "lang": "en", "expect": {"paint.area": 120, "paint.coats": 2}},
+    {"text": "도색 통 가격 5만원", "lang": "ko", "expect": {"paint.can_price": 50000}},
+    {"text": "Repaint with 1 coat", "lang": "en", "expect": {"paint.coats": 1}},
+    {"text": "페인트칠 준비해줘", "lang": "ko", "expect": {}},
+    {"text": "Room painting: fewer working days", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

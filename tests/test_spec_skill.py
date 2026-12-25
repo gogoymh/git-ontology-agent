@@ -159,8 +159,8 @@ class Specs(Base):
                                                r"'event.headcount'"):
             load_spec(self.write(self.tmp, "missing.json", missing))
         unknown = self.valid()
-        unknown["claims"][2]["value"] = {"pow": [{"ref": "event.guests"}, 2]}
-        with self.assertRaisesRegex(SpecError, r"spec op.json: claim catering.cost: unknown operation 'pow'"):
+        unknown["claims"][2]["value"] = {"sqrt": {"ref": "event.guests"}}
+        with self.assertRaisesRegex(SpecError, r"spec op.json: claim catering.cost: unknown operation 'sqrt'"):
             load_spec(self.write(self.tmp, "op.json", unknown))
 
     def test_other_mistakes_are_refused_too(self):

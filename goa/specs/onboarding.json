@@ -27,7 +27,9 @@
     "licenses",
     "좌석",
     "라이선스"
-   ]
+   ],
+   "min": 1,
+   "max": 1000000
   },
   {
    "id": "onboarding.sessions",
@@ -43,7 +45,9 @@
     "session",
     "trainings",
     "세션"
-   ]
+   ],
+   "min": 0,
+   "max": 1000
   },
   {
    "id": "onboarding.plan",

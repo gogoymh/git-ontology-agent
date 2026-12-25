@@ -1,4 +1,5 @@
 """Offline graph and stale-result regressions."""
+import json
 import random
 import unittest
 from tempfile import TemporaryDirectory
@@ -591,7 +592,8 @@ class GraphTests(unittest.TestCase):
             for v2 in empties + [{}, {"k": [1, 2]}, [1, 3], "Busan", 1, True]:
                 c1 = Claim("x.1", FINDING, value=v1, prev=v1, from_="req.1", depends_on=["a"], at=2)
                 c2 = Claim("x.1", FINDING, value=v2, prev=v2, from_="req.1", depends_on=["a"], at=2)
-                self.assertEqual(c1.same(c2), c1.to_dict() == c2.to_dict(), (v1, v2))
+                # as stored: Python calls 0 and False equal, state.yaml does not
+                self.assertEqual(c1.same(c2), json.dumps(c1.to_dict()) == json.dumps(c2.to_dict()), (v1, v2))
         c_self = Claim("x.self", DECISION, {"items": [1, 2, 3]})
         self.assertTrue(c_self.same(c_self))
         self.assertFalse(c_self.same(None))

@@ -1,0 +1,26 @@
+{
+  "name": "homemove",
+  "title": {"en": "Household move", "ko": "가정 이사"},
+  "triggers": ["household move", "home move", "moving house", "move house", "이삿짐센터", "포장이사", "가정 이사"],
+  "inputs": [
+    {"id": "homemove.boxes", "type": "Constraint", "label": {"en": "boxes", "ko": "박스 수"}, "default": 60, "parse": "number", "keywords": ["boxes", "box", "박스", "개"], "min": 0, "max": 5000},
+    {"id": "homemove.distance", "type": "Constraint", "label": {"en": "distance (km)", "ko": "이동 거리(km)"}, "default": 20, "parse": "number", "keywords": ["km", "kilometers", "킬로"], "min": 0, "max": 1000},
+    {"id": "homemove.floor", "type": "Constraint", "label": {"en": "floor", "ko": "층수"}, "default": 3, "parse": "number", "keywords": ["floor", "층"], "min": 1, "max": 100}
+  ],
+  "claims": [
+    {"id": "homemove.trucks", "type": "Finding", "label": {"en": "trucks", "ko": "트럭 대수"}, "depends_on": ["homemove.boxes"], "value": {"max": [1, {"ceil": {"div": [{"ref": "homemove.boxes"}, 80]}}]}},
+    {"id": "homemove.crew", "type": "Finding", "label": {"en": "crew", "ko": "작업 인원"}, "depends_on": ["homemove.trucks"], "value": {"mul": [{"ref": "homemove.trucks"}, 3]}},
+    {"id": "homemove.ladder", "type": "Finding", "label": {"en": "ladder truck fee", "ko": "사다리차 비용"}, "depends_on": ["homemove.floor"], "value": {"if": [{"gte": [{"ref": "homemove.floor"}, 3]}, 150000, 0]}},
+    {"id": "homemove.transport", "type": "Finding", "label": {"en": "transport cost", "ko": "운송비"}, "depends_on": ["homemove.trucks", "homemove.distance"], "value": {"mul": [{"ref": "homemove.trucks"}, {"sum": [400000, {"mul": [{"ref": "homemove.distance"}, 2000]}]}]}},
+    {"id": "homemove.total", "type": "Decision", "label": {"en": "moving cost", "ko": "이사 비용"}, "depends_on": ["homemove.transport", "homemove.ladder"], "value": {"sum": [{"ref": "homemove.transport"}, {"ref": "homemove.ladder"}]}},
+    {"id": "homemove.plan", "type": "Decision", "label": {"en": "moving plan", "ko": "이사 계획"}, "depends_on": ["homemove.trucks", "homemove.crew", "homemove.total"], "value": {"format": "{t} truck(s) with {c} movers, ₩{m}", "args": {"t": {"ref": "homemove.trucks"}, "c": {"ref": "homemove.crew"}, "m": {"ref": "homemove.total"}}}}
+  ],
+  "examples": [
+    {"text": "포장이사 준비: 박스 100개, 12km", "lang": "ko", "expect": {"homemove.boxes": 100, "homemove.distance": 12}},
+    {"text": "Household move with 90 boxes over 35 km", "lang": "en", "expect": {"homemove.boxes": 90, "homemove.distance": 35}},
+    {"text": "가정 이사 5층이야", "lang": "ko", "expect": {"homemove.floor": 5}},
+    {"text": "Moving house, 40 boxes", "lang": "en", "expect": {"homemove.boxes": 40}},
+    {"text": "포장이사 알아봐줘", "lang": "ko", "expect": {}},
+    {"text": "Household move: skip the ladder truck fee", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

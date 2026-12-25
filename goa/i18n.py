@@ -83,6 +83,16 @@ def money(won: int, lang: str) -> str:
     return f"₩{won:,}"
 
 
+def number(v) -> str:
+    """A number as an answer shows it: thousands commas, and at most two decimals (four digits below 1)."""
+    if isinstance(v, int):
+        return f"{v:,}"
+    if not abs(v) < float("inf"):  # never shown: a result that is not finite is not confirmed
+        return "?"
+    text = f"{v:,.2f}" if abs(v) >= 1 else f"{v:.4f}"
+    return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
+
+
 def join(items, lang: str) -> str:
     items = list(items)
     if lang == "ko" or len(items) < 2:

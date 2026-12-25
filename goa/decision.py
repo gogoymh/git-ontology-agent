@@ -358,7 +358,7 @@ def _stopped(text: str, names: Iterable[str] = ()) -> Optional[int]:
 
     `names` are the open requests in their own words. One that is itself about stopping something
     ("cancel my hotel booking") is not named by saying those words again."""
-    text = text.lower()
+    text = re.sub(r"(?<![\w/])req[./](?=[0-9])", "r", text.lower())  # "req/1" and "R1" are one name
     if re.search(_STOP_CLAUSE, text):
         return -1
     for i, name in enumerate(names):
@@ -546,6 +546,11 @@ def picked(text: str, first: Any, second: Any) -> int:
     return 0
 
 
+def is_reply_word(text: str) -> bool:
+    """Whether a message says yes, or asks for it to be kept apart, the way a reply to a question does."""
+    return bool(re.search(_SEPARATE, text.lower()) or re.search(_YES, text.lower()))
+
+
 class LocalDecision(DecisionModel):
     """Keyword + ontology-hint heuristic. Deterministic, offline, and good enough for demos/tests."""
     name = "local/heuristic"
@@ -570,6 +575,10 @@ class LocalDecision(DecisionModel):
                 elif re.search(_IDLE_PROGRESS if idle else _PROGRESS, text) and (
                         idle or not asks or _about_work(text, names)):
                     k, c = "k5", 0.96
+                elif st.get("other_work") == "new":
+                    k, c = "k3", 0.95  # another skill's work, or another piece of the same: never a change to this one
+                elif st.get("other_work") == "unsure":
+                    k, c = ("k2" if "Assumption" in touches else "k1") if touches else "k3", 0.5
                 elif asks and not touches:
                     k, c = "k3", 0.9  # it changes nothing the open request holds: answered on its own
                 elif re.search(_CORRECT, text) or "Assumption" in touches:

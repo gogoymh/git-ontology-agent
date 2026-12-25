@@ -4,11 +4,11 @@
   "triggers": ["event", "workshop", "offsite", "행사", "워크숍"],
   "inputs": [
     {"id": "event.guests", "type": "Constraint", "label": {"en": "guests", "ko": "참석 인원"}, "default": 40,
-     "parse": "number", "keywords": ["guests", "guest", "people", "attendees", "명", "인원"]},
+     "parse": "number", "keywords": ["guests", "guest", "people", "attendees", "명", "인원"], "min": 1, "max": 100000},
     {"id": "event.venue", "type": "Assumption", "label": {"en": "venue", "ko": "장소"}, "default": "Hall A",
      "parse": "choice", "options": ["Hall A", "Rooftop", "Online"]},
     {"id": "event.budget", "type": "Constraint", "label": {"en": "budget", "ko": "예산"}, "default": 3000000,
-     "parse": "number", "keywords": ["budget", "won", "예산", "원"]}
+     "parse": "number", "keywords": ["budget", "won", "예산", "원"], "min": 0, "max": 1000000000000}
   ],
   "claims": [
     {"id": "venue.capacity", "type": "Finding", "label": {"en": "venue capacity", "ko": "수용 인원"},

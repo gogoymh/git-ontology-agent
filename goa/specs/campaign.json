@@ -24,7 +24,9 @@
     "won",
     "예산",
     "원"
-   ]
+   ],
+   "min": 0,
+   "max": 1000000000000
   },
   {
    "id": "campaign.weeks",
@@ -39,7 +41,9 @@
     "weeks",
     "week",
     "주"
-   ]
+   ],
+   "min": 1,
+   "max": 104
   },
   {
    "id": "campaign.channel",

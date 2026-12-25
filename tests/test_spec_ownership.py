@@ -16,7 +16,7 @@ class SpecOwnership(unittest.TestCase):
         self.others = [TripSkill("en"), CalendarSkill("en")]
 
     def test_each_example_is_owned_by_its_spec_only(self):
-        self.assertGreaterEqual(len(self.specs), 10)
+        self.assertGreaterEqual(len(self.specs), 20)
         for spec in self.specs:
             examples = spec.spec.get("examples", [])
             self.assertGreaterEqual(len(examples), 6, spec.name)

@@ -1,0 +1,25 @@
+{
+  "name": "bus",
+  "title": {"en": "Bus charter", "ko": "버스 배차"},
+  "triggers": ["bus charter", "charter bus", "shuttle bus", "버스 배차", "버스 대절", "전세버스", "셔틀버스"],
+  "inputs": [
+    {"id": "bus.riders", "type": "Constraint", "label": {"en": "riders", "ko": "탑승 인원"}, "default": 61, "parse": "number", "keywords": ["riders", "passengers", "people", "명"], "min": 1, "max": 100000},
+    {"id": "bus.seats", "type": "Constraint", "label": {"en": "seats per bus", "ko": "버스 좌석"}, "default": 45, "parse": "number", "keywords": ["seats", "seater", "인승"], "min": 1, "max": 100},
+    {"id": "bus.fare", "type": "Constraint", "label": {"en": "fare per bus", "ko": "대당 요금"}, "default": 600000, "parse": "number", "keywords": ["fare", "won", "요금", "원"], "min": 0, "max": 1000000000}
+  ],
+  "claims": [
+    {"id": "bus.count", "type": "Finding", "label": {"en": "buses", "ko": "버스 대수"}, "depends_on": ["bus.riders", "bus.seats"], "value": {"ceil": {"div": [{"ref": "bus.riders"}, {"ref": "bus.seats"}]}}},
+    {"id": "bus.empty", "type": "Finding", "label": {"en": "empty seats", "ko": "빈 좌석"}, "depends_on": ["bus.count", "bus.seats", "bus.riders"], "value": {"sub": [{"mul": [{"ref": "bus.count"}, {"ref": "bus.seats"}]}, {"ref": "bus.riders"}]}},
+    {"id": "bus.cost", "type": "Finding", "label": {"en": "charter cost", "ko": "대절 비용"}, "depends_on": ["bus.count", "bus.fare"], "value": {"mul": [{"ref": "bus.count"}, {"ref": "bus.fare"}]}},
+    {"id": "bus.per_rider", "type": "Finding", "label": {"en": "cost per rider", "ko": "1인당 비용"}, "depends_on": ["bus.cost", "bus.riders"], "value": {"round": {"div": [{"ref": "bus.cost"}, {"ref": "bus.riders"}]}}},
+    {"id": "bus.plan", "type": "Decision", "label": {"en": "dispatch plan", "ko": "배차 계획"}, "depends_on": ["bus.count", "bus.riders", "bus.cost", "bus.per_rider"], "value": {"format": "{n} buses for {r} riders, ₩{c} (₩{p} each)", "args": {"n": {"ref": "bus.count"}, "r": {"ref": "bus.riders"}, "c": {"ref": "bus.cost"}, "p": {"ref": "bus.per_rider"}}}}
+  ],
+  "examples": [
+    {"text": "버스 배차: 61명, 45인승, 요금 70만원", "lang": "ko", "expect": {"bus.riders": 61, "bus.seats": 45, "bus.fare": 700000}},
+    {"text": "Charter bus for 130 riders at a fare of 550,000 won", "lang": "en", "expect": {"bus.riders": 130, "bus.fare": 550000}},
+    {"text": "전세버스 28인승으로 알아봐줘", "lang": "ko", "expect": {"bus.seats": 28}},
+    {"text": "Shuttle bus for 90 passengers", "lang": "en", "expect": {"bus.riders": 90}},
+    {"text": "버스 대절 준비해줘", "lang": "ko", "expect": {}},
+    {"text": "Bus charter: fewer empty seats", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

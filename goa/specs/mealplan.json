@@ -1,0 +1,27 @@
+{
+  "name": "mealplan",
+  "title": {"en": "Meal plan", "ko": "식단 계획"},
+  "triggers": ["meal plan", "meal prep", "식단"],
+  "inputs": [
+    {"id": "mealplan.people", "type": "Constraint", "label": {"en": "people", "ko": "식사 인원"}, "default": 4, "parse": "number", "keywords": ["people", "persons", "명", "인분"], "min": 1, "max": 1000},
+    {"id": "mealplan.days", "type": "Constraint", "label": {"en": "days", "ko": "식단 일수"}, "default": 7, "parse": "number", "keywords": ["days", "day", "일"], "min": 1, "max": 365},
+    {"id": "mealplan.budget", "type": "Constraint", "label": {"en": "food budget", "ko": "식비 예산"}, "default": 200000, "parse": "number", "keywords": ["budget", "won", "예산", "원"], "min": 0, "max": 1000000000000},
+    {"id": "mealplan.diet", "type": "Assumption", "label": {"en": "diet", "ko": "식단 종류"}, "default": "Balanced", "parse": "choice", "options": ["Balanced", "Vegetarian", "Keto"]}
+  ],
+  "claims": [
+    {"id": "mealplan.servings", "type": "Finding", "label": {"en": "servings", "ko": "총 끼니"}, "depends_on": ["mealplan.people", "mealplan.days"], "value": {"mul": [{"ref": "mealplan.people"}, {"ref": "mealplan.days"}, 3]}},
+    {"id": "mealplan.per_serving", "type": "Finding", "label": {"en": "budget per serving", "ko": "끼니당 예산"}, "depends_on": ["mealplan.budget", "mealplan.servings"], "value": {"round": {"div": [{"ref": "mealplan.budget"}, {"ref": "mealplan.servings"}]}}},
+    {"id": "mealplan.trips", "type": "Finding", "label": {"en": "grocery runs", "ko": "장보기 횟수"}, "depends_on": ["mealplan.days"], "value": {"ceil": {"div": [{"ref": "mealplan.days"}, 4]}}},
+    {"id": "mealplan.protein", "type": "Finding", "label": {"en": "main protein", "ko": "주요 단백질"}, "depends_on": ["mealplan.diet"], "value": {"lookup": {"ref": "mealplan.diet"}, "table": {"Balanced": "chicken and fish", "Vegetarian": "tofu and beans", "Keto": "beef and eggs"}, "default": "chicken and fish"}},
+    {"id": "mealplan.rice", "type": "Finding", "label": {"en": "rice needed (kg)", "ko": "쌀 필요량(kg)"}, "depends_on": ["mealplan.diet", "mealplan.servings"], "value": {"if": [{"eq": [{"ref": "mealplan.diet"}, "Keto"]}, 0, {"round": [{"mul": [{"ref": "mealplan.servings"}, 0.09]}, 1]}]}},
+    {"id": "mealplan.plan", "type": "Decision", "label": {"en": "weekly menu", "ko": "식단안"}, "depends_on": ["mealplan.servings", "mealplan.diet", "mealplan.protein", "mealplan.per_serving"], "value": {"format": "{s} servings of {d} meals with {p}, ₩{c} each", "args": {"s": {"ref": "mealplan.servings"}, "d": {"ref": "mealplan.diet"}, "p": {"ref": "mealplan.protein"}, "c": {"ref": "mealplan.per_serving"}}}}
+  ],
+  "examples": [
+    {"text": "식단 짜줘: 4명, 7일, 예산 30만원", "lang": "ko", "expect": {"mealplan.people": 4, "mealplan.days": 7, "mealplan.budget": 300000}},
+    {"text": "Meal plan for 2 people over 5 days", "lang": "en", "expect": {"mealplan.people": 2, "mealplan.days": 5}},
+    {"text": "Keto 식단 추천해줘", "lang": "ko", "expect": {"mealplan.diet": "Keto"}},
+    {"text": "Vegetarian meal prep, budget 150,000 won", "lang": "en", "expect": {"mealplan.diet": "Vegetarian", "mealplan.budget": 150000}},
+    {"text": "이번 주 식단 정리해줘", "lang": "ko", "expect": {}},
+    {"text": "Meal plan: fewer grocery runs", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

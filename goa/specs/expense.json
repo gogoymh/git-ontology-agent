@@ -26,7 +26,10 @@
     "meal",
     "food",
     "식비"
-   ]
+   ],
+   "min": 0,
+   "max": 1000000000000,
+   "currency": "KRW"
   },
   {
    "id": "expense.transport",
@@ -41,7 +44,10 @@
     "transport",
     "taxi",
     "교통비"
-   ]
+   ],
+   "min": 0,
+   "max": 1000000000000,
+   "currency": "KRW"
   },
   {
    "id": "expense.limit",
@@ -56,7 +62,10 @@
     "limit",
     "cap",
     "한도"
-   ]
+   ],
+   "min": 0,
+   "max": 1000000000000,
+   "currency": "KRW"
   }
  ],
  "claims": [

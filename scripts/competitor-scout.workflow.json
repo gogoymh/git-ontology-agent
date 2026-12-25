@@ -10,7 +10,7 @@
  "steps": [
   {
    "kind": "shell",
-   "command": "B=\"${PRECONQUER_WORK_BRANCH:-preconquer-gogoymh}\"; if git cat-file -e \"$B:scripts/scout_watch.py\" 2>/dev/null; then git show \"$B:scripts/scout_watch.py\" | python3 -; else echo \"[scout] $B has no scripts/scout_watch.py yet, skipping\"; fi"
+   "command": "B=\"${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}\"; if [ -n \"$B\" ] && git cat-file -e \"$B:scripts/scout_watch.py\" 2>/dev/null; then git show \"$B:scripts/scout_watch.py\" | python3 -; else echo \"[scout] ${B:-the work branch} has no scripts/scout_watch.py yet, skipping\"; fi"
   },
   {
    "kind": "agent",
