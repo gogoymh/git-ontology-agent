@@ -77,9 +77,9 @@ def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
     return " ".join(_ABROAD.sub(won, left).split()), notes
 
 
-def prepare(text: str, lang: str, pays: Callable[[str], bool]) -> Prepared:
-    """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether the
-    message is about a payslip."""
+def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
+    """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether
+    the wage at a place of the message is of a payslip."""
     ko = i18n.template_lang(lang) == "ko"
     out, notes = numerals.digits(text), []
     for said in numerals.dotted(text)[:3]:
@@ -88,7 +88,7 @@ def prepare(text: str, lang: str, pays: Callable[[str], bool]) -> Prepared:
     out, more = _in_won(out, ko)
     notes += more
     wage = _WAGE.search(out)
-    if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out):
+    if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out, wage.start()):
         return Prepared(out, notes)
     n = float((wage.group("n") or wage.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((wage.group("k") or "").lower(), 1)
     week = _WEEK.search(out)

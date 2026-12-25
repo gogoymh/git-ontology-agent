@@ -37,12 +37,15 @@ why and the work built on it waits for a new value. `"unit": "%"` marks an input
 "raise it 10%" is asked about: ten percent of it, or ten points.
 
 `"convert": {"개월": [1, 12]}` lets a number be said in another unit: 240개월 is 240 × 1 / 12 years. A word that stands
-before its number works too ("연봉 6000만원" for a monthly pay). A number in a unit an input neither has nor converts
+before its number works too ("연봉 6000만원" for a monthly pay). `"counts": ["hours"]` names units a number may carry
+that do not find it: "workload 120 hours, 8 hours a day" has two of them. A number in a unit an input neither has nor converts
 ("3박스" of a quantity), money for a percentage ("할인 3만원"), a bare 0.035 for one, and two numbers for one input ("20개
 아니면 30개") are asked about.
 
 A change may be said against the value there is: "10개 늘려줘", "raise it by 10%", "두 배로", "절반으로" (see
 `relative_changes`). "10개로 늘려줘" names the new value. Korean number words ("스무 개", "만오천원") are read like digits.
+
+Optional `unless` lists phrases a trigger does not count in: "operating expenses" is no "expenses" report.
 
 Optional `examples` say how the spec should read its own sentences; `goa tools --check-specs` checks them (never the
 loader, so loading costs nothing more). Each text must read exactly the inputs its `expect` names and nothing else;
@@ -153,6 +156,9 @@ def check_spec(spec: Any, name: str = "spec") -> None:
     triggers = spec.get("triggers")
     if not isinstance(triggers, list) or not triggers or not all(isinstance(t, str) and t.strip() for t in triggers):
         fail("`triggers` must be a non-empty list of words")
+    unless = spec.get("unless", [])
+    if not isinstance(unless, list) or not all(isinstance(t, str) and t.strip() for t in unless):
+        fail("`unless` must be a list of phrases")
     inputs, claims = spec.get("inputs", []), spec.get("claims")
     if not isinstance(inputs, list) or not isinstance(claims, list) or not claims:
         fail("`inputs` must be a list and `claims` a non-empty list")
@@ -256,7 +262,7 @@ def _finite(v: Any) -> bool:
 def _check_bounds(item: Dict[str, Any], fail) -> None:
     """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
     cid = item["id"]
-    named = [k for k in ("min", "max", "currency", "unit", "convert") if k in item]
+    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts") if k in item]
     if not named:
         return
     if item.get("parse") != "number":
@@ -268,6 +274,8 @@ def _check_bounds(item: Dict[str, Any], fail) -> None:
         fail(f"input {cid}: `currency` must be a three-letter code, like KRW")
     if "unit" in item and item["unit"] != "%":
         fail(f"input {cid}: `unit` can only be \"%\"")
+    if not isinstance(item.get("counts", []), list) or not all(isinstance(w, str) for w in item.get("counts", [])):
+        fail(f"input {cid}: `counts` must be a list of units")
     convert = item.get("convert", {})
     if not isinstance(convert, dict) or not all(isinstance(w, str) and w.strip() and isinstance(r, list) and len(r) == 2 and all(
             _is_number(x) and x > 0 for x in r) for w, r in convert.items()):
@@ -916,6 +924,7 @@ class SpecSkill(Skill):
         self.order = _topo(spec["claims"], lambda msg: (_ for _ in ()).throw(SpecError(msg)))
         self.produces = tuple(self.order)
         self.triggers = [t.lower() for t in spec["triggers"]]
+        self.unless = [t.lower() for t in spec.get("unless", ())]   # phrases of other work a trigger is part of
         words = set(self.triggers)
         for i in self.inputs:
             words.update(k.lower() for k in i.get("keywords", []))
@@ -944,6 +953,8 @@ class SpecSkill(Skill):
 
     def owns(self, text: str) -> bool:
         t = text.lower()
+        for phrase in self.unless:
+            t = t.replace(phrase, " ")
         return any(self._has(t, w) for w in self.triggers)
 
     def mentions(self, text: str) -> bool:
@@ -1119,7 +1130,7 @@ class SpecSkill(Skill):
             _log.info("spec %s: %s said in another unit: %s -> %s", self.name, cid, num.value, value)
             return num._replace(value=value), ""
         unit = _UNIT_AFTER.match(after)
-        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and cid[:4] != "own.":
+        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and unit.group(1) not in item.get("counts", ()) and cid[:4] != "own.":
             return num, unit.group(1)
         if cid in self._percents and isinstance(num.value, float) and 0 < num.value < 1 and not re.match(
                 r"\s?(?:%|퍼센트|프로|percent|p\b)", after) and not cid.startswith("own."):

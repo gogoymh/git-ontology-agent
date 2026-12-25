@@ -1,0 +1,26 @@
+{
+  "name": "meetingcost",
+  "title": {"en": "Meeting cost", "ko": "회의 비용"},
+  "triggers": ["meeting cost", "cost of a meeting", "cost of the meeting", "회의 비용", "회의비용", "회의비"],
+  "inputs": [
+    {"id": "meetingcost.people", "type": "Constraint", "label": {"en": "people", "ko": "참석자"}, "default": 8, "parse": "number", "keywords": ["people", "attendees", "명", "참석자", "인원"], "min": 1, "max": 1000000},
+    {"id": "meetingcost.hours", "convert": {"분": [1, 60], "minutes": [1, 60]}, "type": "Constraint", "label": {"en": "hours", "ko": "진행 시간"}, "default": 1, "parse": "number", "keywords": ["hours", "hour", "시간", "진행 시간", "회의 시간"], "min": 0, "max": 1000},
+    {"id": "meetingcost.wage", "currency": "KRW", "type": "Constraint", "label": {"en": "hourly rate", "ko": "시급"}, "default": 30000, "parse": "number", "keywords": ["hourly rate", "hourly", "시급", "시간당"], "min": 0, "max": 1000000000}
+  ],
+  "claims": [
+    {"id": "meetingcost.per_hour", "type": "Finding", "label": {"en": "cost an hour", "ko": "시간당 비용"}, "depends_on": ["meetingcost.people", "meetingcost.wage"], "value": {"mul": [{"ref": "meetingcost.people"}, {"ref": "meetingcost.wage"}]}},
+    {"id": "meetingcost.total", "type": "Decision", "label": {"en": "cost of the meeting", "ko": "회의 총비용"}, "depends_on": ["meetingcost.per_hour", "meetingcost.hours"], "value": {"round": {"mul": [{"ref": "meetingcost.per_hour"}, {"ref": "meetingcost.hours"}]}}},
+    {"id": "meetingcost.person_hours", "type": "Finding", "label": {"en": "person-hours", "ko": "투입 시간 합계"}, "depends_on": ["meetingcost.people", "meetingcost.hours"], "value": {"mul": [{"ref": "meetingcost.people"}, {"ref": "meetingcost.hours"}]}},
+    {"id": "meetingcost.per_minute", "type": "Finding", "label": {"en": "cost a minute", "ko": "분당 비용"}, "depends_on": ["meetingcost.per_hour"], "value": {"round": {"div": [{"ref": "meetingcost.per_hour"}, 60]}}},
+    {"id": "meetingcost.yearly", "type": "Finding", "label": {"en": "a year if weekly", "ko": "매주 열 때 연간 비용"}, "depends_on": ["meetingcost.total"], "value": {"mul": [{"ref": "meetingcost.total"}, 52]}},
+    {"id": "meetingcost.summary", "type": "Decision", "label": {"en": "meeting cost summary", "ko": "회의 비용 요약"}, "depends_on": ["meetingcost.people", "meetingcost.hours", "meetingcost.total", "meetingcost.yearly"], "value": {"format": {"en": "{p} people for {h} hours: ₩{t}, ₩{y} a year if weekly", "ko": "{p}명이 {h}시간이면 ₩{t}, 매주 열면 1년에 ₩{y}"}, "args": {"p": {"ref": "meetingcost.people"}, "h": {"ref": "meetingcost.hours"}, "t": {"ref": "meetingcost.total"}, "y": {"ref": "meetingcost.yearly"}}}}
+  ],
+  "examples": [
+    {"text": "회의 비용 계산: 참석자 6명, 3시간, 시급 25000원", "lang": "ko", "expect": {"meetingcost.people": 6, "meetingcost.hours": 3, "meetingcost.wage": 25000}},
+    {"text": "Meeting cost: 12 people, 1 hour", "lang": "en", "expect": {"meetingcost.people": 12, "meetingcost.hours": 1}},
+    {"text": "시급 4만원으로 회의 비용 계산해줘", "lang": "ko", "expect": {"meetingcost.wage": 40000}},
+    {"text": "Cost of the meeting with 5 attendees", "lang": "en", "expect": {"meetingcost.people": 5}},
+    {"text": "이번 회의 비용 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Meeting cost: what is it a minute", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

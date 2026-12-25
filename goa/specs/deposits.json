@@ -1,0 +1,26 @@
+{
+  "name": "deposits",
+  "title": {"en": "Installment savings", "ko": "적금"},
+  "triggers": ["installment savings", "recurring deposit", "적금"],
+  "inputs": [
+    {"id": "deposits.monthly", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly deposit", "ko": "매달 넣는 금액"}, "default": 500000, "parse": "number", "keywords": ["monthly deposit", "monthly", "a month", "매달", "매월", "월 납입액", "납입액"], "min": 0, "max": 10000000000},
+    {"id": "deposits.rate", "unit": "%", "type": "Constraint", "label": {"en": "yearly rate (%)", "ko": "연 이율(%)"}, "default": 4, "parse": "number", "keywords": ["yearly rate", "interest", "rate", "이율", "금리", "이자율", "연 이자", "연"], "min": 0, "max": 100},
+    {"id": "deposits.months", "convert": {"년": [12, 1], "years": [12, 1], "year": [12, 1]}, "type": "Constraint", "label": {"en": "months", "ko": "납입 기간"}, "default": 12, "parse": "number", "keywords": ["months", "month", "개월", "납입 기간"], "min": 1, "max": 600}
+  ],
+  "claims": [
+    {"id": "deposits.paid", "type": "Finding", "label": {"en": "paid in", "ko": "납입 원금"}, "depends_on": ["deposits.monthly", "deposits.months"], "value": {"mul": [{"ref": "deposits.monthly"}, {"ref": "deposits.months"}]}},
+    {"id": "deposits.interest", "type": "Finding", "label": {"en": "interest before tax", "ko": "세전 이자"}, "depends_on": ["deposits.monthly", "deposits.rate", "deposits.months"], "value": {"round": {"div": [{"mul": [{"ref": "deposits.monthly"}, {"ref": "deposits.rate"}, {"ref": "deposits.months"}, {"sum": [{"ref": "deposits.months"}, 1]}]}, 2400]}}},
+    {"id": "deposits.tax", "type": "Finding", "label": {"en": "interest tax (15.4%)", "ko": "이자 세금(15.4%)"}, "depends_on": ["deposits.interest"], "value": {"round": {"mul": [{"ref": "deposits.interest"}, 0.154]}}},
+    {"id": "deposits.gross", "type": "Finding", "label": {"en": "balance before tax", "ko": "세전 만기액"}, "depends_on": ["deposits.paid", "deposits.interest"], "value": {"sum": [{"ref": "deposits.paid"}, {"ref": "deposits.interest"}]}},
+    {"id": "deposits.net", "type": "Decision", "label": {"en": "balance after tax", "ko": "세후 만기액"}, "depends_on": ["deposits.gross", "deposits.tax"], "value": {"sub": [{"ref": "deposits.gross"}, {"ref": "deposits.tax"}]}},
+    {"id": "deposits.summary", "type": "Decision", "label": {"en": "savings outcome", "ko": "적금 요약"}, "depends_on": ["deposits.gross", "deposits.net"], "value": {"format": {"en": "₩{g} before tax, ₩{n} after, assuming monthly simple interest and 15.4% interest tax", "ko": "세전 ₩{g}, 세후 ₩{n} (월 단리, 이자 과세 15.4%로 가정)"}, "args": {"g": {"ref": "deposits.gross"}, "n": {"ref": "deposits.net"}}}}
+  ],
+  "examples": [
+    {"text": "적금 계산: 매달 30만원, 연 5%, 24개월", "lang": "ko", "expect": {"deposits.monthly": 300000, "deposits.rate": 5, "deposits.months": 24}},
+    {"text": "Installment savings: monthly deposit 200000, interest 3%", "lang": "en", "expect": {"deposits.monthly": 200000, "deposits.rate": 3}},
+    {"text": "적금 이율 4.5%로 계산해줘", "lang": "ko", "expect": {"deposits.rate": 4.5}},
+    {"text": "Recurring deposit for 36 months", "lang": "en", "expect": {"deposits.months": 36}},
+    {"text": "적금 만기액 알려줘", "lang": "ko", "expect": {}},
+    {"text": "Installment savings: show the interest tax", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

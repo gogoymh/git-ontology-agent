@@ -208,8 +208,10 @@ def split_jobs(text: str, skills: Sequence[Skill]) -> List[str]:
     ("수량을 30개로 바꿔줘"), or a cut that would leave a part unsure, keeps the message whole."""
     if len(owners(skills, text)) < 2 or CHANGE.search(text.lower()):
         return [text]
+    low = text.lower()  # "Profit and loss" is one name, not two jobs
+    whole = [(at.start(), at.end()) for s in skills for w in getattr(s, "triggers", ()) if " and " in w for at in re.finditer(re.escape(w), low)]
     for cut in (_CUT, _COMMA):
-        spots = [0] + [m.end() for m in cut.finditer(text)] + [len(text)]
+        spots = [0] + [m.end() for m in cut.finditer(text) if not any(a < m.end() < b for a, b in whole)] + [len(text)]
         parts: List[Tuple[Optional[Skill], int, int]] = []
         for a, b in zip(spots, spots[1:]):
             own = owners(skills, text[a:b])

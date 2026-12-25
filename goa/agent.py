@@ -671,6 +671,19 @@ class Agent:
             return [raw]
         return [p.text for p in parts]
 
+    def _pays(self, pay: Skill, text: str, at: int) -> bool:
+        """Whether the hourly wage at `at` of `text` is of a payslip, not of work that counts in hours itself."""
+        end, part = 0, text
+        for job in settled.split_jobs(text, self.skills):
+            end = text.find(job, end) + len(job)
+            if at < end:
+                part = job
+                break
+        main = self.repo.read_state("main")
+        hourly = [s for s in self.skills if s is not pay for i in getattr(s, "inputs", ()) if "시급" in i.get("keywords", ())
+                  and (s.owns(part) or not pay.owns(part) and main.get(i["id"]) is not None)]
+        return not hourly and (pay.owns(part) or main.get("payroll.base") is not None)
+
     def _mended(self, work: Callable[[], List[Answer]]) -> List[Answer]:
         """`work()`, once more after the conversation was put back when a file of its history turns out damaged."""
         try:
@@ -720,7 +733,7 @@ class Agent:
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
         pay = next((s for s in self.skills if s.name == "payroll"), None)
-        got = unplaced.prepare(text, self.lang, lambda t: pay is not None and (pay.owns(t) or self.repo.read_state("main").get("payroll.base") is not None))
+        got = unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at))
         put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
         self._notices += got.notices + typed
         if put == text:

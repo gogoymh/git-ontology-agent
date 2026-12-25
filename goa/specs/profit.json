@@ -1,0 +1,26 @@
+{
+  "name": "profit",
+  "title": {"en": "Profit and loss", "ko": "손익계산"},
+  "triggers": ["profit and loss", "income statement", "p&l", "손익계산", "손익 계산"],
+  "inputs": [
+    {"id": "profit.revenue", "currency": "KRW", "type": "Constraint", "label": {"en": "revenue", "ko": "매출"}, "default": 10000000, "parse": "number", "keywords": ["revenue", "sales", "매출", "매출액"], "min": 0, "max": 1000000000000},
+    {"id": "profit.cogs", "currency": "KRW", "type": "Constraint", "label": {"en": "cost of goods", "ko": "매출원가"}, "default": 6000000, "parse": "number", "keywords": ["cost of goods", "cogs", "매출원가", "원가"], "min": 0, "max": 1000000000000},
+    {"id": "profit.opex", "currency": "KRW", "type": "Constraint", "label": {"en": "operating expenses", "ko": "판관비"}, "default": 2000000, "parse": "number", "keywords": ["operating expenses", "overheads", "opex", "판관비", "판매관리비"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "profit.gross", "type": "Finding", "label": {"en": "gross profit", "ko": "매출총이익"}, "depends_on": ["profit.revenue", "profit.cogs"], "value": {"sub": [{"ref": "profit.revenue"}, {"ref": "profit.cogs"}]}},
+    {"id": "profit.gross_rate", "type": "Finding", "label": {"en": "gross margin (%)", "ko": "매출총이익률(%)"}, "depends_on": ["profit.revenue", "profit.gross"], "value": {"if": [{"lte": [{"ref": "profit.revenue"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "profit.gross"}, 100]}, {"ref": "profit.revenue"}]}, 2]}]}},
+    {"id": "profit.operating", "type": "Decision", "label": {"en": "operating profit", "ko": "영업이익"}, "depends_on": ["profit.gross", "profit.opex"], "value": {"sub": [{"ref": "profit.gross"}, {"ref": "profit.opex"}]}},
+    {"id": "profit.operating_rate", "type": "Finding", "label": {"en": "operating margin (%)", "ko": "영업이익률(%)"}, "depends_on": ["profit.revenue", "profit.operating"], "value": {"if": [{"lte": [{"ref": "profit.revenue"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "profit.operating"}, 100]}, {"ref": "profit.revenue"}]}, 2]}]}},
+    {"id": "profit.costs", "type": "Finding", "label": {"en": "costs in all", "ko": "총비용"}, "depends_on": ["profit.cogs", "profit.opex"], "value": {"sum": [{"ref": "profit.cogs"}, {"ref": "profit.opex"}]}},
+    {"id": "profit.summary", "type": "Decision", "label": {"en": "profit summary", "ko": "손익 요약"}, "depends_on": ["profit.operating", "profit.operating_rate"], "value": {"format": {"en": "₩{o} operating profit, {m}% of revenue", "ko": "영업이익 ₩{o}, 영업이익률 {m}%"}, "args": {"o": {"ref": "profit.operating"}, "m": {"ref": "profit.operating_rate"}}}}
+  ],
+  "examples": [
+    {"text": "손익계산: 매출 8000만원, 매출원가 5000만원, 판관비 1000만원", "lang": "ko", "expect": {"profit.revenue": 80000000, "profit.cogs": 50000000, "profit.opex": 10000000}},
+    {"text": "Profit and loss: revenue 9000000, cost of goods 4000000", "lang": "en", "expect": {"profit.revenue": 9000000, "profit.cogs": 4000000}},
+    {"text": "손익 계산해줘. 판관비는 300만원이야", "lang": "ko", "expect": {"profit.opex": 3000000}},
+    {"text": "Income statement with overheads of 1,500,000 won", "lang": "en", "expect": {"profit.opex": 1500000}},
+    {"text": "이번 분기 손익계산 해줘", "lang": "ko", "expect": {}},
+    {"text": "Income statement: what is the gross profit", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

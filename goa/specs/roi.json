@@ -1,0 +1,24 @@
+{
+  "name": "roi",
+  "title": {"en": "ROI", "ko": "투자 수익률"},
+  "triggers": ["roi", "return on investment", "투자 수익률", "투자수익률"],
+  "inputs": [
+    {"id": "roi.invested", "currency": "KRW", "type": "Constraint", "label": {"en": "amount invested", "ko": "투자 금액"}, "default": 5000000, "parse": "number", "keywords": ["invested", "investment", "투자", "투자금", "투자 금액"], "min": 1, "max": 1000000000000},
+    {"id": "roi.returned", "currency": "KRW", "type": "Constraint", "label": {"en": "amount returned", "ko": "회수 금액"}, "default": 6000000, "parse": "number", "keywords": ["returned", "return", "got back", "회수", "회수액", "회수 금액"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "roi.gain", "type": "Finding", "label": {"en": "gain", "ko": "순이익"}, "depends_on": ["roi.returned", "roi.invested"], "value": {"sub": [{"ref": "roi.returned"}, {"ref": "roi.invested"}]}},
+    {"id": "roi.rate", "type": "Decision", "label": {"en": "return (%)", "ko": "수익률(%)"}, "depends_on": ["roi.invested", "roi.gain"], "value": {"if": [{"lte": [{"ref": "roi.invested"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "roi.gain"}, 100]}, {"ref": "roi.invested"}]}, 2]}]}},
+    {"id": "roi.multiple", "type": "Finding", "label": {"en": "multiple", "ko": "회수 배수"}, "depends_on": ["roi.returned", "roi.invested"], "value": {"round": [{"div": [{"ref": "roi.returned"}, {"ref": "roi.invested"}]}, 2]}},
+    {"id": "roi.short", "type": "Finding", "label": {"en": "still to recover", "ko": "남은 회수액"}, "depends_on": ["roi.invested", "roi.returned"], "value": {"max": [0, {"sub": [{"ref": "roi.invested"}, {"ref": "roi.returned"}]}]}},
+    {"id": "roi.summary", "type": "Decision", "label": {"en": "return summary", "ko": "수익률 요약"}, "depends_on": ["roi.gain", "roi.invested", "roi.rate"], "value": {"format": {"en": "₩{g} on ₩{i}: {r}%", "ko": "₩{i} 투자에 순이익 ₩{g}, ROI {r}%"}, "args": {"g": {"ref": "roi.gain"}, "i": {"ref": "roi.invested"}, "r": {"ref": "roi.rate"}}}}
+  ],
+  "examples": [
+    {"text": "ROI 계산: 투자 800만원, 회수 1000만원", "lang": "ko", "expect": {"roi.invested": 8000000, "roi.returned": 10000000}},
+    {"text": "ROI: invested 2000000, returned 2600000", "lang": "en", "expect": {"roi.invested": 2000000, "roi.returned": 2600000}},
+    {"text": "투자 수익률 계산해줘. 회수는 900만원이야", "lang": "ko", "expect": {"roi.returned": 9000000}},
+    {"text": "ROI on 3,000,000 won invested", "lang": "en", "expect": {"roi.invested": 3000000}},
+    {"text": "ROI 좀 봐줘", "lang": "ko", "expect": {}},
+    {"text": "ROI: what is the multiple", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

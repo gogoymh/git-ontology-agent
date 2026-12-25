@@ -1,0 +1,27 @@
+{
+  "name": "npv",
+  "title": {"en": "NPV", "ko": "순현재가치"},
+  "triggers": ["npv", "net present value", "순현재가치"],
+  "inputs": [
+    {"id": "npv.initial", "currency": "KRW", "type": "Constraint", "label": {"en": "initial investment", "ko": "초기 투자"}, "default": 10000000, "parse": "number", "keywords": ["initial investment", "investment", "upfront", "초기 투자", "초기 투자금", "투자금"], "min": 0, "max": 1000000000000},
+    {"id": "npv.yearly", "currency": "KRW", "type": "Constraint", "label": {"en": "yearly cash in", "ko": "매년 현금 유입"}, "default": 3000000, "parse": "number", "keywords": ["yearly", "a year", "per year", "annual", "매년", "연간", "현금 유입"], "min": 0, "max": 1000000000000},
+    {"id": "npv.years", "type": "Constraint", "label": {"en": "years", "ko": "기간(년)"}, "default": 5, "parse": "number", "keywords": ["years", "년", "기간"], "min": 1, "max": 100},
+    {"id": "npv.rate", "unit": "%", "type": "Constraint", "label": {"en": "discount rate (%)", "ko": "할인율(%)"}, "default": 8, "parse": "number", "keywords": ["discount rate", "discount", "할인율"], "min": 0, "max": 100}
+  ],
+  "claims": [
+    {"id": "npv.factor", "type": "Finding", "label": {"en": "annuity factor", "ko": "연금 현가 계수"}, "depends_on": ["npv.rate", "npv.years"], "value": {"if": [{"eq": [{"ref": "npv.rate"}, 0]}, {"ref": "npv.years"}, {"round": [{"div": [{"sub": [1, {"pow": [{"sum": [1, {"div": [{"ref": "npv.rate"}, 100]}]}, {"sub": [0, {"ref": "npv.years"}]}]}]}, {"div": [{"ref": "npv.rate"}, 100]}]}, 8]}]}},
+    {"id": "npv.present", "type": "Finding", "label": {"en": "present value of the cash in", "ko": "유입액의 현재가치"}, "depends_on": ["npv.yearly", "npv.factor"], "value": {"round": {"mul": [{"ref": "npv.yearly"}, {"ref": "npv.factor"}]}}},
+    {"id": "npv.value", "type": "Decision", "label": {"en": "value today", "ko": "NPV 금액"}, "depends_on": ["npv.present", "npv.initial"], "value": {"sub": [{"ref": "npv.present"}, {"ref": "npv.initial"}]}},
+    {"id": "npv.index", "type": "Finding", "label": {"en": "profitability index", "ko": "수익성 지수"}, "depends_on": ["npv.initial", "npv.present"], "value": {"if": [{"lte": [{"ref": "npv.initial"}, 0]}, 0, {"round": [{"div": [{"ref": "npv.present"}, {"ref": "npv.initial"}]}, 2]}]}},
+    {"id": "npv.verdict", "type": "Finding", "label": {"en": "verdict", "ko": "판단"}, "depends_on": ["npv.value"], "value": {"if": [{"gte": [{"ref": "npv.value"}, 0]}, {"en": "worth it at this rate", "ko": "이 할인율에서는 투자할 만함"}, {"en": "not worth it at this rate", "ko": "이 할인율에서는 손해"}]}},
+    {"id": "npv.summary", "type": "Decision", "label": {"en": "NPV summary", "ko": "NPV 요약"}, "depends_on": ["npv.value", "npv.years", "npv.rate", "npv.verdict"], "value": {"format": {"en": "₩{v} over {n} years at {r}%: {w}", "ko": "{n}년, 할인율 {r}%에서 ₩{v}, {w}"}, "args": {"v": {"ref": "npv.value"}, "n": {"ref": "npv.years"}, "r": {"ref": "npv.rate"}, "w": {"ref": "npv.verdict"}}}}
+  ],
+  "examples": [
+    {"text": "NPV 계산: 초기 투자 2000만원, 매년 600만원, 4년, 할인율 7%", "lang": "ko", "expect": {"npv.initial": 20000000, "npv.yearly": 6000000, "npv.years": 4, "npv.rate": 7}},
+    {"text": "NPV: initial investment 5000000, discount rate 6%", "lang": "en", "expect": {"npv.initial": 5000000, "npv.rate": 6}},
+    {"text": "할인율 5%로 순현재가치 계산해줘", "lang": "ko", "expect": {"npv.rate": 5}},
+    {"text": "Net present value over 8 years", "lang": "en", "expect": {"npv.years": 8}},
+    {"text": "이 투자안 NPV 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "NPV: show the profitability index", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

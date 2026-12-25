@@ -1,0 +1,24 @@
+{
+  "name": "jeonse",
+  "title": {"en": "Deposit to rent", "ko": "전월세 전환"},
+  "triggers": ["jeonse", "deposit to rent", "전월세 전환", "월세 전환", "전월세"],
+  "inputs": [
+    {"id": "jeonse.deposit", "currency": "KRW", "type": "Constraint", "label": {"en": "deposit to convert", "ko": "전환할 보증금"}, "default": 100000000, "parse": "number", "keywords": ["deposit", "보증금", "전환할 보증금", "전세금"], "min": 0, "max": 1000000000000},
+    {"id": "jeonse.rate", "unit": "%", "type": "Constraint", "label": {"en": "conversion rate (%)", "ko": "전환율(%)"}, "default": 6, "parse": "number", "keywords": ["rate", "전환율", "전환 이율"], "min": 0, "max": 100}
+  ],
+  "claims": [
+    {"id": "jeonse.yearly", "type": "Finding", "label": {"en": "rent a year", "ko": "연 월세 합계"}, "depends_on": ["jeonse.deposit", "jeonse.rate"], "value": {"round": {"div": [{"mul": [{"ref": "jeonse.deposit"}, {"ref": "jeonse.rate"}]}, 100]}}},
+    {"id": "jeonse.monthly", "type": "Decision", "label": {"en": "monthly rent", "ko": "전환 월세"}, "depends_on": ["jeonse.deposit", "jeonse.rate"], "value": {"round": {"div": [{"mul": [{"ref": "jeonse.deposit"}, {"ref": "jeonse.rate"}]}, 1200]}}},
+    {"id": "jeonse.per_ten", "type": "Finding", "label": {"en": "rent per ₩10,000,000", "ko": "보증금 1천만원당 월세"}, "depends_on": ["jeonse.rate"], "value": {"round": {"div": [{"mul": [10000000, {"ref": "jeonse.rate"}]}, 1200]}}},
+    {"id": "jeonse.two_years", "type": "Finding", "label": {"en": "rent over two years", "ko": "2년 월세 합계"}, "depends_on": ["jeonse.yearly"], "value": {"mul": [{"ref": "jeonse.yearly"}, 2]}},
+    {"id": "jeonse.summary", "type": "Decision", "label": {"en": "rent summary", "ko": "전환 요약"}, "depends_on": ["jeonse.deposit", "jeonse.rate", "jeonse.monthly"], "value": {"format": {"en": "₩{d} at {r}% is ₩{m} a month", "ko": "보증금 ₩{d}을 {r}%로 바꾸면 월 ₩{m}"}, "args": {"d": {"ref": "jeonse.deposit"}, "r": {"ref": "jeonse.rate"}, "m": {"ref": "jeonse.monthly"}}}}
+  ],
+  "examples": [
+    {"text": "전월세 전환: 보증금 2억원, 전환율 5%", "lang": "ko", "expect": {"jeonse.deposit": 200000000, "jeonse.rate": 5}},
+    {"text": "Jeonse: deposit 50000000, rate 4.5%", "lang": "en", "expect": {"jeonse.deposit": 50000000, "jeonse.rate": 4.5}},
+    {"text": "보증금 3000만원 월세 전환해줘", "lang": "ko", "expect": {"jeonse.deposit": 30000000}},
+    {"text": "Deposit to rent at a rate of 7%", "lang": "en", "expect": {"jeonse.rate": 7}},
+    {"text": "전월세 전환 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Jeonse: show the monthly rent", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}
