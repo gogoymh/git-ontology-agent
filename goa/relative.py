@@ -21,7 +21,7 @@ _EN_VERB = re.compile(rf"(?<![a-z])(?:(?P<up>{_EN_UP})|(?P<down>{_EN_DOWN}))[a-z
 _EN_MORE = re.compile(r"\s*(?:(?P<up>more|extra|additional|higher)|(?P<down>fewer|less|lower))(?![a-z])(?!\s+or\b)")
 _KO_TIMES = re.compile(r"(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?|두|세|네|다섯|열)\s?배(?=로|만큼|\s|$|[.!?]|늘|올|더|면|이면)")
 _KO_N = {"두": 2, "세": 3, "네": 4, "다섯": 5, "열": 10}
-_KO_HALF = re.compile(r"(?:절반|(?<![가-힣])반)(?=\s?(?:으로|만|만큼|이면|줄|낮|깎|내))")
+_KO_HALF = re.compile(r"(?:절반|(?<![가-힣])반)(?=\s?(?:$|으로|만|만큼|이면|줄|낮|깎|내))")
 _EN_TIMES = re.compile(r"(?<![a-z])(?:(?P<two>doubl(?:e|ed|ing)|twice)|(?P<three>tripl(?:e|ed|ing))"
                        r"|(?P<half>halv(?:e|ed|ing)|in half|by half|half)|(?P<n>(?<![\d.])\d{1,9}(?:\.\d{1,6})?)\s?(?:times|x))(?![a-z])")
 _BREAK = re.compile(r"[,;!?\n]|\.(?:\s|$)|그리고|\band\b|\bbut\b")
@@ -135,7 +135,7 @@ def find(t: str, numbers: Sequence[Tuple[int, int, Any]], hits: Sequence[Hit], p
                     op = UP if re.match(r"\s*(?:increase|raise)", late.group()) else DOWN
         if not op:
             continue
-        cid = _named(t, start, stop if unit is None else end, hits, unit)
+        cid = _named(t, start, end, hits, unit)
         amount, words = value, t[start:stop].strip()
         if percent:
             amount = value if op != DOWN else -value

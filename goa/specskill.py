@@ -880,6 +880,7 @@ class SpecSkill(Skill):
         self._num_keywords = [(i["id"], self._number_words(i)) for i in self.inputs if i["parse"] == "number"]
         self._percents = [i["id"] for i in self.inputs if i["parse"] == "number" and (
             i.get("unit") == "%" or {"%", "percent"} & set(i["keywords"]))]
+        self._computed: Optional[List[Tuple[str, List[str]]]] = None
         self._num_cache: _Scan = _Scan(None, {}, [], [])
         # values stored as text that hold a list: an input with several options, or a filtered list
         self._lists = {i["id"] for i in self.inputs if i["parse"] == "choices"} | {
@@ -959,7 +960,10 @@ class SpecSkill(Skill):
                 left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
             for cid, (num, words) in bind_numbers(left, self._num_keywords).items():
                 home = self._home(cid)
-                if num.value is None:
+                result = self._said_of_result(left, num.start)
+                if result:
+                    refused.append((result, words, "computed", None))
+                elif num.value is None:
                     refused.append((cid, words, "unreadable", None))
                 elif num.currency and home and num.currency != home:
                     refused.append((cid, words, "currency", home))
@@ -987,11 +991,44 @@ class SpecSkill(Skill):
             return ("above", high) if v > high else ("below", -_MAX_NUMBER)
         return None
 
+    def part_names(self) -> Dict[str, str]:
+        """One word of an input's longer name -> the input, when no other input has it ("rate" of "interest rate")."""
+        full = {w for _, words in self._num_keywords for w in words}
+        parts: Dict[str, set] = {}
+        for item in self.inputs:
+            for name in self.names(item["id"]):
+                for word in name.lower().split():
+                    if " " in name and len(word) > 1 and word not in full and word.isalpha():
+                        parts.setdefault(word, set()).add(item["id"])
+        return {word: min(ids) for word, ids in parts.items() if len(ids) == 1}
+
+    def _computed_names(self) -> List[Tuple[str, List[str]]]:
+        """(work id, its names) of the results, a last word such as "합계" included: they are computed, never set."""
+        if self._computed is None:
+            taken = {w for _, words in self._num_keywords for w in words} | set(self.part_names())
+            self._computed = []
+            for cid in self.work:
+                names = [n.lower() for n in self.names(cid)]
+                names += [w for n in names for w in n.split() if len(w) > 1 and w in ("합계", "총액", "total")]
+                self._computed.append((cid, [n for n in dict.fromkeys(names) if n not in taken]))
+        return self._computed
+
+    def _said_of_result(self, t: str, start: int) -> str:
+        """The result named right before the number at `start` ("합계를 100만원"), or ""."""
+        lead = t[max(0, start - 48):start]
+        for cid, names in self._computed_names():
+            for n in names:
+                if re.search((r"(?<![a-z])" if n.isascii() else "") + re.escape(n)
+                             + r"(?:이|가|을|를|은|는)?(?:\s+(?:to|is|at|of|be|under|below|over|stays?))*\s*[₩$]?\s*$", lead):
+                    return cid
+        return ""
+
     def _relative(self, t: str) -> List[relative.Change]:
         if not self._num_keywords:
             return []
         numbers = [(n.start, n.end, n.value) for n in _tokens(t)]
-        hits = [relative.Hit(*h) for h in _keyword_hits(t, self._num_keywords)]
+        names = [*self._num_keywords, *((cid, [w]) for w, cid in self.part_names().items()), *self._computed_names()]
+        hits = [relative.Hit(*h) for h in _keyword_hits(t, names)]
         found = relative.find(t, numbers, [h for h in hits if t[h.start:h.end] != "%"], self._percents)
         only = self._num_keywords[0][0] if len(self._num_keywords) == 1 else ""
         return [c._replace(cid=c.cid or only) for c in found]
@@ -1005,7 +1042,9 @@ class SpecSkill(Skill):
             now = new.get(c.cid, self._load(c.cid, old.value) if old is not None and old.status == CONFIRMED else None)
             if c.op == relative.ADD and not _is_number(now):  # "예산 200만원 추가": there was none
                 now = 0
-            if not c.cid:
+            if c.cid in self.work:
+                refused.append((c.cid, c.words, "computed", None))
+            elif not c.cid:
                 refused.append(("", c.words, "which", None))
             elif not _is_number(now):
                 refused.append((c.cid, c.words, "nothing", None))
@@ -1045,6 +1084,7 @@ class SpecSkill(Skill):
                 "currency": f"{i18n.josa(label, '은/는')} {'원화' if shown == 'KRW' else shown}로만 계산하므로 ‘{said}’ 값을 쓰지 않았습니다.",
                 "below": f"{i18n.josa(label, '은/는')} {shown} 이상이어야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
                 "above": f"{i18n.josa(label, '은/는')} {shown} 이하여야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
+                "computed": f"{i18n.josa(label, '은/는')} 계산한 결과라 직접 바꿀 수 없습니다. 바꿀 조건을 알려 주세요.",
                 "which": f"‘{said}’ 값이 어느 항목의 것인지 알 수 없어 반영하지 않았습니다.",
                 "nothing": f"{i18n.josa(label, '은/는')} 아직 값이 없어 ‘{said}’ 변경을 계산할 수 없습니다.",
                 "percent": f"{i18n.josa(label, '은/는')} 단위가 %라서 ‘{said}’ 값이 비율인지 %p인지 알 수 없습니다.",
@@ -1054,6 +1094,7 @@ class SpecSkill(Skill):
             "currency": f"The {label} is worked out in {shown} only, so I did not use “{said}”.",
             "below": f"The {label} must be at least {shown}, so I did not use “{said}”.",
             "above": f"The {label} must be at most {shown}, so I did not use “{said}”.",
+            "computed": f"The {label} is worked out from other values, so I can't set it. Tell me which value to change.",
             "which": f"I can't tell which value “{said}” changes, so I left them all as they are.",
             "nothing": f"The {label} has no value yet, so I can't work out “{said}”.",
             "percent": f"The {label} is a percentage itself: “{said}” could be a part of it or points.",

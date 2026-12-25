@@ -164,7 +164,9 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
             continue
         if claims or refused:
             out.append(Reading(s, claims, refused))
-    if len(out) > 1:
+    if len(out) > 1:  # work that has an input of that name comes before work that only counts in the same unit
+        out = [r for r in out if any(_at(n.lower(), t) for i in getattr(r.skill, "inputs", ())
+                                     for n in r.skill.names(i["id"]))] or out
         said = {s.name for s in named(text, [r.skill for r in out], state)}
         out = [r for r in out if r.skill.name in said] or out
     return out

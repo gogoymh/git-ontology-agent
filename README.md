@@ -292,6 +292,21 @@ User (R3)          The trip got cancelled, you can stop
 
 With nothing left to merge, there is no final answer: the second interim is the last word, and `cancelled/req/1` keeps what was found.
 
+**Ask and adjust** · any [declarative skill](#declarative-skills), offline, after `Quote: 20 units at 15,000 won each`
+
+| You say | What happens |
+| --- | --- |
+| "What if the quantity were 30?" | the results with 30 next to the ones now; nothing is stored |
+| "Compare 10 and 20 units" | both computed, side by side |
+| "How many units keep the total under 1,000,000 won?" | 60: a bounded search over one input, with the next value that breaks the limit |
+| "Why is the grand total 330,000?" | every value it is built on, with the request or default each came from |
+| "Raise the unit price by 10%", "double the quantity" | changes the value there is; for an input that is itself a percentage, asks whether you mean a ratio or points |
+| "Undo that" | a new correction commit restores the values before the last one; history stays |
+| "What was the original quantity?", "What changed?" | read from the commits |
+| Two jobs in one message | each runs on its own branch with its own values |
+
+API keys in a message are masked before anything is committed.
+
 ## Quick start
 
 ```bash

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from . import i18n, inquiry, log, oauth, recent, relative, settled, tuning, verify
-from .intake import Message, Taken, reading, take, whole
+from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, make_decision, noul
@@ -619,7 +619,9 @@ class Agent:
 
         Never splits replies to a pending clarification, conflict choices on `main`, or single-intent messages.
         """
-        raw = reading((text or "").strip())
+        raw = (text or "").strip()
+        if len(raw) > READ_CHARS:
+            raw = take(raw).text
         if not raw:
             return []
         with self.lock, self.repo.reading():
@@ -632,7 +634,7 @@ class Agent:
             jobs = settled.split_jobs(raw, self.skills)
             if len(jobs) > 1:
                 if isinstance(raw, Message):  # the last part keeps the rest of a long message
-                    jobs[-1] = Message(jobs[-1], jobs[-1] + raw.whole[len(raw):])
+                    jobs[-1] = Message(jobs[-1], jobs[-1] + raw.whole[len(raw):], raw.redacted)
                 return jobs
         parts = IntentSplitter().split(raw)
         if len(parts) <= 1:
@@ -675,7 +677,7 @@ class Agent:
             out.append("메시지에 든 비밀키는 가리고 저장하지 않았습니다." if ko
                        else "Your message held a secret key; I masked it and did not store it.")
         if taken.cut and self.llm.offline:
-            n = i18n.number(len(taken.text))
+            n = i18n.number(READ_CHARS)
             _log.info("a message of %d characters is read up to %s", len(whole(taken.text)), n)
             out.append(f"메시지가 길어 앞 {n}자까지만 읽고 처리했습니다. 원문은 모두 보관했습니다." if ko
                        else f"Your message is long, so I read only its first {n} characters. All of it is kept.")
@@ -1672,6 +1674,13 @@ class Agent:
         state = {"in_progress": "", "new": text}
         question = {"type": "choice", "instructions": "", "criteria": {k: RELATIONS[k] for k in ("k3", "k4", "k5")}}
         checks = LocalDecision().decide(state, {"relation": question})["relation"]["choice"] == "k5"
+        if self.llm.offline and settled.tangled(text, self.skills):
+            self.n += 1
+            self._aside_of = p["n"]
+            try:
+                return self._ask_apart(text, self.n)
+            finally:
+                self._aside_of = 0
         owned = settled.owners(self.skills, text)
         busy = {t.skill.name for t in open_} | set(p.get("jobs") or ())
         own_work = len(owned) == 1 and owned[0].name not in busy and not owned[0].owns(p["text"])

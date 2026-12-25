@@ -6,7 +6,7 @@ git, but only its first READ_CHARS characters are interpreted: `Message` is that
 from __future__ import annotations
 
 import re
-from typing import NamedTuple, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 READ_CHARS = 8000  # characters of a message that are interpreted
 MASK = "[REDACTED_SECRET]"
@@ -47,11 +47,17 @@ def redact(text: str) -> str:
 class Message(str):
     """The part of a message that is interpreted; `whole` is what the user sent, kept in git."""
     whole: str
+    redacted: bool   # a key was masked in it
 
-    def __new__(cls, text: str, whole: str = "") -> "Message":
+    def __new__(cls, text: str, whole: str = "", redacted: bool = False) -> "Message":
         self = super().__new__(cls, text)
         self.whole = whole or str(text)
+        self.redacted = redacted
         return self
+
+    def strip(self, chars: Optional[str] = None) -> "Message":  # type: ignore[override]
+        """Still a Message: `str.strip` would drop the rest of the text."""
+        return Message(str.strip(self, chars), self.whole.strip(chars), self.redacted)
 
 
 def reading(text: str) -> str:
@@ -73,6 +79,12 @@ class Taken(NamedTuple):
 
 
 def take(raw: str) -> Taken:
-    clean = redact(raw.strip())
-    text = reading(clean)
-    return Taken(text, clean != raw.strip(), text is not clean)
+    """The message as it is worked on. The whole of it is masked before it is cut, so no key is cut in two."""
+    full = whole(raw).strip()
+    clean = redact(full)
+    redacted = clean != full or getattr(raw, "redacted", False)
+    if isinstance(raw, Message):  # taken before, by `Agent.split_intents`
+        return Taken(Message(redact(str(raw)).strip(), clean, redacted), redacted, True)
+    if len(clean) <= READ_CHARS:
+        return Taken(clean, redacted, False)
+    return Taken(Message(clean[:READ_CHARS].strip(), clean, redacted), redacted, True)

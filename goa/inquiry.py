@@ -52,7 +52,9 @@ _IF_EN = re.compile(r"\bif\b|\bsuppos(?:e|ing)\b|\bassum(?:e|ing)\b|\bhypothetic
 _ORDER = re.compile(r"(?:바꿔|바꾸어|고쳐|늘려|줄여|올려|낮춰|높여|내려|맞춰|잡아|짜|써|(?:변경|수정|정정|반영|적용|설정|준비|작성|진행)해"
                     r"|(?<![가-힣])해) ?(?:줘|주세요|줄래|주실|줄 ?수|놔|둬|라(?![가-힣]))"
                     r"|^\W*(?:(?:please|ok|okay|and|so|then|just),? )*(?:(?:can|could|would|will) you (?:please )?)?"
-                    r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch|use|keep|cap|put)\b")
+                    r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch|use|keep|cap|put)\b"
+                    r"|,\s*(?:(?:please|then|just|can you|could you|would you|will you) )*"
+                    r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch)\b")
 _WHAT_IF = re.compile(r"\bwhat (?:if|happens|would)\b|\bhow much would\b")
 _OUTCOME = re.compile(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
 _WHY = re.compile(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
@@ -83,7 +85,7 @@ _NTH = re.compile(rf"(?P<ko>{'|'.join(_ORDINAL_KO)}) ?번째|(?P<n>\d+) ?(?:번�
                   rf"|\b(?P<en>{'|'.join(_ORDINAL_EN)})\b|(?P<last>지난번?|저번|이전|\b(?:previous|last)\b)")
 # Words such a question may hold besides the names of values and of the work.
 _SMALL_TALK = re.compile(
-    r"왜|이유[가-힣]*|근거[가-힣]*|어째서|이렇게|그렇게|이런|그런|나왔[가-힣]*|나온[가-힣]*|된|됐[가-힣]*|된거야|거야|건가요?|건지|거지|계산[가-힣]*"
+    r"왜|이유[가-힣]*|근거[가-힣]*|어째서|이렇게|그렇게|이런|그런|나왔[가-힣]*|나온[가-힣]*|된|됐[가-힣]*|된거야|거야|건가요?|건지|거지|그래[가-힣]*|그런[가-힣]*|거기[가-힣]*|거예요|계산[가-힣]*"
     r"|설명[가-힣]*|원래[가-힣]*|처음[가-힣]*|최초[가-힣]*|당초|이전[가-힣]*|전에[가-힣]*|전엔|직전[가-힣]*|바뀌기|바꾸기|고치기|전|였[가-힣]*|이었[가-힣]*"
     r"|얼마였[가-힣]*|몇|개였[가-힣]*|[개명원일년주시간회건]+(?:였|이었)[가-힣]*|번째|첫|두|세|네|\d+|요청[가-힣]*|했[가-힣]*|줬[가-힣]*|높[가-힣]*|많[가-힣]*|낮[가-힣]*|비싸[가-힣]*|적[가-힣]*"
     r"|why|come|because|so|high|low|much|calculated|computed|worked|get|got|reason|explain|like|original(?:ly)?"
@@ -147,6 +149,10 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
             by_name[name].append(cid)
     for name in sorted(by_name, key=lambda n: (-len(n), n)):
         take(name, by_name[name])
+    if isinstance(skill, SpecSkill):
+        for word, cid in skill.part_names().items():
+            if cid in ids:
+                take(word, [cid])
     # parts of names: results only (an input's short names are its keywords), a decision before a finding
     parts: Dict[str, List[str]] = {}
     for name, cid in rows:
@@ -230,11 +236,23 @@ class _Words:
 
     def named(self, skill: Skill, state: State, cid: str, v: Any) -> str:
         c = state.get(cid)
-        return f"{(c.label if c is not None else '') or cid} {self.value(skill, cid, v)}"
+        label, shown = (c.label if c is not None else "") or cid, self.value(skill, cid, v)
+        return shown if shown.startswith(label + " ") else f"{label} {shown}"
+
+    def supposed(self, skill: Skill, state: State, c: Claim) -> str:
+        """"수량 20 → 30", or "예산 30만원" when there was none."""
+        old = state.get(c.id)
+        if old is None or old.value is None:
+            return f"{c.label or c.id} {self.value(skill, c.id, c.value)}"
+        return f"{old.label or c.id} {self.value(skill, c.id, old.value)} → {self.value(skill, c.id, c.value)}"
 
     def moved(self, skill: Skill, state: State, cid: str, old: Any, new: Any) -> str:
         """"소계 300,000 → 450,000"; a sentence of a value is only said as it would be."""
         label = state.get(cid).label or cid
+        if str(new).startswith(label + " "):
+            return f"{self.value(skill, cid, old)} → {self.value(skill, cid, new)}" if old is not None else str(new)
+        if old is None:
+            return f"{label} {self.value(skill, cid, new)}"
         if _number(new) and _number(old) or len(f"{old}{new}") < 24:
             return f"{label} {self.value(skill, cid, old)} → {self.value(skill, cid, new)}"
         return f"{label} ‘{self.value(skill, cid, new)}’" if self.ko else f"{label} “{self.value(skill, cid, new)}”"
@@ -266,7 +284,8 @@ def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     if not supposes(t) or not isinstance(skill, SpecSkill) and not _OUTCOME.search(t):
         return None
     premise = _premise(text)
-    claims = [c for c in skill.interpret(premise, "probe", job.state, 0) if job.state.get(c.id) is not None]
+    claims = [c for c in skill.interpret(premise, "probe", job.state, 0) if job.state.get(c.id) is not None
+              or any(settled._at(n.lower(), t) for n in skill.names(c.id))]
     refused = skill.refused(premise, job.state)
     kept = say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
     if not claims:
@@ -278,9 +297,8 @@ def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     trial = _suppose(skill, base, claims)
     now, then = _results(skill, base), _results(skill, trial)
     moved = [c for c in then if not same_value(now.get(c), then[c])]
-    was = ", ".join(f"{base.get(c.id).label or c.id} {say.value(skill, c.id, base.get(c.id).value)} → "
-                    f"{say.value(skill, c.id, c.value)}" for c in claims)
-    out = [say(f"{was}(으)로 가정하면", f"With {was}:")]
+    was = ", ".join(say.supposed(skill, base, c) for c in claims)
+    out = [say(f"{i18n.josa(was, '으로/로')} 가정하면", f"With {was}:")]
     if moved:
         rows = ", ".join(say.moved(skill, trial, c, now.get(c), then[c]) for c in _rows(skill, moved, trial))
         out.append(say(f"{rows}입니다.", f"{rows}."))
@@ -331,7 +349,9 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     state = _finish(skill, job.state.copy())
     said = said or _spoken(t, skill, state)
     ids = list(dict.fromkeys(s.cid for s in said))
-    if ids and not _only_about(t, said, skill, state):
+    # "단가가 왜 15000원이야?": the value it has is no other subject
+    bare = re.sub(r"[₩$]?\d[\d,.]*\s?(?:%|[가-힣]{1,3}?(?=이|인|야|예|으|로|\s|\?|$))?(?:이야|야|이에요|예요|인가요|인지|이죠|으로|로)?", lambda m: " " * len(m.group()), t)
+    if ids and not _only_about(bare, said, skill, state):
         return None
     if not ids:
         if not _WHY_ONLY.search(t):
@@ -386,7 +406,7 @@ def _compare(text: str, job: Job, say: _Words) -> Optional[str]:
     else:
         for item in skill.inputs:
             said = [o for o in item.get("options", []) if skill._has(t, o.lower())
-                    or skill.shown(item["id"], o) != o and skill.shown(item["id"], o) in t]
+                    or skill.shown(item["id"], o) != o and skill.shown(item["id"], o).lower() in t]
             if item["parse"] == "choice" and len(said) > 1:
                 sets = [Claim(item["id"], item["type"], o, "probe", label=skill.label(item["id"])) for o in said]
     if len({c.id for c in sets}) != 1 or len(sets) + len(refused) < 2:
@@ -521,7 +541,7 @@ def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: 
     _log.info("limit of %s for %s %s %s: %s after %d computations", cid, out, ">=" if up else "<=", goal, at(good), len(seen))
     most = first_bad > good
     next_value = result(bad)
-    text = say(f"{i18n.josa(name, '이/가')} {bound}가 되는 {label}의 {'최댓값' if most else '최솟값'}은 {show(good)}입니다. 이때 {i18n.josa(name, '은/는')} {i18n.number(seen[good])}",
+    text = say(f"{i18n.josa(name, '이/가')} {i18n.josa(bound, '이/가')} 되는 {label}의 {'최댓값' if most else '최솟값'}은 {show(good)}입니다. 이때 {i18n.josa(name, '은/는')} {i18n.number(seen[good])}",
                f"The {'highest' if most else 'lowest'} {label} that keeps the {name} {bound} is {show(good)}: the {name} is then {i18n.number(seen[good])}")
     if next_value is not None:
         text += say(f"이고, {show(bad)}이면 {i18n.number(next_value)}입니다.", f", and {i18n.number(next_value)} with {show(bad)}.")
@@ -546,6 +566,19 @@ def _is_it(text: str, job: Job, say: _Words) -> Optional[str]:
         out.append(say(f"{'네, ' if same else '아니요, '}{i18n.josa(old.label or c.id, '은/는')} {value}입니다.",
                        f"{'Yes' if same else 'No'}, the {old.label or c.id} is {value}."))
     return " ".join(out)
+
+
+def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
+    """"견적 합계 얼마야?": a value the work holds, called by one word of its name."""
+    t, skill = text.lower(), job.skill
+    if not isinstance(skill, SpecSkill) or settled.CHANGE.search(t) or _ORDER.search(t) or settled.another(t, skill):
+        return None
+    said = [s for s in _spoken(t, skill, job.state) if job.state.get(s.cid).status == CONFIRMED]
+    if not said or not _only_about(t, said, skill, job.state):
+        return None
+    rows = [job.state.get(cid) for cid in dict.fromkeys(s.cid for s in said)]
+    return " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.value(skill, c.id, c.value)}입니다.",
+                        f"The {c.label or c.id} is {say.value(skill, c.id, c.value)}.") for c in rows)
 
 
 # --- the past ---------------------------------------------------------------------------------------------------------------
@@ -703,7 +736,8 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
     for kind, read in (("history", lambda j: _nth_piece(text, j, say, repo)), ("history", lambda j: _changes(text, j, say, repo)),
                        ("history", lambda j: _original(text, j, say, repo)), ("why", lambda j: _why(text, j, say)),
                        ("limit", lambda j: _limit(text, j, say)), ("compare", lambda j: _compare(text, j, say)),
-                       ("what-if", lambda j: _what_if(text, j, say)), ("check", lambda j: _is_it(text, j, say))):
+                       ("what-if", lambda j: _what_if(text, j, say)), ("check", lambda j: _is_it(text, j, say)),
+                       ("value", lambda j: _value_of(text, j, say))):
         found = [(j, said) for j, said in ((j, read(j)) for j in among) if said]
         if found:
             _log.info("%s question about %s", kind, [j.skill.name for j, _ in found])
