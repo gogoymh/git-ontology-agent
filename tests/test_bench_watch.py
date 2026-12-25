@@ -29,9 +29,10 @@ def sh(cwd, *args):
 
 
 def init_repo(path: Path) -> None:
-    sh(path, "git", "init", "-q", "-b", "preconquer-gogoymh")
+    sh(path, "git", "init", "-q", "-b", "preconquer-someone-abc123")
     sh(path, "git", "config", "user.email", "bench@example.invalid")
     sh(path, "git", "config", "user.name", "bench")
+    sh(path, "git", "config", "preconquer.workBranch", "preconquer-someone-abc123")
     sh(path, "git", "add", "-A")
     sh(path, "git", "commit", "-q", "-m", "init")
 
@@ -42,7 +43,7 @@ def merge_change(repo: Path, name: str, edit) -> None:
     edit(repo)
     sh(repo, "git", "add", "-A")
     sh(repo, "git", "commit", "-qm", f"[{name}] change")
-    sh(repo, "git", "checkout", "-q", "preconquer-gogoymh")
+    sh(repo, "git", "checkout", "-q", "preconquer-someone-abc123")
     sh(repo, "git", "merge", "-q", "--no-ff", "-m", f"[{name}] Merge mission", name)
 
 

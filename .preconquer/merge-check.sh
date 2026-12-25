@@ -1,5 +1,5 @@
 #!/bin/sh
-# Preconquer runs this before it merges a mission into preconquer-gogoymh (PRE-1977). The GitHub CI that ran
+# Preconquer runs this before it merges a mission into the work branch (PRE-1977). The GitHub CI that ran
 # scripts/test_timing.py was removed on 2026-12-01, after it had failed eight pushes in a row on new test modules
 # with no CPU budget; this runs the same check before the merge instead of after it.
 # A Mac under load runs these git-heavy tests about 5x slower than CI's runner, so the wall-clock limit here is

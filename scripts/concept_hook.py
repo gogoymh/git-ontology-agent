@@ -177,9 +177,9 @@ def session_base(repo: Path) -> Optional[str]:
     sha = head_sha(repo)
     if not sha:
         return None
+    work = os.environ.get("PRECONQUER_WORK_BRANCH") or git(repo, "config", "--get", "preconquer.workBranch").stdout.strip()
     for ref in (
-        "refs/heads/preconquer-gogoymh",
-        "refs/remotes/origin/preconquer-gogoymh",
+        *((f"refs/heads/{work}", f"refs/remotes/origin/{work}") if work else ()),
         "refs/heads/main",
         "refs/remotes/origin/main",
     ):

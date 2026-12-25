@@ -29,7 +29,9 @@
     "quantity",
     "개",
     "수량"
-   ]
+   ],
+   "min": 0,
+   "max": 1000000000
   },
   {
    "id": "invoice.price",
@@ -47,7 +49,9 @@
     "단가",
     "won",
     "원"
-   ]
+   ],
+   "min": 0,
+   "max": 1000000000000
   },
   {
    "id": "invoice.discount",
@@ -62,7 +66,9 @@
     "% off",
     "discount",
     "할인"
-   ]
+   ],
+   "min": 0,
+   "max": 100
   },
   {
    "id": "invoice.vat",
@@ -77,7 +83,9 @@
     "vat",
     "tax",
     "부가세"
-   ]
+   ],
+   "min": 0,
+   "max": 100
   }
  ],
  "claims": [

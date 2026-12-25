@@ -1,0 +1,25 @@
+{
+  "name": "breakeven",
+  "title": {"en": "Subscription break-even", "ko": "구독 손익분기"},
+  "triggers": ["break-even", "breakeven", "break even", "손익분기"],
+  "inputs": [
+    {"id": "breakeven.price", "type": "Constraint", "label": {"en": "subscription price", "ko": "구독료"}, "default": 9900, "parse": "number", "keywords": ["price", "won", "구독료", "원"], "min": 0, "max": 1000000000},
+    {"id": "breakeven.cost", "type": "Constraint", "label": {"en": "cost per subscriber", "ko": "구독자당 비용"}, "default": 2900, "parse": "number", "keywords": ["cost", "변동비"], "min": 0, "max": 1000000000, "currency": "KRW"},
+    {"id": "breakeven.fixed", "type": "Constraint", "label": {"en": "fixed costs", "ko": "고정비"}, "default": 7000000, "parse": "number", "keywords": ["fixed costs", "fixed", "고정비"], "min": 0, "max": 1000000000000, "currency": "KRW"}
+  ],
+  "claims": [
+    {"id": "breakeven.margin", "type": "Finding", "label": {"en": "margin per subscriber", "ko": "구독자당 이익"}, "depends_on": ["breakeven.price", "breakeven.cost"], "value": {"sub": [{"ref": "breakeven.price"}, {"ref": "breakeven.cost"}]}},
+    {"id": "breakeven.margin_rate", "type": "Finding", "label": {"en": "margin rate (%)", "ko": "이익률(%)"}, "depends_on": ["breakeven.margin", "breakeven.price"], "value": {"round": [{"mul": [{"div": [{"ref": "breakeven.margin"}, {"ref": "breakeven.price"}]}, 100]}, 1]}},
+    {"id": "breakeven.subscribers", "type": "Finding", "label": {"en": "subscribers needed", "ko": "필요 구독자"}, "depends_on": ["breakeven.margin", "breakeven.fixed"], "value": {"if": [{"lte": [{"ref": "breakeven.margin"}, 0]}, "never at this price", {"ceil": {"div": [{"ref": "breakeven.fixed"}, {"ref": "breakeven.margin"}]}}]}},
+    {"id": "breakeven.revenue", "type": "Finding", "label": {"en": "revenue at break-even", "ko": "손익분기 매출"}, "depends_on": ["breakeven.margin", "breakeven.subscribers", "breakeven.price"], "value": {"if": [{"lte": [{"ref": "breakeven.margin"}, 0]}, 0, {"mul": [{"ref": "breakeven.subscribers"}, {"ref": "breakeven.price"}]}]}},
+    {"id": "breakeven.verdict", "type": "Decision", "label": {"en": "verdict", "ko": "판단"}, "depends_on": ["breakeven.margin", "breakeven.subscribers", "breakeven.revenue"], "value": {"if": [{"lte": [{"ref": "breakeven.margin"}, 0]}, "raise the price or cut the cost first", {"format": "breaks even at {n} subscribers, ₩{r} a month", "args": {"n": {"ref": "breakeven.subscribers"}, "r": {"ref": "breakeven.revenue"}}}]}}
+  ],
+  "examples": [
+    {"text": "구독 손익분기 계산: 구독료 9900원, 고정비 500만", "lang": "ko", "expect": {"breakeven.price": 9900, "breakeven.fixed": 5000000}},
+    {"text": "Break-even at a price of 15,000 won with fixed costs of 12m", "lang": "en", "expect": {"breakeven.price": 15000, "breakeven.fixed": 12000000}},
+    {"text": "손익분기 분석, 변동비 4000", "lang": "ko", "expect": {"breakeven.cost": 4000}},
+    {"text": "Breakeven for our app, cost 3,500", "lang": "en", "expect": {"breakeven.cost": 3500}},
+    {"text": "손익분기 다시 봐줘", "lang": "ko", "expect": {}},
+    {"text": "Break-even: how about the margin rate", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

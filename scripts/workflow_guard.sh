@@ -4,7 +4,8 @@
 #
 # Meant to run as a step of a Preconquer workflow in the project folder, whatever branch that folder has checked out:
 #
-#   git show preconquer-gogoymh:scripts/workflow_guard.sh | WORK_BRANCH=preconquer-gogoymh sh -s scripts/<name>.workflow.json...
+#   branch="${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}"
+#   git show "$branch:scripts/workflow_guard.sh" | WORK_BRANCH="$branch" sh -s scripts/<name>.workflow.json...
 #
 # For each definition (read from the work branch, else from this folder; neither: skipped):
 #   1. asks Preconquer whether a workflow of its name is registered for this project (`workflow refresh` with the file
@@ -14,9 +15,10 @@
 #      leaves a ticket in the board's to do with them, so the cause of the loss can be looked for.
 # Every line said also goes to the Preconquer log ($PRECONQUER_HOME, else ~/.preconquer, logs/preconquer.log).
 # Status 1 when a definition cannot be read, Preconquer cannot be asked, the registration fails or no ticket is left.
-# Usage: [WORK_BRANCH=preconquer-gogoymh] [PRECONQUER_CUA=Preconquer-cua] sh workflow_guard.sh <definition>...
+# Usage: [WORK_BRANCH=<branch>] [PRECONQUER_CUA=Preconquer-cua] sh workflow_guard.sh <definition>...
 set -u
-WORK="${WORK_BRANCH:-preconquer-gogoymh}"
+# The work branch is the app's to name: Preconquer passes it to a routine and keeps it in the git config.
+WORK="${WORK_BRANCH:-${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}}"
 CUA="${PRECONQUER_CUA:-Preconquer-cua}"
 LOGS="${PRECONQUER_HOME:-$HOME/.preconquer}/logs"
 say() {
@@ -41,12 +43,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 for path in "$@"; do
     file="$tmp/$(basename "$path")"
-    if git cat-file -e "$WORK:$path" 2>/dev/null; then
+    if [ -n "$WORK" ] && git cat-file -e "$WORK:$path" 2>/dev/null; then
         git show "$WORK:$path" >"$file" || { fail "could not read $path from $WORK"; continue; }
     elif [ -f "$path" ]; then
         cp "$path" "$file" || { fail "could not read $path"; continue; }
     else
-        say "nothing to do: neither $WORK nor $(pwd) has $path"
+        say "nothing to do: neither ${WORK:-a work branch} nor $(pwd) has $path"
         continue
     fi
     asked=$("$CUA" workflow refresh "$project" "$file" "$file" </dev/null 2>&1) ||

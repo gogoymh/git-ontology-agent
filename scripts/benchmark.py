@@ -124,7 +124,12 @@ def _git_output(*args: str) -> str:
         return ""
 
 
-def _git_metadata(base_branch: str = "preconquer-gogoymh") -> Dict[str, Any]:
+def _work_branch() -> str:
+    """The branch missions merge into, as Preconquer names it; "" where the app never set one up."""
+    return os.environ.get("PRECONQUER_WORK_BRANCH") or _git_output("config", "--get", "preconquer.workBranch")
+
+
+def _git_metadata(base_branch: str = "") -> Dict[str, Any]:
     # One git call gives all three (every call costs 3-4.5 ms CPU on a Mac whose git is an Xcode shim); `rev-parse
     # --short` cannot share a call, it takes a single revision. %D starts with "HEAD -> <branch>" unless detached.
     head = _git_output("log", "-1", "--no-show-signature", "--format=%H%n%h%n%D", "HEAD").split("\n")
@@ -132,7 +137,8 @@ def _git_metadata(base_branch: str = "preconquer-gogoymh") -> Dict[str, Any]:
     attached = [r[len("HEAD -> "):] for r in (head[2].split(", ") if len(head) >= 3 else []) if r.startswith("HEAD -> ")]
     branch = attached[0] if attached else ("HEAD" if commit else "")
     base_commit = ""
-    for ref in (f"{base_branch}^{{commit}}", f"origin/{base_branch}^{{commit}}", "HEAD"):
+    named = (f"{base_branch}^{{commit}}", f"origin/{base_branch}^{{commit}}") if base_branch else ()
+    for ref in (*named, "HEAD"):
         base_commit = _git_output("rev-parse", "--verify", ref)
         if base_commit:
             break
@@ -1038,12 +1044,13 @@ def run_benchmark(
     suites: Sequence[str] = ALL_SUITES,
     iterations: int = 3,
     case_filter: Optional[str] = None,
-    base_branch: str = "preconquer-gogoymh",
+    base_branch: str = "",  # default: the work branch
 ) -> Dict[str, Any]:
     with open(tasks_path, "r", encoding="utf-8") as f:
         tasks = json.load(f)
 
     suite_set = set(suites)
+    work_branch = _work_branch()  # read before the environment is isolated
     suite_reports: Dict[str, Any] = {}
     latency_report = _latency_report(iterations)
 
@@ -1087,7 +1094,7 @@ def run_benchmark(
         "schema_version": SCHEMA_VERSION,
         "benchmark_name": tasks["name"],
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "git": _git_metadata(base_branch=base_branch),
+        "git": _git_metadata(base_branch=base_branch or work_branch),
         "environment": {
             "python": platform.python_version(),
             "platform": platform.platform(),

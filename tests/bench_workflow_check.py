@@ -2,7 +2,7 @@
 
     python3 tests/bench_workflow_check.py
 
-It must run often (every 30 minutes or less), run scripts/bench_watch.py from preconquer-gogoymh,
+It must run often (every 30 minutes or less), run scripts/bench_watch.py from the work branch,
 skip cleanly while that branch lacks the script, and hand a regression report to an agent step
 that files an issue only when regression.md exists.
 """
@@ -26,8 +26,8 @@ if routine.get("kind") != "every" or not 0 < int(routine.get("minutes", 0)) <= 3
 steps = wf.get("steps") or []
 shell = steps[0] if steps else {}
 cmd = shell.get("command", "")
-if shell.get("kind") != "shell" or "preconquer-gogoymh:scripts/bench_watch.py" not in cmd or "--ref preconquer-gogoymh" not in cmd:
-    sys.exit("bench_workflow_check: first step must run bench_watch.py from preconquer-gogoymh")
+if shell.get("kind") != "shell" or "scripts/bench_watch.py" not in cmd or "--ref" not in cmd:
+    sys.exit("bench_workflow_check: first step must run bench_watch.py from the work branch")
 
 agent = next((s for s in steps[1:] if s.get("kind") == "agent"), {})
 if "goa-bench/regression.md" not in agent.get("unless", "") or "issue_create" not in agent.get("prompt", ""):
@@ -35,7 +35,7 @@ if "goa-bench/regression.md" not in agent.get("unless", "") or "issue_create" no
 
 # The first step must succeed (and do nothing) in a repository whose branch lacks the script yet.
 with tempfile.TemporaryDirectory(prefix="goa-bench-wf.") as d:
-    for args in (["init", "-q", "-b", "preconquer-gogoymh"], ["-c", "user.email=a@b.invalid", "-c", "user.name=a",
+    for args in (["init", "-q", "-b", "preconquer-someone-abc123"], ["-c", "user.email=a@b.invalid", "-c", "user.name=a",
                                                               "commit", "-q", "--allow-empty", "-m", "x"]):
         subprocess.run(["git", *args], cwd=d, check=True)
     res = subprocess.run(["/bin/sh", "-c", cmd], cwd=d, capture_output=True, text=True)

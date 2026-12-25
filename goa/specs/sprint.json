@@ -24,7 +24,9 @@
     "devs",
     "명",
     "개발자"
-   ]
+   ],
+   "min": 1,
+   "max": 1000
   },
   {
    "id": "sprint.weeks",
@@ -39,7 +41,9 @@
     "weeks",
     "week",
     "주"
-   ]
+   ],
+   "min": 1,
+   "max": 52
   },
   {
    "id": "sprint.focus",

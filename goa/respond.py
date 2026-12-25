@@ -6,6 +6,7 @@ An online LLM writes the prose; offline (or on LLM failure) the templates below 
 """
 from __future__ import annotations
 
+import math
 import json
 import os
 import re
@@ -28,6 +29,9 @@ RULES = (
     "(title/started, first_step, targets, constraints, intent, and still_working if another task continues) in 1-2 natural sentences without generic boilerplate. "
     "For kind step, briefly report the newly confirmed decisions and findings and what is next (working_on) in 1-2 concise sentences while making clear work is still ongoing. "
     "For kind idle, say only that nothing is in progress; when asked is cancel, add that there is nothing to stop. "
+    "For kind value, answer the question with the values given and the request each comes from; nothing is computed. "
+    "For kind held, say the work waits for the user. Sentences listed as refused say which value was not used and why: "
+    "always pass them on and never present such a value as applied. "
     "For kind failed, say the request could not be started (with the reason, if given), that nothing was changed, "
     "and that sending it again starts it over. "
     "For kind stopped_incomplete, state that the task did not complete and was not merged into main, naming the outcome, reason, and remaining items if given. "
@@ -73,10 +77,27 @@ _PLACED = r"(?i)(?:near|close to|next to|around|in|at|by|within|walking distance
 
 
 def _to(value) -> str:
-    """`value` with 으로 or 로. Only a value that ends in a word takes 으로 ("60만원으로"): one that ends in a time or
-    a parenthesis keeps 로, as what it is read by is not its last character ("KTX(서울→부산)로")."""
+    """`value` with 으로 or 로. Only a value that ends in a word or is a number takes 으로 ("60만원으로", "30으로"):
+    one that ends in a time or a parenthesis keeps 로, as what it is read by is not its last character
+    ("KTX(서울→부산)로")."""
     v = str(value)
-    return i18n.josa(v, "으로/로") if "가" <= v[-1:] <= "힣" else f"{v}로"
+    return i18n.josa(v, "으로/로") if "가" <= v[-1:] <= "힣" or re.fullmatch(r"-?[\d,]+(?:\.\d+)?", v) else f"{v}로"
+
+
+# Facts that hold claim values: a number among them is shown with thousands commas, a list with commas between.
+_VALUED = ("decided", "found", "new", "unchanged", "changed", "basis", "plan", "answer", "provenance", "conflicts",
+           "chosen", "findings", "decisions", "values")
+
+
+def shown(v: Any) -> Any:
+    """A claim value as an answer shows it."""
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        return i18n.number(v)
+    if isinstance(v, (list, tuple)):
+        return ", ".join(str(shown(x)) for x in v)
+    return v
 
 
 def _the(*names: str) -> str:
@@ -156,7 +177,38 @@ class Responder:
 
     # --- templates ------------------------------------------------------------
     def template(self, f: Dict[str, Any]) -> str:
-        return getattr(self, "_" + f["kind"].replace("-", "_"))(f, self.t == "ko")
+        ko = self.t == "ko"
+        if f["kind"] == "value":  # asked for by name: every digit main holds, not a rounded one
+            f = {**f, "values": [(n, format(v, ",") if type(v) is float and math.isfinite(v) else v, src)
+                                 for n, v, src in f.get("values") or []]}
+        f = {k: [tuple(shown(x) for x in row) for row in v] if k in _VALUED and v else v for k, v in f.items()}
+        text = getattr(self, "_" + f["kind"].replace("-", "_"))(f, ko)
+        refused = f.get("refused")
+        if not refused:
+            return text
+        # a value the work cannot take is always said, and asked for again where the work waits for it
+        ask = "" if f["kind"] not in ("start", "held", "progress") else \
+            "값을 다시 알려 주시면 이어서 계산합니다." if ko else "Tell me the value and I'll carry on."
+        return " ".join(p for p in (text, *refused, ask) if p)
+
+    def _held(self, f, ko):
+        return f"{f['title']} 작업을 마치려면 확인이 필요합니다." if ko else f"{_cap(_the(f['title']))} needs your input to finish."
+
+    def _value(self, f, ko):
+        """What main holds, with the request each value comes from."""
+        rows = f.get("values") or []
+        nths = [nth for _, _, nth in rows]
+        one = len(set(nths)) == 1 and nths[0]
+        parts = []
+        for label, v, nth in rows:
+            src = "" if one or not nth else f"({nth} 요청)" if ko else f" (from your {nth} request)"
+            parts.append(f"{i18n.josa(label, '은/는')} {v}{src}입니다." if ko else _cap(f"{_the(label)} is {v}{src}."))
+        if one:
+            parts.append(f"{one} 요청에서 나온 값입니다." if ko else f"That comes from your {one} request.")
+        for label in f.get("unsettled") or []:
+            parts.append(f"{i18n.josa(label, '은/는')} 아직 정해지지 않았습니다." if ko
+                         else _cap(f"{_the(label)} is not settled yet."))
+        return (" ".join(parts) + self._disagree(f, ko)).strip()
 
     def _pairs(self, pairs, ko: bool) -> List[str]:
         if ko:
@@ -604,21 +656,23 @@ class Responder:
             found = ", ".join(f"{i18n.josa(l, '은/는')} {v}" if ko else f"{l} {v}" for l, v in f["plan"])
             out = f"확인했습니다. {found}입니다." if ko else f"Here is what I found: {found}."
             return " ".join(p for p in (created_line, out, cannot) if p) + unapplied + self._disagree(f, ko)
-        plan = " → ".join(", ".join(map(str, v)) if isinstance(v, list) else str(v) for _, v in f["plan"])
+        plan = " → ".join(str(v) for _, v in f["plan"])
         out = (f"일정입니다. {plan}." if ko and f.get("is_plan") else
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
         if not ko and f.get("is_plan"):
             out = f"Here is your plan: {plan}."
+        if not plan and f.get("provenance"):  # a correction nothing depends on: what changed is the whole answer
+            out = ""
         if created_line:
             out = f"{created_line} {out}" if plan else created_line
         for label, value, nth, how in f.get("provenance") or []:
             if ko:
                 # a condition the plan does not show by itself ("교통편(KTX)") is named with its value
-                shown = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
-                named = label if shown in plan else f"{label}({shown})"
+                text = str(value)
+                named = label if text in plan else f"{label}({text})"
                 out += (f" {i18n.josa(label, '은/는')} {nth} 요청에서 {_to(value)} 바꿨습니다." if how == "changed"
                         else f" {named} 조건은 {nth} 요청에서 반영했습니다.")
             else:
                 out += " " + _cap(f"{_the(label)} was changed to {value} in your {nth} request." if how == "changed"
                                   else f"{_the(label)} ({value}) came from your {nth} request.")
-        return out + (f" {cannot}" if cannot else "") + unapplied + self._disagree(f, ko)
+        return out.strip() + (f" {cannot}" if cannot else "") + unapplied + self._disagree(f, ko)

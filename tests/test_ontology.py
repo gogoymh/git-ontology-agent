@@ -89,8 +89,10 @@ class DependencyGraph(unittest.TestCase):
         minimal = Claim("c.min", FINDING, value=None, from_="", depends_on=[], label="", at=0,
                         corrects="", prev=None, alternatives=[], noted=False, check="")
         self.assertEqual(minimal.to_dict(), {"id": "c.min", "type": FINDING, "status": "confirmed"})
-        for empty in (None, "", [], 0, False):
-            self.assertNotIn("value", Claim("c.e", FINDING, value=empty).to_dict())
+        self.assertNotIn("value", Claim("c.e", FINDING, value=None).to_dict())
+        for given in ("", [], 0, False):  # a value that was given is kept, however empty it looks
+            stored = Claim("c.e", FINDING, value=given).to_dict()["value"]
+            self.assertEqual((type(stored), stored), (type(given), given))
         self.assertEqual(Claim("c.dict", FINDING, value={}).to_dict()["value"], {})
 
         rich = Claim(

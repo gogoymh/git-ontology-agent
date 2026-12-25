@@ -86,6 +86,11 @@ class Skill:
     # left under these ids is marked invalid when the request opens, never passed off as its answer.
     produces: Tuple[str, ...] = ()
     uses_workspace: bool = False
+    # takes any request: owning one says nothing about whose work it is
+    fallback: bool = False
+    # its merged result stands until someone corrects it: main answers questions about it, and one input is corrected
+    # on main without redoing the rest (not a lookup like the calendar, which is read again each time)
+    settled: bool = False
 
     def __init__(self, lang: str = "en"):
         self.lang = i18n.template_lang(lang)
@@ -128,6 +133,22 @@ class Skill:
 
     def pending(self, state: State) -> List[str]:
         """Labels of the work still to do."""
+        return []
+
+    def names(self, cid: str) -> List[str]:
+        """What this skill calls the claim `cid`, in every language it speaks; [] when the claim is not its own."""
+        return []
+
+    def title_on(self, text: str, state: State) -> str:
+        """The title of work already on `state` that `text` follows up on."""
+        return self.title(text)
+
+    def refused(self, text: str) -> List[str]:
+        """A sentence for each value `text` gives that this skill cannot take ("-5 units")."""
+        return []
+
+    def waiting(self, state: State) -> List[str]:
+        """Why the work cannot go on until the user says more; [] while it can."""
         return []
 
 
@@ -528,6 +549,7 @@ def _values(claim: Optional[Claim]) -> List[str]:
 
 class TripSkill(Skill):
     name = "trip"
+    settled = True
     PIPELINE = produces = ("plan.train", "hotel.candidates", "plan.hotel", "plan.total")
 
     def owns(self, text):
@@ -550,6 +572,12 @@ class TripSkill(Skill):
     def title(self, text):
         city = self._city(text.lower()) or "busan"
         return _t(self.lang, f"{CITIES[city]['en']} trip plan", f"{CITIES[city]['ko']} 출장 일정")
+
+    def title_on(self, text, state):
+        if self._city(text.lower()) or state.get("trip.city") is None:
+            return self.title(text)
+        city = self._city_of(state)
+        return _t(self.lang, f"{city['en']} trip plan", f"{city['ko']} 출장 일정")
 
     def start_facts(self, text):
         t = text.lower()
@@ -575,18 +603,23 @@ class TripSkill(Skill):
                     hits.append((i, key))
         return min(hits)[1] if hits else None
 
+    _LABELS = {
+        "en": {"trip.city": "trip city", "constraint.budget": "budget", "plan.train": "KTX",
+               "hotel.candidates": "hotel candidates", "plan.hotel": "hotel", "plan.total": "total",
+               "constraint.transport": "transport", "constraint.lodging": "hotel area", "constraint.meal": "meals",
+               "constraint.depart": "departure", "constraint.return": "return",
+               "constraint.duration": "trip length", "constraint.party": "travel party"},
+        "ko": {"trip.city": "출장지", "constraint.budget": "예산", "plan.train": "KTX",
+               "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계",
+               "constraint.transport": "교통편", "constraint.lodging": "숙소 위치", "constraint.meal": "식사",
+               "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간",
+               "constraint.party": "동행"}}
+
     def label(self, cid: str) -> str:
-        en = {"trip.city": "trip city", "constraint.budget": "budget", "plan.train": "KTX",
-              "hotel.candidates": "hotel candidates", "plan.hotel": "hotel", "plan.total": "total",
-              "constraint.transport": "transport", "constraint.lodging": "hotel area", "constraint.meal": "meals",
-              "constraint.depart": "departure", "constraint.return": "return", "constraint.duration": "trip length",
-              "constraint.party": "travel party"}
-        ko = {"trip.city": "출장지", "constraint.budget": "예산", "plan.train": "KTX",
-              "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계",
-              "constraint.transport": "교통편", "constraint.lodging": "숙소 위치", "constraint.meal": "식사",
-              "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간",
-              "constraint.party": "동행"}
-        return (ko if self.lang == "ko" else en).get(cid, cid)
+        return self._LABELS["ko" if self.lang == "ko" else "en"].get(cid, cid)
+
+    def names(self, cid):
+        return [labels[cid] for labels in self._LABELS.values() if cid in labels]
 
     def interpret(self, text, req, state, at):
         t, out = text.lower(), []
@@ -759,6 +792,7 @@ def _clip(text: str, n: int = 60) -> str:
 class UnownedSkill(Skill):
     """Does no work and makes no claim; the answers say the request cannot be handled offline."""
     name = "unowned"
+    fallback = True
 
     def owns(self, text):
         return True
@@ -1101,6 +1135,7 @@ def _new(c: Claim, old: Optional[Claim]) -> bool:
 
 
 class LLMSkill(Skill):
+    fallback = True
     name = "llm"
 
     def __init__(self, llm: LLM, lang: str = "en", workspace: str = "", max_steps: Optional[int] = None):

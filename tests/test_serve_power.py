@@ -3,6 +3,7 @@ import io
 import json
 import shutil
 import tempfile
+import threading
 import unittest
 
 from goa.agent import Agent
@@ -14,14 +15,33 @@ class ServePowerCommands(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="goa-power-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def _run_server(self, agent: Agent, commands):
+    def _run_server(self, agent: Agent, commands, work_after=None):
+        """Every event of one server run. With `work_after`, a command type, the worker takes no step before such a
+        command was handled: which of the two threads is faster must not decide what the command finds open."""
         inp = io.StringIO("".join(json.dumps(c) + "\n" for c in commands) + json.dumps({"type": "quit"}) + "\n")
         out = io.StringIO()
         srv = Server(lambda on_answer, on_step: agent, inp, out)
         # Attach callbacks just like a normal fresh agent would have
         agent.on_answer = srv.ev.answer
         agent.on_step = lambda b, s: srv.ev.emit("step", branch=b, subject=s)
+        if work_after:
+            handled, tick, handle = threading.Event(), agent.tick, srv.handle
+
+            def held_tick():
+                self.assertTrue(handled.wait(30), f"no {work_after} command was handled")
+                return tick() if agent.busy() else []
+
+            def noted_handle(line):
+                try:
+                    return handle(line)
+                finally:
+                    if json.loads(line)["type"] in (work_after, "quit"):
+                        handled.set()
+
+            agent.tick, srv.handle = held_tick, noted_handle
         rc = srv.run()
+        if work_after:
+            agent.tick = tick
         self.assertEqual(rc, 0)
         return [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
 
@@ -92,7 +112,7 @@ class ServePowerCommands(unittest.TestCase):
             {"type": "stop", "branch": "req/99"},
             {"type": "stop", "branch": "req/1"},
             {"type": "branches"},
-        ])
+        ], work_after="branches")
         errors = [e["message"] for e in events if e["type"] == "error"]
         self.assertTrue(any("no open task" in m for m in errors), errors)
 
@@ -115,7 +135,7 @@ class ServePowerCommands(unittest.TestCase):
         self.assertEqual([t.branch for t in agent.open_tasks()], ["req/1"])
 
         # Serve accepts `{"type": "cancel"}` as an alias for `{"type": "stop"}`
-        events = self._run_server(agent, [{"type": "cancel"}])
+        events = self._run_server(agent, [{"type": "cancel"}], work_after="cancel")
         stopped = next(e for e in events if e["type"] == "stopped")
         self.assertEqual(stopped["tasks"][0]["cancelled_ref"], "cancelled/req/1")
         self.assertEqual(agent.open_tasks(), [])

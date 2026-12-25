@@ -1,0 +1,26 @@
+{
+  "name": "inventory",
+  "title": {"en": "Inventory reorder", "ko": "재고 보충"},
+  "triggers": ["inventory", "reorder point", "reorder", "재고 보충", "재고 관리", "발주 계획"],
+  "inputs": [
+    {"id": "inventory.demand", "type": "Constraint", "label": {"en": "daily demand", "ko": "하루 판매량"}, "default": 40, "parse": "number", "keywords": ["per day", "daily", "하루", "판매량"], "min": 0, "max": 10000000},
+    {"id": "inventory.lead", "type": "Constraint", "label": {"en": "lead time", "ko": "납기"}, "default": 7, "parse": "number", "keywords": ["days", "day", "일", "납기"], "min": 1, "max": 365},
+    {"id": "inventory.stock", "type": "Constraint", "label": {"en": "stock on hand", "ko": "현재고"}, "default": 500, "parse": "number", "keywords": ["in stock", "on hand", "개", "현재고"], "min": 0, "max": 1000000000},
+    {"id": "inventory.box", "type": "Constraint", "label": {"en": "units per box", "ko": "박스당 수량"}, "default": 24, "parse": "number", "keywords": ["per box", "박스당"], "min": 1, "max": 100000}
+  ],
+  "claims": [
+    {"id": "inventory.safety", "type": "Finding", "label": {"en": "safety stock", "ko": "안전 재고"}, "depends_on": ["inventory.demand", "inventory.lead"], "value": {"ceil": {"mul": [{"ref": "inventory.demand"}, {"ref": "inventory.lead"}, 0.5]}}},
+    {"id": "inventory.point", "type": "Finding", "label": {"en": "reorder point", "ko": "발주점"}, "depends_on": ["inventory.demand", "inventory.lead", "inventory.safety"], "value": {"sum": [{"mul": [{"ref": "inventory.demand"}, {"ref": "inventory.lead"}]}, {"ref": "inventory.safety"}]}},
+    {"id": "inventory.target", "type": "Finding", "label": {"en": "target stock", "ko": "목표 재고"}, "depends_on": ["inventory.point", "inventory.demand"], "value": {"sum": [{"ref": "inventory.point"}, {"mul": [{"ref": "inventory.demand"}, 14]}]}},
+    {"id": "inventory.boxes", "type": "Finding", "label": {"en": "boxes to order", "ko": "발주 박스"}, "depends_on": ["inventory.target", "inventory.stock", "inventory.box"], "value": {"ceil": {"div": [{"max": [0, {"sub": [{"ref": "inventory.target"}, {"ref": "inventory.stock"}]}]}, {"ref": "inventory.box"}]}}},
+    {"id": "inventory.decision", "type": "Decision", "label": {"en": "reorder decision", "ko": "발주 결정"}, "depends_on": ["inventory.stock", "inventory.point", "inventory.boxes"], "value": {"if": [{"lte": [{"ref": "inventory.stock"}, {"ref": "inventory.point"}]}, {"format": "order {b} boxes now", "args": {"b": {"ref": "inventory.boxes"}}}, {"format": "wait until stock falls to {p}", "args": {"p": {"ref": "inventory.point"}}}]}}
+  ],
+  "examples": [
+    {"text": "재고 보충 계획: 하루 60, 현재고 300개", "lang": "ko", "expect": {"inventory.demand": 60, "inventory.stock": 300}},
+    {"text": "Inventory check: 200 in stock, lead time 10 days", "lang": "en", "expect": {"inventory.stock": 200, "inventory.lead": 10}},
+    {"text": "재고 관리 납기 5일로 계산해줘", "lang": "ko", "expect": {"inventory.lead": 5}},
+    {"text": "Reorder with 12 per box", "lang": "en", "expect": {"inventory.box": 12}},
+    {"text": "발주 계획 세워줘", "lang": "ko", "expect": {}},
+    {"text": "Inventory: raise the safety stock", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

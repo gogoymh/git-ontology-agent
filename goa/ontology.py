@@ -42,8 +42,19 @@ def _copy_val(v: object) -> object:
     return copy.deepcopy(v)
 
 
-def _opt_val(v: object) -> object:
-    return None if (v is None or v == "" or v == [] or v == 0) else v
+def same_value(a: object, b: object) -> bool:
+    """Whether two claim values are the same one: 0, False, "", [] and None are five different values.
+
+    Python has `0 == False`, so a number never equals a boolean here, at any depth; 1 and 1.0 are the same number."""
+    if a is b:
+        return True
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(same_value, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_value(v, b[k]) for k, v in a.items())
+    return a == b
 
 
 @dataclass
@@ -81,10 +92,11 @@ class Claim:
         return self.evidence == "inferred"
 
     def to_dict(self) -> dict:
-        # keep state.yaml short: drop empty optional fields (None, "", [], 0)
+        # keep state.yaml short: drop empty optional fields. A value is dropped only when it is None: 0, False, ""
+        # and [] are values the user or the work gave (a state written before kept none of them and reads as None)
         d: dict = {"id": self.id, "type": self.type}
         v = self.value
-        if v is not None and v != "" and v != [] and v != 0:
+        if v is not None:
             d["value"] = _copy_val(v)
         d["status"] = self.status
         if self.depends_on:
@@ -96,7 +108,7 @@ class Claim:
         if self.corrects:
             d["corrects"] = self.corrects
         p = self.prev
-        if p is not None and p != "" and p != [] and p != 0:
+        if p is not None:
             d["prev"] = _copy_val(p)
         if self.alternatives:
             d["alternatives"] = [_copy_val(x) for x in self.alternatives]
@@ -171,14 +183,9 @@ class Claim:
                 return False
         s_alts, o_alts = self.alternatives, other.alternatives
         if s_alts or o_alts:
-            if type(s_alts) is list and type(o_alts) is list:
-                if s_alts != o_alts:
-                    return False
-            elif list(s_alts or ()) != list(o_alts or ()):
+            if not same_value(list(s_alts or ()), list(o_alts or ())):
                 return False
-        if _opt_val(self.prev) != _opt_val(other.prev):
-            return False
-        return _opt_val(self.value) == _opt_val(other.value)
+        return same_value(self.prev, other.prev) and same_value(self.value, other.value)
 
 
 def _strict_json_object(pairs):
@@ -371,7 +378,7 @@ class State:
         An invalid or conflicting claim said again is not restated; the value the user said comes back.
         """
         old = self.get(claim.id)
-        return old is not None and old.status == CONFIRMED and old.value == claim.value and old.check == claim.check
+        return old is not None and old.status == CONFIRMED and same_value(old.value, claim.value) and old.check == claim.check
 
     def correct(self, claim: Claim) -> Tuple[Optional[Claim], List[str]]:
         """Retract the old value of claim.id, commit the new one, invalidate dependents."""
@@ -1122,7 +1129,7 @@ def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge],
             vals = []
             for v in (o.value, t.value):
                 for x in (v if isinstance(v, list) else [v]):
-                    if x not in vals:
+                    if not any(same_value(x, y) for y in vals):
                         vals.append(x)
             merged = Claim.from_dict(t.to_dict())
             merged.value = vals[0] if len(vals) == 1 else vals
@@ -1137,7 +1144,7 @@ def _rule(o: Claim, t: Claim, conflicts: List[Conflict], judge: Optional[Judge],
             if o.status == INVALID and t.status == INVALID:
                 return t if t.at >= o.at else o
             return t if o.status == INVALID else o         # recomputed side wins
-        if o.value == t.value and o.status == t.status == CONFIRMED:
+        if same_value(o.value, t.value) and o.status == t.status == CONFIRMED:
             # two requests reached the same value: nothing competes, so nobody is asked and main's claim stays
             _log.debug("%s: %s and %s agree on %r, kept as it is", t.id, o.from_, t.from_, t.value)
             if t.check and not o.check:
@@ -1169,8 +1176,8 @@ def _same_effective_claim(a: Optional[Claim], b: Optional[Claim]) -> bool:
         and b is not None
         and a.type == b.type
         and a.status == b.status
-        and a.value == b.value
-        and a.alternatives == b.alternatives
+        and same_value(a.value, b.value)
+        and same_value(a.alternatives, b.alternatives)
         and set(a.depends_on) == set(b.depends_on)
     )
 

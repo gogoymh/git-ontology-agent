@@ -14,7 +14,7 @@ from pathlib import Path
 from tests.gitrepo import cached_tree, copy_tree, git
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "main_to_work.sh"
-WORK = "preconquer-gogoymh"
+WORK = "preconquer-someone-abc123"
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t.invalid", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@t.invalid", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
 

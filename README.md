@@ -313,7 +313,7 @@ Two `goa ask` runs, or `goa serve` and `goa ask`, can share one conversation: ev
 
 ### Declarative skills
 
-A new offline domain is one JSON file: the claims, what each `depends_on`, and how its value is computed from a small fixed set of operations (`ref`, `sum`, `mul`, `sub`, `min`, `max`, `count`, `filter`, `join`, `lookup`, `lte`, `gte`, `eq`, `if`, `format`). No `eval`, no Python. Routing, corrections, partial recomputation and the 3-way merge work as for the built-in skills.
+A new offline domain is one JSON file: the claims, what each `depends_on`, and how its value is computed from a small fixed set of operations (`ref`, `sum`, `mul`, `sub`, `div`, `pow`, `ceil`, `round`, `min`, `max`, `count`, `filter`, `join`, `lookup`, `lte`, `gte`, `eq`, `if`, `format`). No `eval`, no Python. Routing, corrections, partial recomputation and the 3-way merge work as for the built-in skills.
 
 ```json
 {
@@ -335,7 +335,11 @@ goa tools --check-specs ~/my-specs                            # does each spec r
 
 Give a spec `examples` and it grades itself: `{"text": "행사 60명, 예산 200만원", "lang": "ko", "expect": {"event.guests": 60, "event.budget": 2000000}}` must read exactly those inputs and nothing else (add `"mentions": true` to require the spec notices the text). `goa tools --check-specs` prints the spec, the example, and got vs. expected for every mismatch. Numbers like `2,000,000`, `200만`, `2m` or `15k` bind one-to-one to the nearest keyword in the same clause; unit words (`원`, `won`, `명`, `%`) bind only to the number right before them. The test suite also grades every spec automatically: changing any one input recomputes exactly its transitive `depends_on` closure.
 
-Ten built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, monthly expense report, office move, product launch, customer onboarding, and quote/invoice (quantity, unit price, discount, VAT → subtotal, tax, total). Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
+Twenty-two built-in domains live in [`goa/specs`](goa/specs): event preparation, release checklist, hiring plan, marketing campaign, sprint plan, expense report, office move, product launch, customer onboarding, quote/invoice, loan repayment, meal plan, subscription break-even, inventory reorder, training course, household move, ad budget split, payroll, content schedule, bus charter, savings goal and room painting. Say "move the venue to Rooftop" mid-way and only the venue capacity, fee and seating are recomputed; catering and welcome kits keep their value, origin and time. A spec with a dependency cycle, an unknown id or an unknown operation is refused when it loads, with an English error.
+
+A claim's `value` can compute with `sum`, `sub`, `mul`, `div`, `min`, `max`, `ceil`, `round` and `pow` (`{"ceil": {"div": [61, 45]}}` is 2). Give a number input `min` and `max`, and `"currency": "KRW"` for money: a value outside them, `1/2` or `$250` is never replaced by the default. The answer says why it was not used, and the request stays open until you give another one. A division by zero or a non-finite result is never confirmed.
+
+**Finished work stays editable.** After the merge, "lower the budget to 500,000 won" opens a new `req/<n>` from `main` that corrects that one input and recomputes only its dependents; if two finished jobs could take it, GOA asks which. "What is the grand total?" is answered from the confirmed values on `main` with the request they came from, and nothing is recomputed. A request another domain owns, or "a separate new quote", opens its own branch and leaves the open work untouched.
 
 ### Auditing committed state
 
@@ -532,10 +536,11 @@ python3 -m unittest tests.test_ontology_scale -q                  # graph diagno
 
 A regression prints the metric, suspect modules and the exact command to reproduce it. Latency is recorded on both the wall clock and CPU time (process plus git children), and judged on CPU time when both results have it (defaults allow no accuracy drop and up to +50% and +50 ms on p50).
 
-Every merge into `preconquer-gogoymh` is benchmarked by [`scripts/bench_watch.py`](scripts/bench_watch.py): it exports the merged commit with `git archive`, runs the suite headless and compares with the previous run. A latency flag is re-measured side by side against the previous commit, and `last.json` keeps the lowest latency measured for the commit so machine load neither files a false regression nor inflates the next baseline. Results live in `.git/goa-bench/`; a confirmed drop writes `regression.md`, which a Preconquer workflow turns into an issue.
+Every merge into the work branch is benchmarked by [`scripts/bench_watch.py`](scripts/bench_watch.py): it exports the merged commit with `git archive`, runs the suite headless and compares with the previous run. A latency flag is re-measured side by side against the previous commit, and `last.json` keeps the lowest latency measured for the commit so machine load neither files a false regression nor inflates the next baseline. Results live in `.git/goa-bench/`; a confirmed drop writes `regression.md`, which a Preconquer workflow turns into an issue.
 
 ```bash
-git show preconquer-gogoymh:scripts/bench_watch.py | python3 - --ref preconquer-gogoymh
+branch="${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}"
+git show "$branch:scripts/bench_watch.py" | python3 - --ref "$branch"
 ```
 
 Competitor repos ([openclaw](https://github.com/openclaw/openclaw), [hermes-agent](https://github.com/NousResearch/hermes-agent) and the oh-my harnesses for Claude Code, Codex and OpenCode) are watched daily by [`scripts/scout_watch.py`](scripts/scout_watch.py). It writes `.git/goa-scout/digest.md` with every new release and feature commit, linked; the Preconquer workflow [`Competitor scout`](scripts/competitor-scout.workflow.json) hands it to an agent that files at most three non-duplicate suggested tickets, and skips the agent on a quiet day.

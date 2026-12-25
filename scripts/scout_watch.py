@@ -4,7 +4,8 @@
 Meant to run from the Preconquer workflow 'Competitor scout' in the project folder, whatever branch
 that folder has checked out:
 
-  git show preconquer-gogoymh:scripts/scout_watch.py | python3 -
+  branch="${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}"
+  git show "$branch:scripts/scout_watch.py" | python3 -
 
 What one run does:
   1. Reads the state folder (<git common dir>/goa-scout by default). When the last digest.md is gone,

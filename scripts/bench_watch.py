@@ -4,7 +4,8 @@
 Meant to run from a Preconquer workflow routine in the project folder, whatever branch
 that folder has checked out:
 
-  git show preconquer-gogoymh:scripts/bench_watch.py | python3 - --ref preconquer-gogoymh
+  branch="${PRECONQUER_WORK_BRANCH:-$(git config --get preconquer.workBranch)}"
+  git show "$branch:scripts/bench_watch.py" | python3 - --ref "$branch"
 
 What one run does:
   1. Resolves --ref. If its commit was already benchmarked, exits 0 right away.
@@ -238,7 +239,7 @@ def single_run(state: Path):
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Benchmark each new merge on a branch and compare with the previous result.")
-    p.add_argument("--ref", default="preconquer-gogoymh", help="branch or commit to watch (default: preconquer-gogoymh)")
+    p.add_argument("--ref", default=None, help="branch or commit to watch (default: the work branch)")
     p.add_argument("--repo", type=Path, default=Path.cwd(), help="any folder inside the repository (default: cwd)")
     p.add_argument("--state-dir", type=Path, default=None, help="where results live (default: <git common dir>/goa-bench)")
     p.add_argument("--previous", type=Path, default=None, help="compare with this result JSON instead of the last run")
@@ -251,6 +252,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = p.parse_args(argv)
 
     repo = Path(git("rev-parse", "--show-toplevel", cwd=args.repo))
+    if not args.ref:
+        args.ref = os.environ.get("PRECONQUER_WORK_BRANCH") or git("config", "--get", "preconquer.workBranch", cwd=repo, check=False)
+        if not args.ref:
+            p.error("no work branch: pass --ref, or set PRECONQUER_WORK_BRANCH or git config preconquer.workBranch")
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo))
     state = (args.state_dir or Path(os.environ.get("GOA_BENCH_STATE") or common / "goa-bench")).resolve()
 

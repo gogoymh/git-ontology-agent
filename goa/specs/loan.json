@@ -1,0 +1,26 @@
+{
+  "name": "loan",
+  "title": {"en": "Loan repayment", "ko": "대출 상환"},
+  "triggers": ["loan", "mortgage", "대출"],
+  "inputs": [
+    {"id": "loan.amount", "type": "Constraint", "label": {"en": "principal", "ko": "대출금"}, "default": 300000000, "parse": "number", "keywords": ["principal", "won", "대출금", "원"], "min": 0, "max": 1000000000000},
+    {"id": "loan.rate", "type": "Constraint", "label": {"en": "interest rate", "ko": "금리"}, "default": 4, "parse": "number", "keywords": ["interest rate", "interest", "percent", "%", "금리", "이율"], "min": 0, "max": 100},
+    {"id": "loan.years", "type": "Constraint", "label": {"en": "term", "ko": "상환 기간"}, "default": 30, "parse": "number", "keywords": ["years", "year", "년"], "min": 1, "max": 100}
+  ],
+  "claims": [
+    {"id": "loan.months", "type": "Finding", "label": {"en": "number of payments", "ko": "상환 횟수"}, "depends_on": ["loan.years"], "value": {"mul": [{"ref": "loan.years"}, 12]}},
+    {"id": "loan.monthly_rate", "type": "Finding", "label": {"en": "monthly rate", "ko": "월 이율"}, "depends_on": ["loan.rate"], "value": {"div": [{"ref": "loan.rate"}, 1200]}},
+    {"id": "loan.payment", "type": "Finding", "label": {"en": "monthly payment", "ko": "월 상환액"}, "depends_on": ["loan.monthly_rate", "loan.amount", "loan.months"], "value": {"if": [{"eq": [{"ref": "loan.monthly_rate"}, 0]}, {"round": {"div": [{"ref": "loan.amount"}, {"ref": "loan.months"}]}}, {"round": {"div": [{"mul": [{"ref": "loan.amount"}, {"ref": "loan.monthly_rate"}]}, {"sub": [1, {"pow": [{"sum": [1, {"ref": "loan.monthly_rate"}]}, {"sub": [0, {"ref": "loan.months"}]}]}]}]}}]}},
+    {"id": "loan.repaid", "type": "Finding", "label": {"en": "total repaid", "ko": "총 상환액"}, "depends_on": ["loan.payment", "loan.months"], "value": {"mul": [{"ref": "loan.payment"}, {"ref": "loan.months"}]}},
+    {"id": "loan.interest", "type": "Finding", "label": {"en": "total interest", "ko": "총 이자"}, "depends_on": ["loan.repaid", "loan.amount"], "value": {"max": [0, {"sub": [{"ref": "loan.repaid"}, {"ref": "loan.amount"}]}]}},
+    {"id": "loan.plan", "type": "Decision", "label": {"en": "repayment plan", "ko": "상환 계획"}, "depends_on": ["loan.payment", "loan.months", "loan.interest"], "value": {"format": "₩{p} a month for {n} months, ₩{i} in interest", "args": {"p": {"ref": "loan.payment"}, "n": {"ref": "loan.months"}, "i": {"ref": "loan.interest"}}}}
+  ],
+  "examples": [
+    {"text": "대출 상환 계산: 대출금 3억원, 금리 4%, 30년", "lang": "ko", "expect": {"loan.amount": 300000000, "loan.rate": 4, "loan.years": 30}},
+    {"text": "Loan of 200,000,000 won at 5% over 20 years", "lang": "en", "expect": {"loan.amount": 200000000, "loan.rate": 5, "loan.years": 20}},
+    {"text": "대출 금리 3.5%로 계산해줘", "lang": "ko", "expect": {"loan.rate": 3.5}},
+    {"text": "Mortgage for 15 years", "lang": "en", "expect": {"loan.years": 15}},
+    {"text": "대출 상환표 만들어줘", "lang": "ko", "expect": {}},
+    {"text": "Loan: check the monthly payment", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

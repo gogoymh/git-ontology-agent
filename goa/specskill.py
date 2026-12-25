@@ -21,7 +21,13 @@ routes, corrects, partially recomputes and merges exactly like the built-in trip
 
 A value is a JSON literal or one operation from a small fixed set (OPS below): constants, references, sums,
 products, differences, min/max, counts, list filters, joins, lookups, comparisons, `if`, and `format` with
-`{name}` placeholders. Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
+`{name}` placeholders, plus `{"div": [a, b]}`, `{"ceil": x}`, `{"round": x}` or `{"round": [x, digits]}` (half away
+from zero) and `{"pow": [a, b]}`. Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
+A division by zero or a result that is not a finite number confirms nothing: the request waits and says why.
+
+A number input may carry `min` and `max` (both inclusive) and `currency` ("KRW" unless its keywords say otherwise).
+A value outside them, or in another currency, is never stored and never replaced by the default: the answer says
+why and the work built on it waits for a new value.
 
 Optional `examples` say how the spec should read its own sentences; `goa tools --check-specs` checks them (never the
 loader, so loading costs nothing more). Each text must read exactly the inputs its `expect` names and nothing else;
@@ -32,22 +38,33 @@ loader, so loading costs nothing more). Each text must read exactly the inputs i
 
 Numbers ("2,000,000", "200만", "1억 5천만", "2m", "15k") bind to a keyword next to them in the same clause, one
 number to one input: a unit word (원, won, 명, %) only to the number right before it, and never across another
-number, another input's keyword, a comma, "and" or "그리고". A tie between two readings reads neither.
+number, another input's keyword, a comma, "and" or "그리고". A tie between two readings reads neither. "-5" is
+negative; a range ("20-30"), a fraction ("1/2") and a misplaced comma ("15,00") are not one number and are not read;
+an amount turned down ("20개 말고 30개", "not 20 but 30") is skipped.
 
 A spec is checked when it loads: unknown operations, ids that do not exist, references a claim does not list in
-`depends_on`, and dependency cycles are refused with an English error naming the file and the claim.
+`depends_on`, dependency cycles, more than _MAX_CLAIMS claims, and patterns whose matching time can explode (a repeat
+inside a repeat) are refused with an English error naming the file and the claim.
 
 Built-in specs live in goa/specs/*.json; GOA_SPECS adds folders of the user's own (os.pathsep-separated).
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
-from . import log
-from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, Claim, State
+try:
+    from re import _constants as _sre, _parser as _sre_parse  # Python 3.11+
+except ImportError:  # pragma: no cover - depends on the interpreter
+    import sre_constants as _sre  # type: ignore[no-redef]
+    import sre_parse as _sre_parse  # type: ignore[no-redef]
+
+from . import i18n, log
+from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
 _log = log.get("specs")
@@ -59,12 +76,17 @@ PARSERS = ("number", "choice", "choices", "pattern")
 _ID = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 _MAX_SPEC_BYTES = 256 * 1024
 _MAX_DEPTH = 32
+_MAX_CLAIMS = 150      # each claim is one commit of work, and one run takes at most 200 steps
+_MAX_REPEATS = 8       # variable repeats in one pattern
+_PATTERN_TEXT = 2000   # characters of a message a pattern reads
+_MAX_NUMBER = 10 ** 15  # what a number input takes at most when its spec sets no `max`
 
 # op -> the other keys it may carry. The op's own key holds its argument(s).
 OPS: Dict[str, Tuple[str, ...]] = {
     "const": (), "ref": (), "sum": (), "mul": (), "sub": (), "min": (), "max": (), "count": (),
     "filter": ("where", "pick"), "join": ("sep",), "lookup": ("table", "default"),
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
+    "div": (), "ceil": (), "round": (), "pow": (),
 }
 _WHERE = ("field", "has", "lte", "gte", "eq")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -72,6 +94,14 @@ _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 class SpecError(ValueError):
     """A spec that cannot be loaded; the message names the file and what is wrong."""
+
+
+class CalcError(ValueError):
+    """A value that cannot be computed from the inputs as they are. `reason` is "zero" or "range"."""
+
+    def __init__(self, reason: str):
+        super().__init__("division by zero" if reason == "zero" else "the result is not a finite number")
+        self.reason = reason
 
 
 # --- loading and checking -----------------------------------------------------------
@@ -87,6 +117,8 @@ def load_spec(path: str) -> Dict[str, Any]:
         raise SpecError(f"spec {name}: cannot read it: {e}") from e
     except json.JSONDecodeError as e:
         raise SpecError(f"spec {name}: not valid JSON: {e}") from e
+    except (ValueError, RecursionError) as e:
+        raise SpecError(f"spec {name}: cannot parse it: {type(e).__name__}") from e
     check_spec(spec, name)
     return spec
 
@@ -105,6 +137,9 @@ def check_spec(spec: Any, name: str = "spec") -> None:
     inputs, claims = spec.get("inputs", []), spec.get("claims")
     if not isinstance(inputs, list) or not isinstance(claims, list) or not claims:
         fail("`inputs` must be a list and `claims` a non-empty list")
+    if len(claims) > _MAX_CLAIMS or len(inputs) > _MAX_CLAIMS:
+        fail(f"{max(len(claims), len(inputs))} claims make the dependency chain too long; "
+             f"a spec can have at most {_MAX_CLAIMS}")
     ids: Dict[str, Dict[str, Any]] = {}
     for item in inputs + claims:
         if not isinstance(item, dict):
@@ -127,6 +162,7 @@ def check_spec(spec: Any, name: str = "spec") -> None:
             fail(f"input {cid}: `options` must list the values it can take")
         if parse == "number" and not (isinstance(item.get("keywords"), list) and item["keywords"]):
             fail(f"input {cid}: a number needs `keywords` that stand next to it")
+        _check_bounds(item, fail)
         if parse == "pattern":
             pat = item.get("pattern")
             if not isinstance(pat, str) or len(pat) > 200:
@@ -136,6 +172,9 @@ def check_spec(spec: Any, name: str = "spec") -> None:
                     fail(f"input {cid}: `pattern` must have exactly one group")
             except re.error as e:
                 fail(f"input {cid}: bad pattern: {e}")
+            why = _slow_pattern(pat)
+            if why:
+                fail(f"input {cid}: unsafe pattern: {why}, so matching could take exponential time")
         if item.get("depends_on"):
             fail(f"input {cid}: an input is the user's word and depends on nothing")
     for item in claims:
@@ -162,9 +201,100 @@ def check_spec(spec: Any, name: str = "spec") -> None:
     _topo(claims, fail)
 
 
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and _finite(v)
+
+
+def _finite(v: Any) -> bool:
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def _check_bounds(item: Dict[str, Any], fail) -> None:
+    """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
+    cid = item["id"]
+    named = [k for k in ("min", "max", "currency") if k in item]
+    if not named:
+        return
+    if item.get("parse") != "number":
+        fail(f"input {cid}: `{named[0]}` belongs to number inputs only")
+    for k in ("min", "max"):
+        if k in item and not _is_number(item[k]):
+            fail(f"input {cid}: `{k}` must be a finite number")
+    if "currency" in item and not (isinstance(item["currency"], str) and re.fullmatch(r"[A-Z]{3}", item["currency"])):
+        fail(f"input {cid}: `currency` must be a three-letter code, like KRW")
+    low, high, default = item.get("min"), item.get("max"), item.get("default")
+    if low is not None and high is not None and low > high:
+        fail(f"input {cid}: `min` {low} is above `max` {high}")
+    if _is_number(default) and ((low is not None and default < low) or (high is not None and default > high)):
+        fail(f"input {cid}: the default {default} is outside `min` and `max`")
+
+
+def _slow_pattern(pattern: str) -> str:
+    """Why matching `pattern` could blow up with the length of the text, or "".
+
+    Refused: a repeat of something that itself varies in length or offers alternatives ("(?:a+)+", "(?:a|ab)*",
+    "(?:a?){30}"), two open-ended repeats side by side ("a*a*"), more than one repeated wildcard, and more than
+    _MAX_REPEATS variable repeats. Some harmless patterns are refused too; every accepted one is quick."""
+    repeats = (_sre.MAX_REPEAT, _sre.MIN_REPEAT)
+    counts = {"repeat": 0, "wild": 0}
+
+    def children(op, arg) -> Iterator[Any]:
+        if op in repeats:
+            yield arg[2]
+        elif op is _sre.SUBPATTERN:
+            yield arg[-1]
+        elif op is _sre.BRANCH:
+            yield from arg[1]
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            yield arg[1]
+        elif op is _sre.GROUPREF_EXISTS:
+            yield from (a for a in arg[1:] if a is not None)
+        elif op not in (_sre.LITERAL, _sre.NOT_LITERAL, _sre.IN, _sre.ANY, _sre.AT, _sre.GROUPREF):
+            for a in arg if isinstance(arg, (list, tuple)) else (arg,):  # atomic groups and possessive repeats
+                if isinstance(a, _sre_parse.SubPattern):
+                    yield a
+
+    def walk(seq, inside: bool) -> str:
+        open_ended = False
+        for op, arg in seq:
+            again = False
+            if op in repeats:
+                low, high = arg[0], arg[1]
+                again = high > 3
+                if low != high:
+                    if inside:
+                        return "a repeat inside a repeat"
+                    counts["repeat"] += 1
+                    if counts["repeat"] > _MAX_REPEATS:
+                        return f"more than {_MAX_REPEATS} variable repeats"
+                    if again and open_ended:
+                        return "two repeats side by side"
+                    if again and any(o in (_sre.ANY, _sre.NOT_LITERAL) for o, _ in arg[2]):
+                        counts["wild"] += 1
+                        if counts["wild"] > 1:
+                            return "more than one repeated wildcard"
+                open_ended = low != high and again
+            elif op is not _sre.AT:
+                open_ended = False
+            if op is _sre.BRANCH and inside:
+                return "alternatives inside a repeat"
+            for sub in children(op, arg):
+                why = walk(sub, inside or again)
+                if why:
+                    return why
+        return ""
+
+    return walk(_sre_parse.parse(pattern), False)
+
+
 def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
     if depth > _MAX_DEPTH:
         fail(f"{where}: value nested deeper than {_MAX_DEPTH}")
+    if isinstance(e, (int, float)) and not _finite(e):
+        fail(f"{where}: {e!r} is not a finite number")
     if isinstance(e, (str, int, float, bool)) or e is None:
         return
     if isinstance(e, list):
@@ -190,8 +320,13 @@ def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
         return
     if op == "const":
         return
-    if op in ("sub", "lte", "gte", "eq") and not (isinstance(arg, list) and len(arg) == 2):
+    if op in ("sub", "lte", "gte", "eq", "div", "pow") and not (isinstance(arg, list) and len(arg) == 2):
         fail(f"{where}: `{op}` takes two values")
+    if op == "round" and isinstance(arg, list) and not (
+            len(arg) == 2 and type(arg[1]) is int and 0 <= arg[1] <= 10):
+        fail(f"{where}: `round` takes a value or [value, digits] with 0 to 10 digits")
+    if op == "ceil" and isinstance(arg, list):
+        fail(f"{where}: `ceil` takes one value")
     if op == "if" and not (isinstance(arg, list) and len(arg) == 3):
         fail(f"{where}: `if` takes [condition, then, else]")
     if op == "format":
@@ -231,25 +366,30 @@ def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
 
 
 def _topo(claims: List[Dict[str, Any]], fail) -> List[str]:
-    """Claim ids so that each comes after the work claims it depends on; a cycle is refused."""
-    work = {c["id"]: [d for d in c.get("depends_on", []) if d in {x["id"] for x in claims}] for c in claims}
+    """Claim ids so that each comes after the work claims it depends on; a cycle is refused. A loop, not recursion:
+    a long chain must not exhaust the stack."""
+    ids = {c["id"] for c in claims}
+    work = {c["id"]: [d for d in c.get("depends_on", []) if d in ids] for c in claims}
     order: List[str] = []
-    state: Dict[str, int] = {}  # 1 visiting, 2 done
-
-    def visit(cid: str, path: List[str]) -> None:
-        if state.get(cid) == 2:
-            return
-        if state.get(cid) == 1:
-            loop = path[path.index(cid):] + [cid]
-            fail(f"dependency cycle: {' -> '.join(loop)}")
-        state[cid] = 1
-        for d in work[cid]:
-            visit(d, path + [cid])
-        state[cid] = 2
-        order.append(cid)
-
+    done: Set[str] = set()
     for c in claims:
-        visit(c["id"], [])
+        if c["id"] in done:
+            continue
+        path, on_path, edges = [c["id"]], {c["id"]}, [iter(work[c["id"]])]
+        while path:
+            nxt = next(edges[-1], None)
+            if nxt is None:
+                edges.pop()
+                cid = path.pop()
+                on_path.discard(cid)
+                done.add(cid)
+                order.append(cid)
+            elif nxt in on_path:
+                fail(f"dependency cycle: {' -> '.join(path[path.index(nxt):] + [nxt])}")
+            elif nxt not in done:
+                path.append(nxt)
+                on_path.add(nxt)
+                edges.append(iter(work[nxt]))
     return order
 
 
@@ -269,7 +409,28 @@ def _num(v: Any) -> float:
 
 
 def _tidy(x: Any) -> Any:
-    return int(x) if isinstance(x, float) and x.is_integer() else x
+    """A computed number: finite or CalcError, an int when it is whole, without binary noise (0.1 * 3 is 0.3)."""
+    if not _finite(x):
+        raise CalcError("range")
+    if isinstance(x, float):
+        x = float(f"{x:.12g}") if abs(x) < 1e12 else x
+        return int(x) if x.is_integer() else x
+    return x
+
+
+def _calc(op: str, a: Any, b: Any) -> Any:
+    """div and pow in floating point, so no input can start a huge integer computation."""
+    try:
+        if op == "div":
+            return _tidy(a / b)
+        out = float(a) ** float(b)
+    except ZeroDivisionError:
+        raise CalcError("zero") from None
+    except OverflowError:
+        raise CalcError("range") from None
+    if isinstance(out, complex):  # a root of a negative number
+        raise CalcError("range")
+    return _tidy(out)
 
 
 def _list(v: Any) -> List[Any]:
@@ -283,10 +444,8 @@ def _list(v: Any) -> List[Any]:
 def _show(v: Any) -> str:
     if isinstance(v, bool):
         return "yes" if v else "no"
-    if isinstance(v, int):
-        return f"{v:,}"
-    if isinstance(v, float):
-        return f"{v:,.2f}".rstrip("0").rstrip(".")
+    if isinstance(v, (int, float)):
+        return i18n.number(v)
     if isinstance(v, list):
         return ", ".join(_show(x) for x in v)
     return str(v)
@@ -329,6 +488,14 @@ def evaluate(e: Any, env: Dict[str, Any]) -> Any:
         return _tidy((min if op == "min" else max)(nums)) if nums else 0
     if op == "sub":
         return _tidy(_num(val[0]) - _num(val[1]))
+    if op in ("div", "pow"):
+        return _calc(op, _num(val[0]), _num(val[1]))
+    if op == "ceil":
+        return math.ceil(_tidy(_num(val)))
+    if op == "round":
+        x, digits = (val[0], arg[1]) if isinstance(arg, list) else (val, 0)
+        return _tidy(float(Decimal(repr(_tidy(_num(x)))).quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP))
+                     if abs(_num(x)) < 1e15 else _num(x))
     if op in ("lte", "gte", "eq"):
         a, b = val
         if op == "eq":
@@ -360,38 +527,179 @@ def evaluate(e: Any, env: Dict[str, Any]) -> Any:
 
 
 # --- reading numbers ----------------------------------------------------------------
-# A number: digits with thousands commas or a decimal part, then a scale (Korean 천/만/억, k, m, thousand, million).
-_NUMBER = re.compile(r"(?<![a-z0-9.,])((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*"
-                     r"(천만|백만|십만|만|천|억|k(?![a-z])|m(?![a-z])|thousand\b|million\b|mil\b)?")
-_SCALE = {"천": 1e3, "만": 1e4, "십만": 1e5, "백만": 1e6, "천만": 1e7, "억": 1e8,
-          "k": 1e3, "thousand": 1e3, "m": 1e6, "mil": 1e6, "million": 1e6}
+# A run of digits with the commas and points inside it; what kind of number it is, is decided in `_split_run`.
+_RUN = re.compile(r"\d+(?:[.,]\d+)*")
+_WELL_FORMED = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_SCALE_WORD = re.compile(r"\s*(천만|백만|십만|만|천|억|k(?![a-z])|m(?![a-z])|thousand\b|million\b|mil\b)")
+_SCALE = {"천": 10 ** 3, "만": 10 ** 4, "십만": 10 ** 5, "백만": 10 ** 6, "천만": 10 ** 7, "억": 10 ** 8,
+          "k": 10 ** 3, "thousand": 10 ** 3, "m": 10 ** 6, "mil": 10 ** 6, "million": 10 ** 6}
 _KO_SCALE = ("천", "만", "십만", "백만", "천만", "억")
 # Unit words name what the number right before them counts: "60명", "2,000,000 won". They bind to nothing else.
 UNITS = frozenset(("원", "won", "krw", "명", "%", "percent", "달러", "usd", "dollars", "개", "건", "개월", "시간",
-                   "hours", "주", "weeks", "일", "days", "명분", "인분"))
+                   "hours", "주", "weeks", "일", "days", "명분", "인분", "년", "years", "year"))
 # Words that close a clause: a number never binds to a keyword across one.
 _CLAUSE = re.compile(r"[,;.!?\n]|\band\b|\bbut\b|\bthen\b|\bplus\b|그리고|하고|이고|및|또한")
 _GAP_MAX = 24  # characters between a keyword and its number, as before
+_LOOK_BACK = 24  # characters before a number that can change what it means
+_MINUS = "-−"
+_DASH = r"[-−–—~〜∼～]"
+_CURRENCIES = {"$": "USD", "us$": "USD", "usd": "USD", "달러": "USD", "불": "USD", "dollar": "USD", "dollars": "USD",
+               "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "유로": "EUR", "£": "GBP", "gbp": "GBP",
+               "pounds": "GBP", "파운드": "GBP", "¥": "JPY", "jpy": "JPY", "yen": "JPY", "엔": "JPY", "위안": "CNY",
+               "cny": "CNY", "yuan": "CNY", "₩": "KRW", "krw": "KRW", "won": "KRW", "원": "KRW"}
+_MONEY_BEFORE = re.compile(r"(us\$|[$€£¥₩]|(?<![a-z])(?:usd|eur|gbp|jpy|cny|krw))\s?$")
+_MONEY_AFTER = re.compile(r"\s*(달러|유로|파운드|(?:불|엔|위안)(?![가-힣]{2})|(?:usd|dollars?|eur|euros?|gbp|pounds"
+                          r"|jpy|yen|cny|yuan)(?![a-z]))")
+_CHANGES = re.compile(r"\b(?:chang|rais|lower|increas|decreas|reduc|cut|bump|mov|switch|updat|adjust)\w*|\bgo(?:ing)?\b")
+_KO_JOSA = r"(?:은|는|이|가|을|를|도)?"
 
 
-def _tokens(t: str) -> List[Tuple[int, int, float]]:
-    """(start, end, value) of every number in `t`; "1억 5천만" is one number."""
-    out: List[Tuple[int, int, float, str]] = []
-    for m in _NUMBER.finditer(t):
-        scale = (m.group(2) or "").strip()
-        val = float(m.group(1).replace(",", "")) * _SCALE.get(scale, 1)
-        end = m.end(2) if m.group(2) else m.end(1)
-        prev = out[-1] if out else None
-        if prev and prev[3] in _KO_SCALE and scale in _KO_SCALE and _SCALE[scale] < _SCALE[prev[3]] \
-                and not t[prev[1]:m.start()].strip():
-            out[-1] = (prev[0], end, prev[2] + val, scale)
+class _Num(NamedTuple):
+    start: int
+    end: int
+    value: Any              # None: it is written in a way that names no single number
+    currency: str = ""      # the currency said with it
+    told: bool = True       # whether an unreadable one is reported (a date or a version is not)
+
+
+def _split_run(run: str) -> List[Tuple[int, int, bool]]:
+    """(start, end, well formed) of the numbers in one run of digits, commas and points."""
+    if _WELL_FORMED.fullmatch(run):
+        return [(0, len(run), True)]
+    if len(run) > 60:
+        return [(0, len(run), False)]
+    # "250000,80000": a comma between two whole numbers when neither side can be a group of the other's thousands
+    for m in re.finditer(",", run):
+        left, right = run[:m.start()], run[m.end():]
+        if (_WELL_FORMED.fullmatch(left) and _WELL_FORMED.fullmatch(right) and not right.startswith("0")
+                and min(sum(c.isdigit() for c in x.split(".")[0]) for x in (left, right)) > 3):
+            return [(0, m.start(), True), (m.end(), len(run), True)]
+    return [(0, len(run), False)]
+
+
+def _amount(digits: str, scale: str) -> Any:
+    if len(digits) > 40:  # no such quantity: over every limit, and never turned into a huge integer
+        return math.inf
+    x = Decimal(digits.replace(",", "")) * _SCALE.get(scale, 1)
+    return int(x) if x == x.to_integral_value() else float(x)
+
+
+def _raw_tokens(t: str) -> List[Tuple[_Num, str]]:
+    """Every number in `t` with its scale word, each on its own."""
+    out: List[Tuple[_Num, str]] = []
+    for run in _RUN.finditer(t):
+        parts = _split_run(run.group())
+        for i, (ps, pe, good) in enumerate(parts):
+            start, end = run.start() + ps, run.start() + pe
+            before = t[max(0, start - _LOOK_BACK):start]
+            if i == 0 and re.search(r"[a-z]$", before) and not _MONEY_BEFORE.search(before):
+                continue  # part of a name: "v2", "mp3"
+            digits = t[start:end]
+            if digits.count(".") > 1:  # "2.4.1", "192.168.0.1"
+                out.append((_Num(start, end, None, told=False), ""))
+                continue
+            scale_m = _SCALE_WORD.match(t, end)
+            scale = scale_m.group(1) if scale_m else ""
+            end = scale_m.end() if scale_m else end
+            currency = ""
+            money = _MONEY_BEFORE.search(before)
+            if money:
+                currency = _CURRENCIES[money.group(1)]
+                start -= len(before) - money.start()
+            after = _MONEY_AFTER.match(t, end)
+            if after:
+                currency = _CURRENCIES[after.group(1)]
+            value = _amount(digits, scale) if good else None
+            if re.search(r"(?:^|\s)\.$", t[max(0, start - 2):start]):  # ".5"
+                value, start = None, start - 1
+            sign = t[start - 1] if start else ""
+            if sign and sign in _MINUS and digits:
+                lead = t[start - 2] if start > 1 else " "
+                if lead.isspace() or lead in "(:=,[":
+                    value, start = None if value is None else -value, start - 1
+                elif not (out and _RANGE_GAP.fullmatch(t[out[-1][0].end:start])):
+                    value, start = None, start - 1  # "수량-5": a dash or a minus sign
+            else:
+                before = t[max(0, start - _LOOK_BACK):start]
+                word = re.search(r"(?:(?<![a-z])(?:minus|negative)|마이너스)\s*$", before)
+                if word:
+                    value, start = None if value is None else -value, start - len(before) + word.start()
+            told = True
+            if re.match(r"\s*(?:배(?![가-힣])|배(?:로|까지|만큼)|times\b)|x(?![a-z])", t[end:]):
+                value = None  # "2배로": a factor, not an amount
+            elif re.match(r"번째|(?:st|nd|rd|th)\b", t[end:]):
+                value, told = None, False
+            out.append((_Num(start, end, value, currency, told), scale))
+    return out
+
+
+_UNIT_GAP = r"\s*(?:" + "|".join(sorted(map(re.escape, UNITS | {"units", "people", "guests"}), key=len,
+                                        reverse=True)) + r")?"
+_RANGE_GAP = re.compile(rf"{_UNIT_GAP}\s*{_DASH}\s*")
+
+
+def _tokens(t: str) -> List[_Num]:
+    """Every number in `t`: "1억 5천만" is one number; a range or a fraction is one that cannot be read."""
+    out: List[Tuple[_Num, str]] = []
+    for num, scale in _raw_tokens(t):
+        prev, prev_scale = out[-1] if out else (None, "")
+        if prev is None:
+            out.append((num, scale))
             continue
-        out.append((m.start(), end, val, scale))
-    return [(s, e, v) for s, e, v, _ in out]
+        gap = t[prev.end:num.start]
+        whole = prev.value is not None and num.value is not None and num.value >= 0
+        if whole and prev_scale in _KO_SCALE and not gap.strip() and prev.value > 0 and num.value < _SCALE[prev_scale] \
+                and (scale in _KO_SCALE and _SCALE[scale] < _SCALE[prev_scale]
+                     or not scale and re.fullmatch(r"\d{4}", t[num.start:num.end])
+                     and re.match(r"\s*원", t[num.end:])):  # "1억 5천만", "3만 5000원"
+            out[-1] = (_Num(prev.start, num.end, prev.value + num.value, num.currency or prev.currency), scale or "원")
+            continue
+        joined = None  # told, or not, as an amount that cannot be read
+        signed = t[num.start] in _MINUS
+        if re.fullmatch(r"\s*[/⁄]\s*|\s*분의\s*", gap):
+            joined = prev.value is not None  # "1/2"; "2026/12/25" is a date
+        elif _RANGE_GAP.fullmatch(gap) or signed and not gap.strip():
+            joined = prev.value is not None  # "20-30", "20개~30개"; "2026-12-25" is a date
+        elif re.fullmatch(_UNIT_GAP + r"\s*부터\s*", gap):
+            joined = True
+        elif re.fullmatch(_UNIT_GAP + r"\s*에서\s*", gap):
+            if re.match(_UNIT_GAP + r"\s*(?:으로|로)(?![가-힣])", t[num.end:]):
+                out[-1] = (num, scale)  # "20개에서 30개로": moved away from the first
+                continue
+            joined = True
+        elif re.fullmatch(_UNIT_GAP + r"\s*to\s*", gap):
+            if _CHANGES.search(t):
+                out[-1] = (num, scale)
+                continue
+            joined = True
+        elif re.fullmatch(_UNIT_GAP + r"\s*and\s*", gap) and re.search(
+                r"\bbetween\s*$", t[max(0, prev.start - _LOOK_BACK):prev.start]):
+            joined = True
+        if joined is None:
+            out.append((num, scale))
+        else:
+            out[-1] = (_Num(prev.start, num.end, None, told=joined), "")
+    return [n for n, _ in out]
+
+
+def _without_dropped(t: str, words: List[str]) -> str:
+    """`t` with the amounts it turns down blanked out: "20개 말고 30개", "not 20 but 30", "30 instead of 20"."""
+    unit = r"\s*(?:" + "|".join(sorted(map(re.escape, set(words) | UNITS), key=len, reverse=True)) + r")?"
+    for num in _tokens(t):
+        after = re.match(unit + rf"\s*{_KO_JOSA}\s*(?:말고|아니라|아니고|대신(?:에)?)", t[num.end:])
+        lead = t[max(0, num.start - _LOOK_BACK):num.start]
+        before = re.search(r"(?:(?<!why )\bnot|\binstead of|\brather than)\s+$", lead)
+        if not after and not before:
+            continue
+        start = num.start - len(lead) + before.start() if before else num.start
+        end = num.end + (after or re.match(unit + r"(?:\s*,?\s*but\b)?", t[num.end:])).end()
+        t = t[:start] + " " * (end - start) + t[end:]
+    return t
 
 
 def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[int, int, str, bool]]:
-    """(start, end, input id, is unit) of every keyword in `t`; a hit inside a longer one is dropped."""
+    """(start, end, input id, is unit) of every keyword in `t`; a hit inside a longer one is dropped. A word two
+    inputs share is a hit of both, so the number next to it stays ambiguous."""
     hits = []
     for cid, words in keywords:
         for w in words:
@@ -404,27 +712,31 @@ def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[i
     hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
     kept: List[Tuple[int, int, str, bool]] = []
     for h in hits:
-        if kept and h[0] < kept[-1][1]:
+        if kept and h[0] < kept[-1][1] and h[:2] != kept[-1][:2]:
             continue
-        kept.append(h)
+        if h not in kept:
+            kept.append(h)
     return kept
 
 
-def read_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Any]:
-    """Input id -> value for the number inputs `t` names, each number given to one input only.
+def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tuple[_Num, str]]:
+    """Input id -> (number, its words) for the number inputs `t` (lowercased) names, readable or not.
 
     A number binds to a keyword next to it in the same clause, with no other number or keyword between: a unit
     word ("명", "won") only to the number right before it, any other keyword on either side. The closest binding
-    wins; when two bindings tie and disagree, neither is read (ambiguous -> None)."""
-    nums = _tokens(t)
+    wins; when two bindings tie and disagree, neither is read (ambiguous -> None). Each number goes to one input."""
+    t = _without_dropped(t, [w for _, words in keywords for w in words])
+    every = _tokens(t)
+    nums = [n for n in every if n.value is not None or n.told]
     if not nums:
         return {}
     hits = _keyword_hits(t, keywords)
     # a number token must not be inside a keyword ("2m" read as a keyword) or vice versa
-    hits = [h for h in hits if not any(s < h[1] and h[0] < e for s, e, _ in nums)]
-    marks = sorted([(s, e) for s, e, _ in nums] + [(h[0], h[1]) for h in hits])
+    hits = [h for h in hits if not any(n.start < h[1] and h[0] < n.end for n in every)]
+    marks = sorted({(n.start, n.end) for n in every} | {(h[0], h[1]) for h in hits})
     cands = []  # (rank, gap, number index, input id)
-    for ni, (s, e, _) in enumerate(nums):
+    for ni, num in enumerate(nums):
+        s, e = num.start, num.end
         for ks, ke, cid, unit in hits:
             if ks >= e:
                 gap_s, gap_e = e, ks
@@ -432,39 +744,54 @@ def read_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Any
                 gap_s, gap_e = ke, s
             else:
                 continue
-            gap = t[gap_s:gap_e]
-            if len(gap) > _GAP_MAX or _CLAUSE.search(gap) or re.search(r"\d", gap):
+            gap = " ".join(t[gap_s:gap_e].split())
+            if len(gap) > _GAP_MAX or _CLAUSE.search(t[gap_s:gap_e]) or re.search(r"\d", gap):
                 continue
             if any(gap_s <= a and b <= gap_e for a, b in marks):
                 continue  # another number or keyword stands between
-            if unit and gap.strip():
+            if unit and gap:
                 continue
-            rank = 0 if unit else (1 if not gap.strip() or len(gap.strip()) <= 2 else 2)
-            cands.append((rank, len(gap.strip()), ni, cid))
+            rank = 0 if unit else (1 if len(gap) <= 2 else 2)
+            cands.append((rank, len(gap), ni, cid))
     cands.sort()
-    out: Dict[str, Any] = {}
+    out: Dict[str, Tuple[_Num, str]] = {}
     used_n: Set[int] = set()
     used_i: Set[str] = set()
     for rank, gap, ni, cid in cands:
         if ni in used_n or cid in used_i:
             continue
         rivals = [c for c in cands if c[:2] == (rank, gap) and c[2] not in used_n and c[3] not in used_i
-                  and ((c[3] == cid and nums[c[2]][2] != nums[ni][2]) or (c[2] == ni and c[3] != cid))]
+                  and ((c[3] == cid and nums[c[2]].value != nums[ni].value) or (c[2] == ni and c[3] != cid))]
         used_n.add(ni)
         used_i.add(cid)
         if rivals:
             for c in rivals:
                 used_n.add(c[2])
                 used_i.add(c[3])
-            _log.debug("number %r is ambiguous between %s; not read", nums[ni][2], sorted({cid, *[c[3] for c in rivals]}))
+            _log.debug("number %r is ambiguous between %s; not read", nums[ni].value,
+                       sorted({cid, *[c[3] for c in rivals]}))
             continue
-        out[cid] = _tidy(nums[ni][2])
+        out[cid] = (nums[ni], t[nums[ni].start:nums[ni].end].strip())
     return out
+
+
+def read_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Any]:
+    """Input id -> value for the number inputs `t` names (see `bind_numbers`), without what names no one number."""
+    return {cid: num.value for cid, (num, _) in bind_numbers(t, keywords).items() if num.value is not None}
+
+
+_WON = {"원", "won", "krw"}
+
+
+def _clip(words: str, n: int = 24) -> str:
+    return words if len(words) <= n else words[:n - 1] + "…"
 
 
 # --- the skill ------------------------------------------------------------------------
 class SpecSkill(Skill):
     """A Skill defined by a checked JSON spec (see the module docstring)."""
+
+    settled = True
 
     def __init__(self, spec: Dict[str, Any], lang: str = "en", source: str = ""):
         super().__init__(lang)
@@ -485,7 +812,8 @@ class SpecSkill(Skill):
         self._mention_words = sorted(w.strip() for w in words if w and w.strip())
         self._num_keywords = [(i["id"], [k.lower() for k in i["keywords"]]) for i in self.inputs
                               if i["parse"] == "number"]
-        self._num_cache: Tuple[Optional[str], Dict[str, Any]] = (None, {})
+        self._num_cache: Tuple[Optional[str], Dict[str, Any], List[Tuple[str, str, str, Any]]] = (None, {}, [])
+        self._items = {i["id"]: i for i in self.inputs}
         # values stored as text that hold a list: an input with several options, or a filtered list
         self._lists = {i["id"] for i in self.inputs if i["parse"] == "choices"} | {
             c["id"] for c in spec["claims"] if isinstance(c["value"], dict) and "filter" in c["value"]}
@@ -511,8 +839,16 @@ class SpecSkill(Skill):
             return title.get(self.lang) or title.get("en") or self.name
         return str(title)
 
+    def names(self, cid: str) -> List[str]:
+        item = self.work.get(cid) or self._items.get(cid, {})
+        lab = item.get("label")
+        full = [str(v) for v in (lab.values() if isinstance(lab, dict) else [lab]) if v]
+        words = {w for v in full for w in v.lower().split()}
+        # an input's keyword that is a word of its label is its short name: "인원" for "참석 인원", never a unit
+        return full + [k for k in item.get("keywords") or () if k.lower() in words and k not in full]
+
     def label(self, cid: str) -> str:
-        item = self.work.get(cid) or next((i for i in self.inputs if i["id"] == cid), {})
+        item = self.work.get(cid) or self._items.get(cid, {})
         lab = item.get("label", cid)
         if isinstance(lab, dict):
             return lab.get(self.lang) or lab.get("en") or cid
@@ -525,9 +861,9 @@ class SpecSkill(Skill):
     def _read(self, item: Dict[str, Any], text: str) -> Optional[Any]:
         t, parse = text.lower(), item["parse"]
         if parse == "number":
-            return self._numbers(t).get(item["id"])
+            return self._numbers(t)[1].get(item["id"])
         if parse == "pattern":
-            m = re.search(item["pattern"], text, re.IGNORECASE)
+            m = re.search(item["pattern"], text[:_PATTERN_TEXT], re.IGNORECASE)
             return m.group(1) if m else None
         hits = [(t.find(o.lower()), o) for o in item["options"] if self._has(t, o.lower())]
         if not hits:
@@ -536,26 +872,74 @@ class SpecSkill(Skill):
             return min(hits)[1]
         return [o for o in item["options"] if any(o == h for _, h in hits)]
 
-    def _numbers(self, t: str) -> Dict[str, Any]:
-        """Input id -> number for every number input `t` (lowercased) names; one number goes to one input only."""
+    def _numbers(self, t: str) -> Tuple[Optional[str], Dict[str, Any], List[Tuple[str, str, str, Any]]]:
+        """(t, input id -> number, refusals) for every number input `t` (lowercased) names; one number goes to one
+        input only. A refusal is (input id, its words, why, the limit): a value the input cannot take."""
         cache = self._num_cache  # one tuple, swapped whole: safe when steps of two requests read at once
         if cache[0] != t:
-            cache = self._num_cache = (t, read_numbers(t, self._num_keywords))
-        return cache[1]
+            read: Dict[str, Any] = {}
+            refused: List[Tuple[str, str, str, Any]] = []
+            for cid, (num, words) in bind_numbers(t, self._num_keywords).items():
+                item, v = self._items[cid], num.value
+                low, high = item.get("min"), item.get("max", _MAX_NUMBER)
+                home = item.get("currency") or ("KRW" if _WON & set(item["keywords"]) else "")
+                if v is None:
+                    refused.append((cid, words, "unreadable", None))
+                elif num.currency and home and num.currency != home:
+                    refused.append((cid, words, "currency", home))
+                elif low is not None and v < low:
+                    refused.append((cid, words, "below", low))
+                elif v > high or v < -_MAX_NUMBER:
+                    refused.append((cid, words, "above" if v > high else "below", high if v > high else -_MAX_NUMBER))
+                else:
+                    read[cid] = v
+            if refused:
+                _log.info("spec %s: refused %s", self.name, [(c, _clip(w), why) for c, w, why, _ in refused])
+            cache = self._num_cache = (t, read, refused)
+        return cache
+
+    def refused(self, text: str) -> List[str]:
+        """One sentence for each value `text` gives an input that cannot take it."""
+        return [self._why(*r) for r in self._numbers(text.lower())[2]]
+
+    def _why(self, cid: str, words: str, why: str, limit: Any) -> str:
+        label, said = self.label(cid), _clip(words)
+        shown = _show(limit) if isinstance(limit, (int, float)) else str(limit or "")
+        if self.lang == "ko":
+            return {
+                "unreadable": f"{label} 값을 숫자 하나로 읽을 수 없습니다: ‘{said}’.",
+                "currency": f"{i18n.josa(label, '은/는')} {'원화' if shown == 'KRW' else shown}로만 계산하므로 ‘{said}’ 값을 쓰지 않았습니다.",
+                "below": f"{i18n.josa(label, '은/는')} {shown} 이상이어야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
+                "above": f"{i18n.josa(label, '은/는')} {shown} 이하여야 해서 ‘{said}’ 값을 쓰지 않았습니다.",
+            }[why]
+        return {
+            "unreadable": f"I can't read “{said}” as one number for {label}.",
+            "currency": f"The {label} is worked out in {shown} only, so I did not use “{said}”.",
+            "below": f"The {label} must be at least {shown}, so I did not use “{said}”.",
+            "above": f"The {label} must be at most {shown}, so I did not use “{said}”.",
+        }[why]
 
     def _store(self, cid: str, value: Any) -> Any:
         return ", ".join(_show(x) for x in value) if cid in self._lists and isinstance(value, list) else value
 
     def _load(self, cid: str, value: Any) -> Any:
-        if cid in self._lists and isinstance(value, str):
-            return [x.strip() for x in value.split(",") if x.strip()]
+        if cid in self._lists and isinstance(value, (str, list)):  # a merge may have kept two lists: both count
+            parts = value if isinstance(value, list) else [value]
+            return list(dict.fromkeys(x.strip() for p in parts for x in str(p).split(",") if x.strip()))
+        if isinstance(value, list) and self._items.get(cid, {}).get("parse") == "number":
+            return _num(value)  # two limits the merge kept: the stricter one, never both multiplied together
         return value
 
     def interpret(self, text: str, req: str, state: State, at: int) -> List[Claim]:
         """The inputs a request names; a new request also gets the defaults the state does not hold yet."""
         out: List[Claim] = []
         fresh = req != "probe" and self.owns(text)
+        refused = {cid: words for cid, words, _, _ in self._numbers(text.lower())[2]} if fresh else {}
         for item in self.inputs:
+            if item["id"] in refused:  # said, but no value it can take: the default must not stand in for it
+                out.append(Claim(item["id"], item["type"], None, req, IN_PROGRESS, [], self.label(item["id"]), at,
+                                 source_ref=_clip(refused[item["id"]])))
+                continue
             value = self._read(item, text)
             if value is None and fresh and state.get(item["id"]) is None and "default" in item:
                 value = item["default"]
@@ -578,29 +962,49 @@ class SpecSkill(Skill):
     def _todo(self, state: State) -> List[str]:
         return [cid for cid in self.order if state.get(cid) is None or state.get(cid).status == INVALID]
 
-    def next_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+    def _next(self, state: State) -> Tuple[Optional[str], Any, List[str]]:
+        """(claim id, value, reasons): the first claim that can be computed now, else why each root one cannot."""
         todo = self._todo(state)
-        if not todo:
+        blocked = {i["id"] for i in self.inputs
+                   if state.get(i["id"]) is not None and state.get(i["id"]).status == IN_PROGRESS}
+        why = [(f"{i18n.josa(self.label(c), '이/가')} 정해지지 않았습니다." if self.lang == "ko"
+                else f"The {self.label(c)} is not set.") for c in self._items if c in blocked]
+        for cid in todo:
+            deps = self.work[cid].get("depends_on", [])
+            if blocked.intersection(deps):
+                blocked.add(cid)
+                continue
+            try:
+                return cid, self._store(cid, evaluate(self.work[cid]["value"], {d: self._value(state, d) for d in deps})), []
+            except (CalcError, OverflowError) as e:
+                blocked.add(cid)
+                zero = isinstance(e, CalcError) and e.reason == "zero"
+                label = self.label(cid)
+                _log.info("spec %s: %s cannot be computed: %s", self.name, cid, e)
+                if self.lang == "ko":
+                    why.append(f"{i18n.josa(label, '을/를')} 계산할 수 없습니다. "
+                               + ("0으로 나누게 됩니다." if zero else "결과가 너무 크거나 수가 아닙니다."))
+                else:
+                    why.append(f"The {label} cannot be computed: "
+                               + ("it divides by zero." if zero else "the result is not a usable number."))
+        return None, None, why
+
+    def next_step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        cid, value, _ = self._next(state)
+        if cid is None:
             return None
-        cid = todo[0]
         item = self.work[cid]
-        deps = list(item.get("depends_on", []))
-        env = {d: self._value(state, d) for d in deps}
-        value = self._store(cid, evaluate(item["value"], env))
         _log.info("spec %s step %s -> %s", self.name, cid, value)
-        return [Claim(cid, item["type"], value, req, CONFIRMED, deps, self.label(cid), at)]
+        return [Claim(cid, item["type"], value, req, CONFIRMED, list(item.get("depends_on", [])), self.label(cid), at)]
+
+    def waiting(self, state: State) -> List[str]:
+        return self._next(state)[2]
 
     def pending(self, state: State) -> List[str]:
         return [self.label(c) for c in self._todo(state)]
 
 
 # --- checking a spec's own examples -------------------------------------------------
-def _same(got: Any, want: Any) -> bool:
-    if isinstance(want, (int, float)) and not isinstance(want, bool) and isinstance(got, (int, float)):
-        return float(got) == float(want)
-    return got == want
-
-
 def check_examples(spec: Dict[str, Any], name: str = "spec") -> Tuple[int, List[str]]:
     """(examples checked, English failures) for a spec's `examples`: each text must read exactly the inputs its
     `expect` names, with those values, and nothing else; `"mentions": true` also asks that the spec notices it.
@@ -624,7 +1028,7 @@ def check_examples(spec: Dict[str, Any], name: str = "spec") -> Tuple[int, List[
         for item in skill.inputs:
             want = ex.get("expect", {}).get(item["id"])
             got = skill._read(item, ex["text"])
-            if not _same(got, want):
+            if not same_value(got, want):
                 fails.append(f"spec {name}: example {n} {ex['text']!r}: {item['id']} got {got!r}, expected {want!r}")
         if ex.get("mentions") and not skill.mentions(ex["text"]):
             fails.append(f"spec {name}: example {n} {ex['text']!r}: not noticed by mentions(), expected it to be")
@@ -719,4 +1123,4 @@ def describe() -> List[Dict[str, Any]]:
     return rows
 
 
-__all__ = ["SpecSkill", "SpecError", "check_spec", "check_examples", "check_spec_files", "read_numbers", "load_spec", "spec_skills", "describe", "evaluate", "OPS"]
+__all__ = ["SpecSkill", "SpecError", "CalcError", "check_spec", "check_examples", "check_spec_files", "read_numbers", "bind_numbers", "load_spec", "spec_skills", "describe", "evaluate", "OPS"]

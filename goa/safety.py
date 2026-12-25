@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 
 from . import log
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, REQUEST,
-                       SUPERSEDED, Claim, State, _wildcards)
+                       SUPERSEDED, Claim, State, _wildcards, same_value)
 
 _log = log.get("safety")
 
@@ -238,7 +238,7 @@ def compare_incremental_vs_full(
         if ci is None or cf is None:
             diffs.append({"id": cid, "kind": "presence", "incremental": ci.value if ci else None,
                           "full": cf.value if cf else None})
-        elif ci.value != cf.value or ci.status != cf.status:
+        elif not same_value(ci.value, cf.value) or ci.status != cf.status:
             diffs.append({"id": cid, "kind": "value_or_status",
                           "incremental": (ci.value, ci.status), "full": (cf.value, cf.status)})
     return {"equivalent": not diffs, "diffs": diffs}

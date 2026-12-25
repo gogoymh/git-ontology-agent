@@ -288,20 +288,20 @@ class HeadlessRunnerTest(unittest.TestCase):
             calls.append(args)
             if args == ("log", "-1", "--no-show-signature", "--format=%H%n%h%n%D", "HEAD"):
                 return "head111\nhead111\nHEAD, origin/x"
-            if args == ("rev-parse", "--verify", "origin/preconquer-gogoymh^{commit}"):
+            if args == ("rev-parse", "--verify", "origin/preconquer-someone-abc123^{commit}"):
                 return "orig222"
             return ""
 
         orig = bench._git_output
         bench._git_output = fake_git
         try:
-            meta = bench._git_metadata("preconquer-gogoymh")
+            meta = bench._git_metadata("preconquer-someone-abc123")
         finally:
             bench._git_output = orig
         self.assertEqual(meta["base_commit"], "orig222")
         self.assertEqual((meta["commit"], meta["short_commit"], meta["branch"]), ("head111", "head111", "HEAD"))
         verify_refs = [c[2] for c in calls if len(c) == 3 and c[:2] == ("rev-parse", "--verify")]
-        self.assertEqual(verify_refs, ["preconquer-gogoymh^{commit}", "origin/preconquer-gogoymh^{commit}"])
+        self.assertEqual(verify_refs, ["preconquer-someone-abc123^{commit}", "origin/preconquer-someone-abc123^{commit}"])
 
         calls.clear()
 
@@ -315,13 +315,13 @@ class HeadlessRunnerTest(unittest.TestCase):
 
         bench._git_output = fake_git_head_only
         try:
-            meta = bench._git_metadata("preconquer-gogoymh")
+            meta = bench._git_metadata("preconquer-someone-abc123")
         finally:
             bench._git_output = orig
         self.assertEqual(meta["base_commit"], "head111")
         self.assertEqual(meta["branch"], "main")
         verify_refs = [c[2] for c in calls if len(c) == 3 and c[:2] == ("rev-parse", "--verify")]
-        self.assertEqual(verify_refs, ["preconquer-gogoymh^{commit}", "origin/preconquer-gogoymh^{commit}", "HEAD"])
+        self.assertEqual(verify_refs, ["preconquer-someone-abc123^{commit}", "origin/preconquer-someone-abc123^{commit}", "HEAD"])
 
 
 class BaselineRecordTest(unittest.TestCase):
@@ -333,7 +333,7 @@ class BaselineRecordTest(unittest.TestCase):
         self.assertEqual(baseline["schema_version"], 1)
         self.assertEqual(baseline["benchmark_name"], tasks["name"])
         git_meta = baseline["git"]
-        self.assertEqual(git_meta["base_branch"], "preconquer-gogoymh")
+        self.assertTrue(git_meta["base_branch"])
         self.assertTrue(git_meta["base_commit"])
 
         self.assertEqual(baseline["suites"]["relation"]["total"], len(tasks["relation_cases"]))

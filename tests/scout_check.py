@@ -111,7 +111,8 @@ class Project:
         self.dir.mkdir()
         self.home = Path(tmp) / "pq-home"
         git = lambda *a: subprocess.run(["git", *a], cwd=self.dir, check=True, capture_output=True)
-        git("init", "-q", "-b", "preconquer-gogoymh")
+        git("init", "-q", "-b", "preconquer-someone-abc123")
+        git("config", "preconquer.workBranch", "preconquer-someone-abc123")
         if with_script:
             (self.dir / "scripts").mkdir()
             (self.dir / "scripts" / "scout_watch.py").write_bytes(SCRIPT.read_bytes())

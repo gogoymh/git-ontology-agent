@@ -23,7 +23,7 @@ DEFINITION = "scripts/sample-sync.workflow.json"
 SAMPLE = {"name": "Sample sync", "folder": "release", "routine": {"kind": "every", "minutes": 15},
           "steps": [{"kind": "shell", "command": "echo sync"},
                     {"kind": "agent", "unless": "true", "prompt": "Report the sync."}]}
-WORK = "preconquer-gogoymh"
+WORK = "preconquer-someone-abc123"  # no default knows it: it comes from the git config, as in the app
 REAL = os.environ.get("GOA_GUARD_CUA") == "real"
 
 # The stand-in answers the three calls the guard makes the way Preconquer-cua does, in the same files.
@@ -89,6 +89,7 @@ class WorkflowGuard(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-q", "-m", "definition")
         self.git("branch", WORK)
+        self.git("config", "preconquer.workBranch", WORK)
         # The folder's own copy differs: the guard must take the work branch's.
         (self.project / DEFINITION).write_text('{"name": "Sample sync", "steps": []}')
 
