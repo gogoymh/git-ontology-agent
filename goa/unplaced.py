@@ -60,7 +60,7 @@ def currency(word: str) -> str:
 def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
     """Amounts of another currency in won, at the rate the message gives, and never the rate itself as an amount. A question
     ("100달러는 몇 원이야? 환율 1400원") is left to what answers it."""
-    if re.search(r"[?？]|얼마|몇|바꾸면|환산|how much|convert", text, re.IGNORECASE):
+    if re.search(r"[?？]|얼마|몇|바꾸면|환산|환율 ?계산|환전|how much|convert", text, re.IGNORECASE):
         return text, []
     rate, left = rate_in(text)
     if not rate or not _ABROAD.search(left):
@@ -69,9 +69,10 @@ def _in_won(text: str, ko: bool) -> Tuple[str, List[str]]:
 
     def won(m: "re.Match[str]") -> str:
         n = float((m.group("n") or m.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((m.group("k") or m.group("k2") or "").lower(), 1)
-        if not n * rate <= MAX_WON:
+        each = rate / 100 if currency(m.group("s") or m.group("c")) == "엔" and rate >= 100 else rate   # quoted for a hundred yen
+        if not n * each <= MAX_WON:
             return m.group()  # said as it is: the reader of the value refuses it
-        name, out = currency(m.group("s") or m.group("c")), i18n.number(round(n * rate))
+        name, out = currency(m.group("s") or m.group("c")), i18n.number(round(n * each))
         en = {"달러": "dollars", "유로": "euros", "엔": "yen", "위안": "yuan", "파운드": "pounds"}[name]
         notes.append(f"{i18n.number(n)}{i18n.josa(name, '은/는')} 말씀하신 환율 {i18n.number(rate)}원으로 {out}원입니다." if ko else
                      f"{i18n.number(n)} {en} is {out} won at the rate of {i18n.number(rate)} you gave.")

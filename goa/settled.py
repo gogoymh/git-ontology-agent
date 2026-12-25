@@ -78,6 +78,18 @@ def _live(state: State) -> List[Claim]:
     return [c for c in state if c.type not in (REQUEST, PROGRESS) and c.status != SUPERSEDED and "#" not in c.id]
 
 
+_OPENING = lazy(r"[:：]|계산(?!된|한|식)|\bcalculat|\bwork out\b")
+
+
+def about_held(text: str, among: Iterable[Tuple[Skill, State]]) -> List[Skill]:
+    """The skills whose work names what `text` is about in full, though a word in it begins other work too: "연장 수당 값이
+    왜 이렇게 나왔어?" of a payslip, "월급을 300만원으로 바꿔줘" of severance pay. A message that opens work is about none."""
+    t = text.lower()
+    if _OPENING.search(t):
+        return []
+    return [s for s, state in among if any(c.id in s.produces and len(c.label) > 2 and _at(c.label.lower(), t) for c in _live(state))]
+
+
 def jobs(skills: Iterable[Skill], state: State) -> List[Skill]:
     """The skills whose finished work `state` holds."""
     held = {c.id for c in _live(state)}
@@ -151,6 +163,14 @@ def asked_values(text: str, skills: Sequence[Skill], state: State) -> List[Tuple
 _NEW_VALUE = lazy(r"(?:으로|로)\s*(?:다시\s*)?(?:바꿔|바꾸|변경|수정|고쳐|정정|올려|내려|낮춰|늘려|줄여)|\b(?:change|update|raise|lower|switch|set)\b.*\bto\b")
 
 
+def sets_input(text: str, among: Iterable[Tuple[Skill, State]]) -> List[Skill]:
+    """The skills an input of whose work `text` calls by its name and gives a new value."""
+    t = text.lower()
+    if not _NEW_VALUE.search(t):
+        return []
+    return [s for s, state in among if any(state.get(c.id) is not None and any(_at(n.lower(), t) for n in s.names(c.id)) for c in s.interpret(text, "probe", state, 0))]
+
+
 def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Reading]:
     """The finished jobs on `state` that `text` changes an input of; more than one when it does not say which."""
     held = jobs(skills, state)
@@ -165,8 +185,7 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
         names = {s.name for s in own}
         if not change or any(another(text, s) for s in own):
             return []  # a request for that work, asked again: all of it is done again
-        held = [s for s in held if s.name in names] or ([s for s in held if any(state.get(c.id) is not None and any(_at(n.lower(), t) for n in s.names(c.id)) for c in s.interpret(text, "probe", state, 0))]
-                                                         if _NEW_VALUE.search(t) else [])  # "월급을 300만원으로 바꿔줘" of severance pay: a condition of it, not a payroll
+        held = [s for s in held if s.name in names] or sets_input(text, [(s, state) for s in held])
     out: List[Reading] = []
     for s in held:
         claims = s.interpret(text, "probe", state, 0)

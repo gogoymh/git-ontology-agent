@@ -856,6 +856,10 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
                 return Reply("value", said, j.ref)
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
+    if own and not among:
+        theirs_ = {s.name for s in settled.about_held(text, [(j.skill, j.state) for j in jobs])}
+        if theirs_:
+            among, own = [j for j in jobs if j.skill.name in theirs_], set()
     if own and supposes(t):  # "만약 택시가 1만원이면 견적 합계는?": the premise is about a value of the other work
         said = _premise(text).lower()
         theirs = [j for j in jobs if j not in among and _names_input(said, j.skill)]

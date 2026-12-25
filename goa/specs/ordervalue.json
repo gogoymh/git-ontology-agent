@@ -8,8 +8,8 @@
   ],
   "claims": [
     {"id": "ordervalue.value", "type": "Decision", "label": {"en": "average per customer", "ko": "고객당 매출"}, "depends_on": ["ordervalue.revenue", "ordervalue.customers"], "value": {"round": {"div": [{"ref": "ordervalue.revenue"}, {"ref": "ordervalue.customers"}]}}},
-    {"id": "ordervalue.more", "type": "Finding", "label": {"en": "revenue with 10% more customers", "ko": "고객이 10% 늘면 매출"}, "depends_on": ["ordervalue.revenue"], "value": {"round": {"mul": [{"ref": "ordervalue.revenue"}, 1.1]}}},
-    {"id": "ordervalue.ten", "type": "Finding", "label": {"en": "revenue of ten customers", "ko": "고객 10명 매출"}, "depends_on": ["ordervalue.revenue", "ordervalue.customers"], "value": {"round": {"div": [{"mul": [{"ref": "ordervalue.revenue"}, 10]}, {"ref": "ordervalue.customers"}]}}},
+    {"id": "ordervalue.more", "type": "Finding", "label": {"en": "revenue with a tenth more customers", "ko": "고객 증가 때 매출"}, "depends_on": ["ordervalue.revenue"], "value": {"round": {"mul": [{"ref": "ordervalue.revenue"}, 1.1]}}},
+    {"id": "ordervalue.ten", "type": "Finding", "label": {"en": "revenue of ten customers", "ko": "고객 열 명 매출"}, "depends_on": ["ordervalue.revenue", "ordervalue.customers"], "value": {"round": {"div": [{"mul": [{"ref": "ordervalue.revenue"}, 10]}, {"ref": "ordervalue.customers"}]}}},
     {"id": "ordervalue.needed", "type": "Finding", "label": {"en": "customers for twice the revenue", "ko": "매출 두 배에 필요한 고객"}, "depends_on": ["ordervalue.customers"], "value": {"mul": [{"ref": "ordervalue.customers"}, 2]}},
     {"id": "ordervalue.summary", "type": "Decision", "label": {"en": "order value summary", "ko": "객단가 요약"}, "depends_on": ["ordervalue.value", "ordervalue.customers"], "value": {"format": {"en": "₩{v} each from {c} customers", "ko": "고객 {c}명, 한 명당 ₩{v}"}, "args": {"v": {"ref": "ordervalue.value"}, "c": {"ref": "ordervalue.customers"}}}}
   ],

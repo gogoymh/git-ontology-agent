@@ -234,7 +234,9 @@ def pick(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequ
         return Pick(inquiry.Job(p.skill, p.state, p.ref), order, order == len(called), left)
     if not _WHICH.search(t):
         return None
-    for skill in settled.owners(skills, text):
+    ours = settled.owners(skills, text)
+    ours += [s for s in settled.jobs(skills, main) if s not in ours and _titled(s) and _titled(s) in t]   # "첫 번째 환불": a title no message begins work with
+    for skill in ours:
         if not skill.settled or settled.another(text, skill):
             continue
         for m in _WHICH.finditer(t):
@@ -256,9 +258,15 @@ def pick(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequ
     return None
 
 
+def _titled(skill: Skill) -> str:
+    return skill.kind_title.lower() if isinstance(skill, SpecSkill) else ""
+
+
 def _names_work(near: str, skill: Skill) -> bool:
     """Whether `near` begins with a word for the work of `skill`."""
     near = near.lstrip()
+    if _titled(skill) and re.match(re.escape(_titled(skill)) + r"(?:의|은|는|이|가|에서)?(?![가-힣a-z])", near):
+        return True
     if any(near.startswith(w) for w in getattr(skill, "triggers", ())):
         return True
     word = re.match(r"\s*(?:의\s*)?([^\s,.?]+(?:\s+[^\s,.?]+)?)", near)

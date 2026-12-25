@@ -144,8 +144,8 @@ def _split(a: "Agent", t: str, say: Any) -> Any:
 
 def _year(a: "Agent", t: str, say: Any) -> Any:
     m = _YEAR.search(t)
-    if not m or not _ASKED.search(t) or settled.CHANGE.search(t):
-        return None
+    if not m or not _ASKED.search(t) or settled.CHANGE.search(t) or re.search(r"\d\s?(?:천|만|억|원|won\b)|[₩$]\s?\d", t):
+        return None  # "월급 400만원이면 연봉은 얼마야?" has a pay of its own, and is no question about the work there is
     g = m.groupdict()
     count = int(g["n"] or g["en"] or 1)
     months = count * (12 if (g["u"] or g["eu"] or "년") in ("년", "years") else 1)

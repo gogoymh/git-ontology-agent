@@ -1643,6 +1643,8 @@ class Agent:
         hint = None
         probed: Dict[str, List[Claim]] = {}
         owned = settled.owners(self.skills, text)
+        if owned and not {s.name for s in owned} & {t.skill.name for t in open_} and settled.sets_input(text, [(t.skill, self.repo.read_state(t.branch)) for t in open_]):
+            owned = []  # "월급을 300만원으로 바꿔줘" while severance pay is worked out: a condition of it, not a payroll
         pointed = settled.refers_to_open(text)
         # the one skill whose work the message is: what another skill's words read in it is not said to that one
         sole = owned[0] if len(owned) == 1 and not pointed else None

@@ -104,7 +104,7 @@
   "tests.test_settled_work": 101.0,
   "tests.test_spec_language": 2.0,
   "tests.test_spec_ownership": 2.0,
-  "tests.test_spec_partial_recompute": 43.0,
+  "tests.test_spec_partial_recompute": 65.0,
   "tests.test_spec_skill": 2.0,
   "tests.test_stage1_completion": 2.0,
   "tests.test_stage2_execution": 2.0,

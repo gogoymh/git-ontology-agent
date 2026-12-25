@@ -13,7 +13,7 @@ from .ontology import CONFIRMED
 from .skills import Skill
 from .specskill import SpecSkill
 
-HELP_CHARS = 860      # what an answer to "what can you do?" takes at most
+HELP_CHARS = 1180     # what an answer to "what can you do?" takes at most
 _FILL = r"(?:[ㄱ-ㅎㅏ-ㅣ]+|아|어|음|저기|혹시|근데|그럼|그런데|goa|hey|hi|ok|okay|so|well|please|좀|너|넌|네가|니가|정말|진짜|너무|덕분에|(?:도와|알려|찾아|만들어)\s?(?:줘서|주셔서)|여기서|이거|이 ?앱|you)"
 _HELP = lazy(rf"^\W*(?:{_FILL}[\s,]+)*(?:(?:뭘|뭐|무엇을?|무슨 ?(?:일|걸?)을?|어떤 ?(?:일|걸|것)을?)\s*(?:할|도와|해 ?줄|처리할)\s*(?:수|줄)?\s*(?:있|주|알)?[가-힣 ]*"
                    r"|(?:도움말|사용법|기능|할 ?수 ?있는 ?(?:일|것|거))(?:을|를|이|은)?\s*(?:좀 )?(?:뭐야|뭐가 ?있어|알려 ?줘|보여 ?줘|알려 ?주세요)?|어떻게 (?:써|쓰는|사용)[가-힣 ]*"
