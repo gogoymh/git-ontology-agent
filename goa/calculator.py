@@ -169,6 +169,8 @@ def _average(t: str) -> Optional[Answer]:
     a, b = m.groups()
     kind, said = (a, b) if a in ("average", "mean", "sum", "total") else (b, a)
     nums = [_amt(x.group()) for x in re.finditer(_A, _re(r"(?<=\d),(?=\s|\d{1,2}(?!\d)|\d{4})").sub(" ; ", said))]
+    if len(nums) < 2:  # "100,200,300": one number or three, which `stats` reads
+        return None
     out = sum(nums) / (len(nums) if kind in ("평균", "average", "mean") else 1)
     return Answer(f"{i18n.josa(kind, '은/는')} {_n(out)}입니다.", f"The {kind} is {_n(out)}.")
 
@@ -275,6 +277,12 @@ def _date(g: Tuple[Any, ...]) -> datetime.date:
     return datetime.date.today() if g[3] else datetime.date(int(g[0]), int(g[1]), int(g[2]))
 
 
+def _as_of(t: str) -> Answer:
+    """What day "today" was taken for, when `t` says it."""
+    now = datetime.date.today().isoformat()
+    return Answer(f" 기준일은 오늘({now})입니다.", f" Today is {now}.") if _re(r"오늘|today").search(t) else Answer("", "")
+
+
 def _dates(t: str) -> Optional[Answer]:
     m = _full(rf"{_DATE}\s*(?:부터|에서|과|와|~)\s*{_DATE}\s*(?:까지|사이(?:는|에)?)?(?:는|은)?\s*(?:총 ?)?(?:며칠|몇 ?일|날짜 ?차이)[가-힣 ]*", t) \
         or _full(rf"(?:how many|number of) days (?:are there )?(?:from|between) {_DATE} (?:to|and|until|till) {_DATE}", t) \
@@ -282,8 +290,8 @@ def _dates(t: str) -> Optional[Answer]:
     if m:
         a, b = _date(m.groups()[:4]), _date(m.groups()[4:])
         n = (b - a).days
-        return Answer(f"{_n(abs(n))}일입니다. 첫날은 세지 않았고, 첫날도 세면 {_n(abs(n) + 1)}일입니다.",
-                      f"That is {_n(abs(n))} days, not counting the first one ({_n(abs(n) + 1)} with it).")
+        return Answer(f"{_n(abs(n))}일입니다. 첫날은 세지 않았고, 첫날도 세면 {_n(abs(n) + 1)}일입니다.{_as_of(t).ko}",
+                      f"That is {_n(abs(n))} days, not counting the first one ({_n(abs(n) + 1)} with it).{_as_of(t).en}")
     m = _full(rf"{_DATE}\s*(?:에서|부터|로부터|의)?\s*(\d{{1,6}})\s?(일|주)\s?(?:일 ?)?(뒤|후|전|이후|이전|지나면)(?:는|은|가|이|로)?\s*[가-힣 ]*", t)
     if m:
         *d, n, unit, way = m.groups()
@@ -295,11 +303,11 @@ def _dates(t: str) -> Optional[Answer]:
             if not m2:
                 return None
             day = _date(m2.groups()[:4])
-            return Answer(f"{_DAYS_KO[day.weekday()]}요일입니다.", f"It is a {_DAYS_EN[day.weekday()]}.")
+            return Answer(f"{_DAYS_KO[day.weekday()]}요일입니다.{_as_of(t).ko}", f"It is a {_DAYS_EN[day.weekday()]}.{_as_of(t).en}")
         n, unit, way, *d = m.groups()
         sign = -1 if way in ("before", "prior to") else 1
     day = _date(tuple(d)) + datetime.timedelta(days=sign * int(n) * _SPAN[unit])
-    return Answer(f"{day.isoformat()} {_DAYS_KO[day.weekday()]}요일입니다.", f"That is {day.isoformat()}, a {_DAYS_EN[day.weekday()]}.")
+    return Answer(f"{day.isoformat()} {_DAYS_KO[day.weekday()]}요일입니다.{_as_of(t).ko}", f"That is {day.isoformat()}, a {_DAYS_EN[day.weekday()]}.{_as_of(t).en}")
 
 
 _ASKS = re.compile(r"[?？=]\s*$|얼마|몇|계산|구해|\b(?:what|how much|calculate|compute|work out)\b|뭐야")
@@ -340,14 +348,14 @@ def _by(t: str) -> Optional[Answer]:
 _READERS: List[Callable[[str], Optional[Answer]]] = [_dates, _exchange, _units, _vat, _percent, _split, _average, _rates, _by, _plain]
 
 
-def answer(text: str, lang: str) -> Optional[str]:
+def answer(text: str, lang: str, readers: Optional[List[Callable[[str], Optional[Answer]]]] = None) -> Optional[str]:
     """The answer to a sum said in full, a sentence that says what is missing, or None when `text` is something else."""
     t = " ".join(text.lower().split()).strip().rstrip("?？.! ")
     if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|today").search(t):
         return None
     ko = i18n.template_lang(lang) == "ko"
     asked = t + ("?" if _re(r"[?？]").search(text) else "")
-    for read in _READERS:
+    for read in readers or _READERS:
         try:
             got = read(asked if read is _plain else t)
         except NeedsFact as e:

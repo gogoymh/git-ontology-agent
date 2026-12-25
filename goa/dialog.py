@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, tables, todo
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -162,7 +162,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     found = tables.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    said = calculator.answer(text, a.lang)
+    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang)
     if said is not None:
         return _tell(a, text, n, "sum", said)
     found = tables.derived(text, jobs, a.lang)
@@ -336,6 +336,7 @@ _TROUBLE = {
     "long": ("계산식이 너무 깁니다. 둘로 나눠 이름을 붙여 주세요.", "That formula is too long. Split it in two and give each part a name."),
     "deep": ("괄호가 너무 여러 겹입니다. 둘로 나눠 이름을 붙여 주세요.", "That formula has too many brackets inside each other. Split it in two."),
     "big": ("숫자가 너무 커서 계산할 수 없습니다. 1,000조 이하로 알려 주세요.", "A number in it is too large. Keep it under 10^15."),
+    "root": ("음수의 제곱근이나 소수 제곱은 실수로 계산할 수 없습니다.", "A fractional power of a negative number is no real number."),
     "twice": ("같은 이름의 계산식이 두 개입니다. 이름을 다르게 정해 주세요.", "Two formulas have the same name. Give them different names."),
     "many": (f"계산식은 한 번에 {ownformula.MAX_FORMULAS}개까지 만들 수 있습니다.", f"I take at most {ownformula.MAX_FORMULAS} formulas at a time."),
 }

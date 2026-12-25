@@ -15,13 +15,31 @@ from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Se
 from . import arith, i18n, lists, log
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, IN_PROGRESS, Claim, State
 from .skills import Skill
-from .specskill import Called, SpecError, SpecSkill
+from .specskill import EXTRA, CalcError, Called, SpecError, SpecSkill, _num
 
 _log = log.get("own")
 
 NAME = "own"
 MAX_FORMULAS = 40      # in one conversation
 MAX_NAME = 30
+MAX_RESULT = 10 ** 30  # what a power of a formula may come to
+def _computed(op: str) -> Any:
+    """How `arith` works out `op`, for `specskill.evaluate`: one meaning in a formula and in a sum asked for."""
+    def run(val: Any, lang: str) -> Any:
+        args = val if isinstance(val, list) else [val]
+        try:
+            out = arith.tidy(arith.exact({op: [_num(x) for x in args] if len(args) > 1 else _num(args[0])}))
+        except ZeroDivisionError:
+            raise CalcError("zero") from None
+        except (arith.ParseError, OverflowError):
+            raise CalcError("range") from None
+        if abs(out) > MAX_RESULT:
+            raise CalcError("range")
+        return out
+    return run
+
+
+EXTRA.update({op: _computed(op) for op in ("power", "sqrt", "abs", "floor", "gt", "lt", "ne")})
 _ID = re.compile(r"own\.[fipr]\d+_\d+$")
 _CUT = re.compile(r",(?!\d{3}(?!\d))|[;\n]+|\.(?=\s|$)|(?<=\s)(?:그리고|and)(?=\s)", re.IGNORECASE)
 _LEAD = re.compile(r"^(?:(?:내|새|이|my|a|new|the)\s+)?(?:계산식|공식|수식|formula|계산)\s*(?:은|는|:)\s*|^(?:그리고|and|let|define|정의)\s*:?\s+", re.IGNORECASE)
@@ -65,6 +83,60 @@ def _names_of(body: str) -> List[str]:
     return out
 
 
+def _cut(text: str) -> List[str]:
+    """The parts of a message; a comma inside brackets separates what a function takes, not two parts."""
+    depth, inside = 0, []
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if depth > 0:
+            inside.append(i)
+        if depth < 0:
+            return _CUT.split(text)
+    if depth:
+        return _CUT.split(text) if len(text) <= arith.MAX_CHARS else [text]
+    within, out, last = set(inside), [], 0
+    for m in _CUT.finditer(text):
+        if m.start() not in within:
+            out.append(text[last:m.start()])
+            last = m.end()
+    return [*out, text[last:]]
+
+
+_WHEN = {"넘으면": ">", "넘을": ">", "초과": ">", "크면": ">", "많으면": ">", "높으면": ">", "이상": ">=", "이하": "<=", "미만": "<", "작으면": "<", "적으면": "<", "낮으면": "<", "같으면": "=", "이면": "="}
+_IF_KO = re.compile(rf"=\s*(?:만약\s*)?(?P<a>[^\W\d][^=,.]*?)(?:이|가|은|는)\s*(?P<n>{arith.AMOUNT}\s?%?)\s?(?:원|개|명|점|건)?(?:을|를|보다|과|와)?\s*(?P<how>{'|'.join(_WHEN)})(?:이면|이라면|하면|면| 때| ?경우)?(?:는|에는)?[\s,]+"
+                    r"(?P<then>.+?)(?:이고|,|고)?\s+(?:아니면|아니라면|그렇지 ?않으면|그 ?외(?:에는|엔|는)?|나머지는)\s*(?P<other>[^,\n]+?)(?=\.(?:\s|$)|,|\n|$)", re.IGNORECASE)
+_IF_EN = (re.compile(r"=\s*if\s+(?P<test>[^,()]+?)\s*(?:,|then)\s*(?P<then>[^,]+?)\s*,?\s*(?:else|otherwise)\s+(?P<other>[^,\n]+?)(?=\.(?:\s|$)|,|\n|$)", re.IGNORECASE),
+          re.compile(r"=\s*(?P<then>[^,=;]+?)\s+(?:if|when)\s+(?P<test>[^,()]+?)\s*,?\s*(?:else|otherwise)\s+(?P<other>[^,;\n]+?)(?=\.(?:\s|$)|[,;]|\n|$)", re.IGNORECASE))
+_TEST_EN = ((re.compile(r"\s+(?:is )?(?:at least|no less than)\s+", re.I), " >= "), (re.compile(r"\s+(?:is )?(?:at most|no more than)\s+", re.I), " <= "),
+            (re.compile(r"\s+(?:is )?(?:over|above|more than|greater than|exceeds)\s+", re.I), " > "), (re.compile(r"\s+(?:is )?(?:under|below|less than)\s+", re.I), " < "))
+_PART_OF = re.compile(rf"([^\W\d][\w ]*?)의\s*({arith.AMOUNT}\s?(?:%|퍼센트))")
+_PART_OF_EN = re.compile(rf"({arith.AMOUNT}\s?(?:%|percent)) of (?:the )?", re.IGNORECASE)
+
+
+def _conditions(text: str) -> str:
+    """`text` with a condition said in words as a function: "매출이 1000 넘으면 매출의 10%, 아니면 0" is
+    "if(매출 > 1000, 매출 * 10%, 0)"."""
+    if "=" not in text:
+        return text
+
+    def share(s: str) -> str:
+        return _PART_OF_EN.sub(r"\1 * ", _PART_OF.sub(r"\1 * \2", s)).strip()
+
+    def ko(m: "re.Match[str]") -> str:
+        return f"= if({m.group('a').strip()} {_WHEN[m.group('how')]} {m.group('n').strip()}, {share(m.group('then'))}, {share(m.group('other'))})"
+
+    def en(m: "re.Match[str]") -> str:
+        test = m.group("test")
+        for pat, sign in _TEST_EN:
+            test = pat.sub(sign, test)
+        return f"= if({test}, {share(m.group('then'))}, {share(m.group('other'))})"
+
+    out = _IF_KO.sub(ko, text)
+    for pat in _IF_EN:
+        out = pat.sub(en, out)
+    return share(out) if out == text else out
+
+
 def _worded(part: str) -> Tuple[str, str]:
     """("이익", "매출 - 원가") for "이익은 매출 빼기 원가" and "이익은 매출에서 원가를 뺀 값"; ("", "") for anything else."""
     m = _WORDED.match(part)
@@ -82,9 +154,9 @@ def read(text: str) -> Optional[Definition]:
     """The formulas a message defines with the values it gives them, or None when it defines none."""
     if len(text) > 2000 or "=" not in text and not _WORDED.search(text.strip()):
         return None
-    if re.search(r"[=!<>]=|[{}\[\]\\`\"]|=>|[?？]\s*$", text):  # code, or a question
+    if re.search(r"[=!]=|[{}\[\]\\`\"]|=>|[?？]\s*$", text):  # code, or a question
         return None
-    parts = [_TRAIL.sub("", _LEAD.sub("", p.strip())).strip() for p in _CUT.split(text)]
+    parts = [_TRAIL.sub("", _LEAD.sub("", p.strip())).strip() for p in _cut(_conditions(text))]
     formulas: List[Formula] = []
     values: Dict[str, Tuple[Any, bool]] = {}
     plain: List[str] = []
@@ -106,14 +178,14 @@ def read(text: str) -> Optional[Definition]:
         try:
             names = _names_of(body)
         except arith.ParseError as e:
-            if not eq or not re.search(r"[-+*/×÷−]|곱하기|빼기|더하기|나누기", body) or re.search(r":|^\W*/", body):
+            if not eq or not arith.CALL.search(body) and not re.search(r"[-+*/×÷−^]|곱하기|빼기|더하기|나누기", body) or re.search(r":|^\W*/", body):
                 return None
             trouble = trouble or e.reason
             names = []
         if any(_key(f.name) == _key(name) for f in formulas):
             trouble = trouble or "twice"
         formulas.append(Formula(name, body, names))
-    if not any(re.search(r"[-+*/×÷−]|곱하기|빼기|더하기|나누기|\b(?:times|plus|minus|divided|multiplied|over)\b", f.body) for f in formulas):
+    if not any(arith.CALL.search(f.body) or re.search(r"[-+*/×÷−^]|곱하기|빼기|더하기|나누기|\b(?:times|plus|minus|divided|multiplied|over)\b", f.body) for f in formulas):
         return None
     known = {_key(n) for f in formulas for n in f.names}
     for part in plain:
