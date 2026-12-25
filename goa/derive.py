@@ -13,7 +13,7 @@ import re
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, List, Optional
 
-from . import i18n, inquiry, log, notes, rounding, settled
+from . import i18n, inquiry, listkinds, log, notes, rounding, settled
 from .ontology import Claim, State
 from .patterns import lazy
 from .specskill import SpecSkill
@@ -150,6 +150,10 @@ def _year(a: "Agent", t: str, say: Any) -> Any:
     count = int(g["n"] or g["en"] or 1)
     months = count * (12 if (g["u"] or g["eu"] or "년") in ("년", "years") else 1)
     pay = m.group().startswith("연봉") or "salary" in t
+    for job in [j for j in a._jobs() if getattr(j.skill, "kind", "") == listkinds.SUBS]:
+        c = inquiry._finish(job.skill, job.state.copy()).get(job.skill.name + ".total")
+        if months and c is not None:
+            return say(f"한 달 {i18n.number(c.value)}, {months}개월이면 {_shown(Fraction(str(c.value)) * months)}입니다.", f"{i18n.number(c.value)} a month is {_shown(Fraction(str(c.value)) * months)} over {months} months."), job.ref
     for job in [j for j in a._jobs() if isinstance(j.skill, SpecSkill)]:
         skill, state = job.skill, inquiry._finish(job.skill, job.state.copy())
         if skill.interpret(t, "probe", State(), 0) and skill.name != "payroll" or settled.another(t, skill):

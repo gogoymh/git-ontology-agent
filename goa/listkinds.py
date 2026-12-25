@@ -1,9 +1,12 @@
 """The kinds of list that hold something else than a cost: scores, stock, votes, a household ledger, credits, weighted
-values, a cash flow and a scorecard.
+values, a cash flow, a scorecard, a recipe, a portfolio, subscriptions, risks, an agenda, a roster, goals, a cost sheet and
+prices by size.
 
     점수: 철수 80, 영희 90, 민수 70                 재고 표: 사과 10개, 배 5개
     가계부: 수입 300만원, 월세 50만원               학점 계산: 국어 3학점 4.5, 수학 3학점 4.0
     현금흐름: 1월 +100, 2월 -50                     평가표: A업체 가격 7점 품질 9점, 가중치 가격 60% 품질 40%
+    레시피 4인분: 밀가루 200g, 계란 2개            위험 목록: 일정 지연 확률 30% 피해 1000만원, ...
+    목표: 매출 목표 10억 현재 6억                    단위 가격 비교: A 500g 6000원, B 800g 8800원
 
 A kind is one row of `KINDS`: how its head is called, which values an item has, and the claims computed from them. Reading,
 correcting, adding, taking out and undoing are the ones of every list (goa.lists)."""
@@ -18,6 +21,7 @@ from .patterns import lazy
 from .specskill import EXTRA
 
 SCORE, STOCK, VOTE, LEDGER, GPA, WEIGHTED, FLOW, CARD = "score", "stock", "vote", "ledger", "gpa", "weighted", "flow", "card"
+RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES = "recipe", "portfolio", "subscriptions", "risk", "agenda", "roster", "goal", "cost", "sizes"
 _INCOME = lazy(r"수입|월급|급여|봉급|보너스|상여|용돈|이자 ?소득|매출|환급|연금|\b(?:income|salary|wages?|pay|paycheck|bonus|revenue|pension|refund)\b", re.IGNORECASE)
 
 
@@ -44,7 +48,19 @@ def _off_weights(val: Any, lang: str) -> str:
     return f" (가중치 합이 {shown}%라서 100%로 환산했습니다)" if lang == "ko" else f" (the weights make {shown}%, so I scaled them to 100%)"
 
 
-EXTRA.update({"ranked": _ranked, "off_weights": _off_weights})
+def _listed(val: Any, lang: str) -> str:
+    """[[name, value, unit], ...] -> "밀가루 300g, 계란 3개", in the order of the list."""
+    return ", ".join(f"{name} {v if isinstance(v, str) else i18n.number(v)}{unit}" for name, v, unit in val)
+
+
+def _cheapest(val: Any, lang: str) -> str:
+    """[[name, price of one], ...] -> which costs the least for its size."""
+    low = min(v for _, v in val)
+    names = ", ".join(name for name, v in val if v == low)
+    return f"{i18n.josa(names, '이/가')} 가장 쌉니다" if lang == "ko" else f"{names} costs the least"
+
+
+EXTRA.update({"ranked": _ranked, "off_weights": _off_weights, "listed": _listed, "cheapest": _cheapest})
 
 
 # --- the claims of each kind ----------------------------------------------------------------------------------------------------
@@ -54,6 +70,8 @@ class Build(NamedTuple):
     values: Dict[str, List[str]]     # field -> the ids of it, in the order of the items
     make: Callable[..., str]
     criteria: List[Tuple[int, str]]  # of a scorecard
+    units: List[str]                 # what each item is counted in: "g", "개"
+    base: Any = 1                    # how many servings the amounts of a recipe are for
 
 
 def _ref(cid: str) -> Dict[str, str]:
@@ -132,6 +150,70 @@ def _card(b: Build) -> None:
         "ranked": {"ranked": _pairs(b, done)}, "note": {"off_weights": [_ref(x) for x in w]}}}, DECISION)
 
 
+def _rows(b: Build, ids: List[str], units: Optional[List[str]] = None) -> Dict[str, Any]:
+    return {"listed": [[name, _ref(x), u] for (_, name), x, u in zip(b.items, ids, units or [""] * len(ids))]}
+
+
+def _in(label: Dict[str, str], name: str, unit: str = "") -> Dict[str, str]:
+    return {k: f"{name} {v}" + (f"({unit})" if unit else "") for k, v in label.items()}
+
+
+def _recipe(b: Build) -> None:
+    serves = b.values["serves"][0]
+    done = [b.make(f"s{i}", _in(_t("needed", "필요량"), name, u), [x, serves], {"round": [{"div": [{"mul": [_ref(x), _ref(serves)]}, b.base]}, 2]})
+            for (i, name), x, u in zip(b.items, b.values["a"], b.units)]
+    b.make("summary", _t("ingredients", "재료"), [serves, *done], {"format": _t("for {n}: {rows}", "{n}인분에 {rows}"), "args": {"n": _ref(serves), "rows": _rows(b, done, b.units)}}, DECISION)
+
+
+def _portfolio(b: Build) -> None:
+    a = b.values["a"]
+    total = b.make("total", _t("total value", "평가액 합계"), a, _sum(a))
+    part = [b.make(f"r{i}", _in(_t("weight", "비중"), name), [x, total], {"if": [{"lte": [_ref(total), 0]}, 0, {"round": [{"div": [{"mul": [_ref(x), 100]}, _ref(total)]}, 1]}]})
+            for (i, name), x in zip(b.items, a)]
+    b.make("summary", _t("weights", "자산 비중"), [total, *part], {"format": _t("{total} in all; {rows}", "합계 {total}, {rows}"), "args": {"total": _ref(total), "rows": _rows(b, part, ["%"] * len(part))}}, DECISION)
+
+
+def _subs(b: Build) -> None:
+    a = b.values["a"]
+    total = b.make("total", _t("monthly total", "월 합계"), a, _sum(a))
+    year = b.make("year", _t("yearly total", "연간 합계"), [total], {"mul": [_ref(total), 12]})
+    b.make("summary", _t("subscription cost", "구독료"), [total, year], {"format": _t("{total} a month, {year} a year", "한 달 {total}, 1년 {year}"), "args": {"total": _ref(total), "year": _ref(year)}}, DECISION)
+
+
+def _risks(b: Build) -> None:
+    done = [b.make(f"s{i}", _in(_t("expected loss", "예상 손실"), name), [g, w], {"round": [{"div": [{"mul": [_ref(g), _ref(w)]}, 100]}, 2]})
+            for (i, name), g, w in zip(b.items, b.values["g"], b.values["w"])]
+    total = b.make("total", _t("expected loss in all", "예상 손실 합계"), done, _sum(done))
+    b.make("summary", _t("risks", "위험 순위"), [total, *done], {"format": _t("{total} expected in all; {ranked}", "합계 {total}, 큰 순서로 {ranked}"), "args": {"total": _ref(total), "ranked": {"ranked": _pairs(b, done)}}}, DECISION)
+
+
+def _agenda(b: Build) -> None:
+    a = b.values["a"]
+    total = b.make("total", _t("time in all", "전체 시간"), a, _sum(a))
+    b.make("summary", _t("agenda", "회의 순서"), [total, *a], {"format": _t("{total} min: {rows}", "모두 {total}분: {rows}"), "args": {"total": _ref(total), "rows": _rows(b, a)}}, DECISION)
+
+
+def _roster(b: Build) -> None:
+    b.make("summary", _t("roster", "근무표"), b.values["p"], {"format": "{rows}", "args": {"rows": _rows(b, b.values["p"])}}, DECISION)
+
+
+def _goals(b: Build) -> None:
+    done = [b.make(f"s{i}", _in(_t("achieved", "달성률"), name), [g, a], {"if": [{"lte": [_ref(g), 0]}, 0, {"round": [{"div": [{"mul": [_ref(a), 100]}, _ref(g)]}, 1]}]})
+            for (i, name), g, a in zip(b.items, b.values["g"], b.values["a"])]
+    b.make("summary", _t("progress", "달성 현황"), done, {"format": "{rows}", "args": {"rows": _rows(b, done, ["%"] * len(done))}}, DECISION)
+
+
+def _costs(b: Build) -> None:
+    b.make("total", _t("total cost", "원가 합계"), b.values["a"], _sum(b.values["a"]), DECISION)
+
+
+def _sizes(b: Build) -> None:
+    done = [b.make(f"s{i}", _in(_t("price of one", "단위 가격"), name, "1" + u), [g, w], {"round": [{"div": [_ref(g), _ref(w)]}, 2]})
+            for (i, name), g, w, u in zip(b.items, b.values["g"], b.values["w"], b.units)]
+    b.make("summary", _t("comparison", "비교 결과"), done, {"format": _t("{best}; for 1" + b.units[0] + ": {rows}", "{best}. 1" + b.units[0] + "당 {rows}"), "args": {
+        "best": {"cheapest": _pairs(b, done)}, "rows": _rows(b, done)}}, DECISION)
+
+
 def _plain(name: str) -> str:
     return name.replace("{", "").replace("}", "")
 
@@ -147,6 +229,8 @@ class Kind(NamedTuple):
     build: Callable[[Build], None]
     moves: bool = False                         # "사과 3개 팔렸어" and "피자 3표 추가" change an amount by that many
     ranked: bool = False                        # more is better: it has a first place
+    each: bool = False                          # an item is known by a result of its own, not by what was said of it
+    least: int = 2                              # how many items make one
 
 
 _NONE = _t("", "")
@@ -156,12 +240,21 @@ KINDS: Dict[str, Kind] = {
     WEIGHTED: Kind(_t("weighted average", "가중평균"), ["가중평균", "가중 평균", "weighted average"], lazy(r"가중 ?평균|\bweighted (?:average|mean)\b"), "gw",
                    {"g": _t("value", "점수"), "w": _t("weight", "가중치")}, _NONE, None, lambda b: _weighed(b, _t("weighted average", "가중평균"), True)),
     CARD: Kind(_t("scorecard", "평가표"), ["평가표", "채점표", "scorecard"], lazy(r"평가표|채점표|비교 ?평가|\bscore ?card\b"), "vw", {"v": _t("score", "점수"), "w": _t("weight", "가중치")},
-               _t(" points", "점"), 0, _card, ranked=True),
+               _t(" points", "점"), 0, _card, ranked=True, each=True),
     SCORE: Kind(_t("scores", "점수"), ["점수", "성적", "scores"], lazy(r"점수|성적|\bscores?\b"), "a", {"a": _t("score", "점수")}, _t("", "점"), 0, _scores, ranked=True),
     VOTE: Kind(_t("vote", "투표"), ["투표", "득표", "votes"], lazy(r"투표|득표|\bvotes?\b|\bpoll\b"), "a", {"a": _t("votes", "표")}, _t(" votes", "표"), 0, _votes, moves=True, ranked=True),
     STOCK: Kind(_t("stock", "재고"), ["재고", "stock"], lazy(r"^\W*(?:\w+ )?(?:재고|\bstock|\binventory)(?: ?(?:표|목록|현황|list|table|count))?\W*$"), "a", {"a": _t("stock", "재고")}, _NONE, 0, _stock, moves=True),
     LEDGER: Kind(_t("household ledger", "가계부"), ["가계부", "지출", "수입", "budget"], lazy(r"가계부|살림|생활비|예산|수입.{0,5}지출|\bbudget\b|\bhousehold\b|\bincome and\b"), "a", {"a": _t("amount", "금액")}, _NONE, 0, _ledger),
     FLOW: Kind(_t("cash flow", "현금흐름"), ["현금흐름", "현금 흐름", "cash flow"], lazy(r"현금 ?흐름|\bcash ?flow\b"), "a", {"a": _t("amount", "금액")}, _NONE, None, _flow),
+    RECIPE: Kind(_t("recipe", "레시피"), ["레시피", "recipe"], lazy(r"레시피|\brecipe\b|재료 ?목록"), "a", {"a": _t("amount", "기준량"), "y": _t("unit", "단위")}, _NONE, 0, _recipe, each=True),
+    PORTFOLIO: Kind(_t("portfolio", "포트폴리오"), ["포트폴리오", "portfolio"], lazy(r"포트폴리오|자산 ?(?:배분|목록|구성)|\bportfolio\b"), "a", {"a": _t("value", "평가액")}, _NONE, 0, _portfolio),
+    SUBS: Kind(_t("subscriptions", "구독 목록"), ["구독", "subscriptions"], lazy(r"구독 ?(?:목록|리스트|료|서비스|내역)?\s*$|\bsubscriptions?(?: list)?\s*$"), "a", {"a": _t("monthly price", "월 요금")}, _NONE, 0, _subs, least=1),
+    RISK: Kind(_t("risks", "위험 목록"), ["위험", "리스크", "risk", "risks"], lazy(r"위험|리스크|\brisks?\b"), "gw", {"g": _t("damage", "피해"), "w": _t("probability", "확률")}, _NONE, 0, _risks, each=True),
+    AGENDA: Kind(_t("agenda", "회의 안건"), ["안건", "agenda"], lazy(r"안건|회의 ?순서|식순|\bagenda\b"), "a", {"a": _t("minutes", "시간")}, _t(" min", "분"), 0, _agenda),
+    ROSTER: Kind(_t("roster", "근무표"), ["근무표", "당번표", "당번", "roster"], lazy(r"근무 ?(?:표|일정)|당번|당직|교대 ?표|\b(?:roster|rota|shifts?)\b"), "p", {"p": _t("person", "담당")}, _NONE, 0, _roster),
+    GOAL: Kind(_t("goals", "목표"), ["목표 목록", "달성률", "goals"], lazy(r"^\W*(?:[가-힣]+ )?목표(?: ?(?:목록|현황|관리))?\s*$|\b(?:goals|targets|okrs?)\s*$"), "ga", {"g": _t("target", "목표"), "a": _t("now", "현재")}, _t("%", "%"), 0, _goals, ranked=True, each=True, least=1),
+    COST: Kind(_t("cost sheet", "원가표"), ["원가표", "원가", "cost sheet"], lazy(r"원가 ?(?:표|목록|구성|내역)|\bcost (?:sheet|breakdown)\b"), "a", {"a": _t("cost", "비용")}, _NONE, 0, _costs),
+    SIZES: Kind(_t("unit prices", "단위 가격 비교"), ["단위 가격", "unit prices"], lazy(r"(?:단위|용량|그램|무게)(?:당|별)? ?(?:가격|단가)|\bunit prices?\b|\bprice per (?:gram|unit|size)\b"), "gw", {"g": _t("price", "가격"), "w": _t("size", "용량"), "y": _t("unit", "단위")}, _NONE, 0, _sizes, each=True),
 }
 
 # --- reading an item --------------------------------------------------------------------------------------------------------------
@@ -181,9 +274,62 @@ def number(text: str) -> Any:
     return int(x) if float(x).is_integer() else x
 
 
+_MEASURE = lazy(rf"^(?P<name>[^\d:：₩$]{{1,30}}?)\s*[:：]?\s*(?P<n>\d{{1,3}}/\d{{1,3}}|{arith.AMOUNT})\s?(?P<unit>[가-힣]{{1,4}}|[a-z]{{1,9}})?$", re.IGNORECASE)
+_MEASURE_FIRST = lazy(r"^(?P<n>\d{1,3}/\d{1,3}|\d[\d,]*(?:\.\d+)?)\s?(?P<unit>k?g|mg|ml|l|cups?|tbsp|tsp|tablespoons?|teaspoons?|oz|lbs?|cloves?|slices?)?\s+(?:of )?(?P<name>[a-z][a-z -]{0,30})$", re.IGNORECASE)
+_CHANCE = lazy(rf"^(?P<name>[^\d:：]{{1,30}}?)\s*[:：]?\s*(?:(?:발생 ?)?확률|probability|chance|likelihood)\s*(?:of\s)?(?P<w>\d{{1,3}}(?:\.\d+)?)\s?(?:%|퍼센트|percent)\s*(?:에|and|with)?\s*(?:예상 ?)?(?:피해|손실|손해|영향|비용|damage|impact|loss|cost)(?:액|금액)?\s*(?:of\s)?(?P<g>{_N})\s?(?:원|won)?$", re.IGNORECASE)
+_AIM = lazy(rf"^(?P<name>[^\d:：]{{1,30}}?)\s*[:：]?\s*(?:목표|target|goal)\s*(?:of\s)?(?P<g>{_N})\s?(?:[가-힣]{{1,3}}|%|won)?\s*[/(]?\s*(?:현재|지금|실적|now|current(?:ly)?|so far|actual)\s*(?P<a>{_N})\s?(?:[가-힣]{{1,3}}|%|won)?\)?$", re.IGNORECASE)
+_SIZE = lazy(rf"^(?P<name>[^:：₩$]{{1,30}}?)\s*[:：]?\s*(?P<w>\d[\d,]*(?:\.\d+)?)\s?(?P<unit>kg|g|mg|ml|l|리터|그램|킬로|개입?|매|장|정|캔|병|롤|pcs|pack|sheets?)(?:에|for|at)?\s*(?P<g>{_N})\s?(?:원|won)?$", re.IGNORECASE)
+_SCALE = {"kg": ("g", 1000), "킬로": ("g", 1000), "그램": ("g", 1), "g": ("g", 1), "mg": ("g", 0.001), "l": ("ml", 1000), "리터": ("ml", 1000), "ml": ("ml", 1), "개입": ("개", 1)}
+_LONG = lazy(r"^(?P<name>[^\d:：]{1,30}?)\s*[:：]?\s*(?:(?P<h>\d{1,2}(?:\.\d)?)\s?(?:시간|hours?|hrs?|h)(?P<half>\s?반)?)?\s*(?:(?P<m>\d{1,3})\s?(?:분|minutes?|mins?|m))?$", re.IGNORECASE)
+_WHO = lazy(r"^(?P<name>(?:[월화수목금토일](?:요일)?|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|오전|오후|저녁|야간|주간|새벽|아침|점심|낮|밤|morning|afternoon|evening|night|\d{1,2}/\d{1,2}|\d{1,2}월 ?\d{1,2}일)(?:\s(?:오전|오후|저녁|야간|주간|새벽|아침|점심|낮|밤|morning|afternoon|evening|night))?)\s*[:：=]?\s+(?P<p>[^\d,:：]{1,40})$", re.IGNORECASE)
+_YEARLY = lazy(r"\s*\(?(?:연간?|매년|1년에?|yearly|annual(?:ly)?|per year|a year)\)?\s*$", re.IGNORECASE)
+_SERVES = lazy(r"(?P<n>\d{1,4})\s?(?:인분|명분|명|사람|servings?|people|persons?)|\b(?:for|serves)\s(?P<en>\d{1,4})\b", re.IGNORECASE)
+NEW = (RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES)
+
+
+def serves(head: str) -> Optional[int]:
+    """How many servings the head of a recipe says it is for."""
+    m = _SERVES.search(head)
+    n = int(m.group("n") or m.group("en")) if m else 0
+    return n or None
+
+
+def _count(text: str) -> Any:
+    top, slash, low = text.partition("/")
+    if not slash:
+        return number(text)
+    return round(int(top) / int(low), 4) if int(low) else None
+
+
+def _entry_of(part: str, kind: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """One item of a kind whose items say more than a name and a number."""
+    pat = {RISK: _CHANCE, GOAL: _AIM, AGENDA: _LONG, ROSTER: _WHO, SIZES: _SIZE, RECIPE: _MEASURE}[kind]
+    m = pat.match(part) or (_MEASURE_FIRST.match(part) if kind == RECIPE else None)
+    if not m or kind != ROSTER and not re.search(r"[^\W\d_]", m.group("name")):
+        return None
+    name = " ".join(m.group("name").split())
+    if kind == RISK:
+        return name, {"g": number(m.group("g")), "w": number(m.group("w"))}
+    if kind == GOAL:
+        return name, {"g": number(m.group("g")), "a": number(m.group("a"))}
+    if kind == ROSTER:
+        return name[:1] if re.fullmatch(r"[월화수목금토일]요일", name) else name, {"p": " ".join(m.group("p").split())}
+    if kind == AGENDA:
+        whole = float(m.group("h") or 0) * 60 + (30 if m.group("half") else 0) + int(m.group("m") or 0)
+        return (name, {"a": int(whole) if whole.is_integer() else whole}) if m.group("h") or m.group("m") else None
+    unit = (m.group("unit") or "").lower()
+    if kind == RECIPE:
+        return name, {"a": _count(m.group("n")), "y": unit}
+    unit, times = _SCALE.get(unit, (unit, 1))
+    size = number(m.group("w")) * times
+    return (name, {"g": number(m.group("g")), "w": int(size) if float(size).is_integer() else size, "y": unit}) if size else None
+
+
 def entry(part: str, kind: str, count: int) -> Optional[Tuple[str, Dict[str, Any]]]:
     """(name, field -> value) of one item; `count` is how many come before it, for one without a name."""
     part = part.strip(" \t.。!~•·").strip()
+    if kind in (RISK, GOAL, AGENDA, ROSTER, SIZES, RECIPE):
+        return _entry_of(part, kind)
     if kind == GPA:
         m = _CREDIT.match(part) or _CREDIT_AFTER.match(part)
         if not m or not re.search(r"[^\W\d_]", m.group("name")):
@@ -202,6 +348,8 @@ def entry(part: str, kind: str, count: int) -> Optional[Tuple[str, Dict[str, Any
     if m.group("sign") in ("-", "−") and KINDS[kind].low is not None:
         return None
     x = number(m.group("n"))
+    if kind == SUBS and _YEARLY.search(m.group("name")):  # paid once a year: what a month of it costs
+        return _YEARLY.sub("", m.group("name")).strip(), {"a": round(x / 12, 2) if x % 12 else x // 12}
     return " ".join(m.group("name").split()), {"a": -x if m.group("sign") in ("-", "−") else x}
 
 
@@ -242,4 +390,4 @@ def card(parts: List[str]) -> Optional[Card]:
     return Card(list(rows), names, [[r[k] for k in names] for r in rows.values()], [weights.get(k, round(100 / len(names), 4)) for k in names])
 
 
-__all__ = ["CARD", "KINDS", "Build", "Card", "Kind", "card", "entry", "income", "marks"]
+__all__ = ["CARD", "KINDS", "NEW", "Build", "Card", "Kind", "card", "entry", "income", "marks"]

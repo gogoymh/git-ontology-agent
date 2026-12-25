@@ -31,7 +31,7 @@ _ITEMS = lazy(r"항목|품목|것|거|만 |만\W*$|사람|업체|과목|단계|�
 _TOP = lazy(r"(?:상위|톱|탑|\btop\b|(?:제일|가장)\s*(?:큰|비싼|많은|높은)\s*(?:것|거|항목)?|\b(?:largest|biggest|highest|most expensive)\b)\s*(?P<n>\d{1,2})\s?(?:개|명|가지|위|items?)?|\b(?:the )?(?P<m>\d{1,2}) (?:largest|biggest|highest|most expensive)\b")
 _BOTTOM = lazy(r"(?:하위|\bbottom\b|(?:제일|가장)\s*(?:작은|싼|적은|낮은)\s*(?:것|거|항목)?|\b(?:smallest|lowest|cheapest)\b)\s*(?P<n>\d{1,2})\s?(?:개|명|가지|위|items?)?|\b(?:the )?(?P<m>\d{1,2}) (?:smallest|lowest|cheapest)\b")
 _MEAN = lazy(r"평균|\b(?:average|mean)\b")
-_SHARE = lazy(r"비중|비율|차지|(?:전체|총액|합계|총)(?:의|에서|중에?)?\s*(?:몇|얼마).{0,3}(?:%|퍼센트|프로)|몇 ?(?:%|퍼센트|프로)|\b(?:share|what percent(?:age)?|proportion|percentage)\b")
+_SHARE = lazy(r"비중|비율|차지|\bweights\b|(?:전체|총액|합계|총)(?:의|에서|중에?)?\s*(?:몇|얼마).{0,3}(?:%|퍼센트|프로)|몇 ?(?:%|퍼센트|프로)|\b(?:share|what percent(?:age)?|proportion|percentage)\b")
 _TOGETHER = lazy(r"합치|합하|더하|합친|합한|합은|합쳐|합계|모두 얼마|\b(?:together|combined|sum|add up|in total|plus)\b")
 _WITHOUT = lazy(r"빼고|빼면|제외|없으면|없이|뺀|말고|\b(?:without|except|excluding|leaving out|minus|not counting)\b")
 _HOW_MANY = lazy(r"(?:총|모두|전부|전체|항목(?:은|이)?|품목(?:은|이)?|종류(?:는|가)?|다)\s*(?:해서|합쳐서?)?\s*몇\s?(?:개|건|가지|명|종류|곳|줄|과목|대)|몇\s?(?:개|건|가지|명|종류|곳)\s*(?:야|있|이야|인가|이지|예요|\?)|항목 ?(?:수|개수)|\bhow many (?:items?|things|entries|are there|people|stages|lines|expenses)\b")
@@ -232,7 +232,7 @@ def _shares(q: _Ask) -> Optional[List["Answer"]]:
     if not _SHARE.search(q.left) or settled.CHANGE.search(q.left) or len(re.findall(r"\d", q.left)) > 1 or re.search(r"할인|부가세|세율|저축|가중치|\b(?:discount|vat|tax|savings)\b", q.left):
         return None
     whole = sum(r.value for r in q.rows) if not q.category else sum(r.value for r in map(lambda x: Row(*x), q.job.skill.amounts(q.state)))
-    about = q.said or (q.rows if q.category or re.search(r"각각|항목|모두|전부|별|\beach\b", q.left) else [])
+    about = q.said or (q.rows if q.category or q.job.skill.kind == listkinds.PORTFOLIO or re.search(r"각각|항목|모두|전부|별|\beach\b", q.left) else [])
     if not about:
         return _no_such(q, _SHARE, _TOGETHER)
     if whole <= 0 or any(r.value < 0 for r in q.rows) or _strangers(q.left, q.job, _SHARE, _TOGETHER, lazy(r"각각|항목별|별|\beach\b")):

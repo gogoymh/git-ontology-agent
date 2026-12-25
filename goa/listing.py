@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, listask, lists, log, notes, numerals, schedule, settled, unplaced
+from . import i18n, inquiry, listask, listmore, lists, log, notes, numerals, schedule, settled, unplaced
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -18,8 +18,8 @@ if TYPE_CHECKING:
 
 _log = log.get("listing")
 
-_ADD = lazy(r"추가|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
-_REMOVE = lazy(r"(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
+_ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
+_REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
 _ASK_ALL = lazy(r"목록|항목(?:들)?(?:은|이|을)?\s*(?:뭐|무엇|보여|알려|전부|모두)|\b(?:list|show)\b.*\b(?:items?|stages?|list)\b|\bwhat(?:'s| is) on the list\b")
 _MOST = lazy(r"(?:제일|가장|최고로?)\s*(?P<ko>크|큰|비싼|비싸|많|작|작은|싼|적|긴|길|짧)|\b(?P<en>biggest|largest|highest|most expensive|costliest|longest|smallest|cheapest|lowest|shortest)\b")
 _WHEN = lazy(r"언제|며칠|몇 ?일|날짜|\bwhen\b|\bwhat (?:day|date)\b")
@@ -56,6 +56,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = _rename(a, text, n, jobs)
     if got is not None:
         return got
+    got = listmore.answer(a, t, text, n, _about(t, jobs))
+    if got is not None:
+        return got
     if not _others(a, t, text, jobs):
         got = schedule.answer(a, text, n, _about(t, jobs))
         if got is not None:
@@ -65,7 +68,23 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             None if change else listask.categorize(a, t, text, n, about) or listask.every(a, t, text, n, about) or listask.moved(a, t, text, n, about))
         if got is not None:
             return got
-    return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
+    return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs) or _item_first(a, t, text, n, jobs)
+
+
+def _item_first(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
+    """"채용을 45분으로 바꿔줘" on an agenda with an item called so: the item, not new work of that name."""
+    if not settled.CHANGE.search(t) or inquiry.supposes(t) or inquiry._asks(t) and "?" in t or settled.another(text, jobs[0].skill):
+        return None
+    own = settled.owners(a.skills, text)
+    if not own or any(s.name == j.skill.name for s in own for j in a._jobs()):
+        return None
+    for job in _about(t, jobs):
+        if any(settled._at(x.lower(), t) for _, x in job.skill.items):
+            claims = job.skill.interpret(text, "probe", job.state, 0)
+            if claims:
+                _log.info("req.%d names an item of %s, not new work", n, job.skill.name)
+                return listask._correct(a, text, n, job, claims)
+    return None
 
 
 _RENAME = lazy(r"^\W*(?P<old>.{1,40}?)(?:을|를|의|은|는)?\s+(?:이름을\s+)?(?P<new>[^\s].{0,29}?)(?:으로|로|이라고|라고)\s*(?:항목 ?)?(?:이름|명칭)?(?:을|를|만)?\s*(?:바꿔|변경해|고쳐|수정해|불러|해)\s?(?:줘|주세요|줄래)?\W*$")
@@ -293,7 +312,7 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
             spot, said = k + (0 if re.match(r"앞|전|이전|before", m.group("at").lower()) else 1), m.group("rest")
     strip = lambda part: re.sub(r"\s*(?:도|을|를)?\s*(?:하나 )?(?:더\s?)?(?:추가|넣어|더해|포함해|끼워)(?:해|서)?\s?(?:줘|주세요|줄래|둬|자)?\s*$|^\W*(?:please |also |can you )*(?:add|include|insert|append)\s+(?:an?\s+(?=[a-z])|the\s+)?|\s+(?:to|in|into|on) (?:the |my )?(?:list|quote|invoice|expenses|schedule|table)$|\s+please$",
                   "", part.strip(), flags=re.IGNORECASE).strip()  # noqa: E731
-    said = re.sub(r"^(?:견적|견적서|목록|지출|일정)에\s*", "", said)
+    said = re.sub(r"^(?:견적|견적서|목록|지출|일정|구독|안건|근무표|레시피)에\s*|^(?:하나 ?더|추가)\s*[:：]?\s*|^(?:one more|also)\s*[:：]\s*", "", said, flags=re.IGNORECASE)
     kind, new, unclear = skill.kind, [], []
     for part in lists._PART.split(said):
         x = lists.item(strip(part or ""), kind)
