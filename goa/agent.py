@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, settled, smalltalk, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -706,6 +706,9 @@ class Agent:
             if not text:
                 return []
             self._notices = self._intake_notices(taken)
+            text, shown = pasted.read(self, text)
+            if shown is not None:  # a pasted text asks for nothing, and answers no question either
+                return shown
             if self.pending and "percent" in self.pending:
                 meant = self._clarified_percent(text)
                 if meant is not None:
@@ -916,12 +919,12 @@ class Agent:
             if answered is not None:
                 return answered
         if not open_:
-            rel, conf = self._idle_relation(text)
+            rel, conf = self._idle_relation(pasted.own_words(text))
             if conf >= self.policy["relation_confidence"]:  # nothing to report on or to stop: nothing is opened
                 return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
                                   source_ref="main")]
             return self._begin(text, n, independent=False)
-        target, rel, conf, probed = self._judge(text, open_)
+        target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
         wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
         if rel in ("k1", "k2") and (wrong_id or ambiguous):
@@ -1425,7 +1428,7 @@ class Agent:
         made = skill is not None
         skill = skill or self._route(text, self.open_tasks() if independent else ())
         base = self.repo.rev("main")
-        task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(text),
+        task = Task(n, text, skill, base, independent, requests=[f"req.{n}"], title=skill.title(pasted.own_words(text)),
                     turn_missions_baseline=count_turn_mission_lines())
         self.repo.branch(task.branch, "main")
         try:
