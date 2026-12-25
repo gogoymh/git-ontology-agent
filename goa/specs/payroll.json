@@ -1,6 +1,7 @@
 {
   "name": "payroll",
   "title": {"en": "Payslip", "ko": "급여 계산"},
+  "yields": ["퇴직금", "severance", "임대 수익률"],
   "triggers": ["payslip", "payroll", "급여", "월급"],
   "inputs": [
     {"id": "payroll.base", "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "type": "Constraint", "label": {"en": "base pay", "ko": "기본급"}, "default": 3000000, "parse": "number", "keywords": ["base pay", "base", "won", "기본급", "원"], "min": 0, "max": 10000000000},

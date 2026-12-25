@@ -1,0 +1,25 @@
+{
+  "name": "servercost",
+  "title": {"en": "Server cost", "ko": "서버 비용"},
+  "triggers": ["server cost", "server costs", "hosting cost", "서버 비용", "서버비", "서버 요금"],
+  "inputs": [
+    {"id": "servercost.servers", "type": "Constraint", "label": {"en": "servers", "ko": "서버 수"}, "default": 2, "parse": "number", "keywords": ["servers", "server count", "서버 수", "서버", "대"], "min": 0, "max": 10000000},
+    {"id": "servercost.price", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly price of one", "ko": "대당 월 비용"}, "default": 100000, "parse": "number", "keywords": ["monthly price", "per server", "each", "대당 월 비용", "대당 월", "대당"], "min": 0, "max": 10000000000000},
+    {"id": "servercost.months", "type": "Constraint", "label": {"en": "months", "ko": "기간(개월)"}, "default": 12, "parse": "number", "keywords": ["months", "기간", "개월"], "min": 0, "max": 1200}
+  ],
+  "claims": [
+    {"id": "servercost.monthly", "type": "Finding", "label": {"en": "a month", "ko": "한 달 비용"}, "depends_on": ["servercost.servers", "servercost.price"], "value": {"round": {"mul": [{"ref": "servercost.servers"}, {"ref": "servercost.price"}]}}},
+    {"id": "servercost.total", "type": "Decision", "label": {"en": "total cost", "ko": "전체 비용"}, "depends_on": ["servercost.monthly", "servercost.months"], "value": {"round": {"mul": [{"ref": "servercost.monthly"}, {"ref": "servercost.months"}]}}},
+    {"id": "servercost.yearly", "type": "Finding", "label": {"en": "a year", "ko": "1년 비용"}, "depends_on": ["servercost.monthly"], "value": {"mul": [{"ref": "servercost.monthly"}, 12]}},
+    {"id": "servercost.one", "type": "Finding", "label": {"en": "one server for the period", "ko": "한 대 전체 비용"}, "depends_on": ["servercost.price", "servercost.months"], "value": {"round": {"mul": [{"ref": "servercost.price"}, {"ref": "servercost.months"}]}}},
+    {"id": "servercost.summary", "type": "Decision", "label": {"en": "cost summary", "ko": "서버 비용 요약"}, "depends_on": ["servercost.total", "servercost.servers", "servercost.months", "servercost.monthly"], "value": {"format": {"en": "₩{t} for {s} servers over {m} months, ₩{a} a month", "ko": "서버 {s}대 {m}개월에 ₩{t}, 한 달 ₩{a}"}, "args": {"t": {"ref": "servercost.total"}, "s": {"ref": "servercost.servers"}, "m": {"ref": "servercost.months"}, "a": {"ref": "servercost.monthly"}}}}
+  ],
+  "examples": [
+    {"text": "서버 비용 계산: 서버 4대, 대당 월 9만원, 6개월", "lang": "ko", "expect": {"servercost.servers": 4, "servercost.price": 90000, "servercost.months": 6}},
+    {"text": "Server cost: 8 servers, monthly price 50000, 3 months", "lang": "en", "expect": {"servercost.servers": 8, "servercost.price": 50000, "servercost.months": 3}},
+    {"text": "서버비 계산해줘. 기간은 24개월이야", "lang": "ko", "expect": {"servercost.months": 24}},
+    {"text": "Hosting cost for 10 servers", "lang": "en", "expect": {"servercost.servers": 10}},
+    {"text": "서버 비용 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Server cost: is traffic included", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

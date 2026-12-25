@@ -1,0 +1,26 @@
+{
+  "name": "adresults",
+  "title": {"en": "Ad results", "ko": "광고 성과"},
+  "triggers": ["ad results", "ad performance", "roas", "광고 성과", "광고 효율"],
+  "inputs": [
+    {"id": "adresults.spend", "currency": "KRW", "type": "Constraint", "label": {"en": "ad spend", "ko": "광고비"}, "default": 1000000, "parse": "number", "keywords": ["ad spend", "spend", "광고비", "광고 비용"], "min": 0, "max": 10000000000000},
+    {"id": "adresults.clicks", "type": "Constraint", "label": {"en": "clicks", "ko": "클릭 수"}, "default": 1000, "parse": "number", "keywords": ["clicks", "클릭 수", "클릭수", "클릭"], "min": 0, "max": 1000000000000},
+    {"id": "adresults.orders", "type": "Constraint", "label": {"en": "conversions", "ko": "전환 수"}, "default": 20, "parse": "number", "keywords": ["conversions", "orders", "전환 수", "전환수", "전환"], "min": 0, "max": 1000000000000},
+    {"id": "adresults.revenue", "currency": "KRW", "type": "Constraint", "label": {"en": "revenue", "ko": "매출"}, "default": 2000000, "parse": "number", "keywords": ["revenue", "sales", "매출"], "min": 0, "max": 10000000000000}
+  ],
+  "claims": [
+    {"id": "adresults.roas", "type": "Decision", "label": {"en": "ROAS (%)", "ko": "ROAS(%)"}, "depends_on": ["adresults.spend", "adresults.revenue"], "value": {"if": [{"lte": [{"ref": "adresults.spend"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "adresults.revenue"}, 100]}, {"ref": "adresults.spend"}]}, 1]}]}},
+    {"id": "adresults.cpa", "type": "Finding", "label": {"en": "cost per conversion", "ko": "전환당 비용"}, "depends_on": ["adresults.orders", "adresults.spend"], "value": {"if": [{"lte": [{"ref": "adresults.orders"}, 0]}, 0, {"round": {"div": [{"ref": "adresults.spend"}, {"ref": "adresults.orders"}]}}]}},
+    {"id": "adresults.cpc", "type": "Finding", "label": {"en": "cost per click", "ko": "클릭당 비용"}, "depends_on": ["adresults.clicks", "adresults.spend"], "value": {"if": [{"lte": [{"ref": "adresults.clicks"}, 0]}, 0, {"round": {"div": [{"ref": "adresults.spend"}, {"ref": "adresults.clicks"}]}}]}},
+    {"id": "adresults.cvr", "type": "Finding", "label": {"en": "conversion rate (%)", "ko": "전환율(%)"}, "depends_on": ["adresults.clicks", "adresults.orders"], "value": {"if": [{"lte": [{"ref": "adresults.clicks"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "adresults.orders"}, 100]}, {"ref": "adresults.clicks"}]}, 2]}]}},
+    {"id": "adresults.summary", "type": "Decision", "label": {"en": "ad summary", "ko": "광고 성과 요약"}, "depends_on": ["adresults.roas", "adresults.cpa", "adresults.cpc", "adresults.cvr"], "value": {"format": {"en": "ROAS {r}%, ₩{a} per conversion, ₩{c} per click, {v}% converted", "ko": "ROAS {r}%, 전환당 ₩{a}, 클릭당 ₩{c}, 전환율 {v}%"}, "args": {"r": {"ref": "adresults.roas"}, "a": {"ref": "adresults.cpa"}, "c": {"ref": "adresults.cpc"}, "v": {"ref": "adresults.cvr"}}}}
+  ],
+  "examples": [
+    {"text": "광고 성과 계산: 광고비 50만원, 클릭 800회, 전환 16건, 매출 150만원", "lang": "ko", "expect": {"adresults.spend": 500000, "adresults.clicks": 800, "adresults.orders": 16, "adresults.revenue": 1500000}},
+    {"text": "Ad results: ad spend 300000, clicks 600, conversions 12, revenue 900000", "lang": "en", "expect": {"adresults.spend": 300000, "adresults.clicks": 600, "adresults.orders": 12, "adresults.revenue": 900000}},
+    {"text": "광고 성과 봐줘. 매출은 700만원이야", "lang": "ko", "expect": {"adresults.revenue": 7000000}},
+    {"text": "ROAS on a revenue of 5000000", "lang": "en", "expect": {"adresults.revenue": 5000000}},
+    {"text": "지난달 광고 성과 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "ROAS: what does it mean", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

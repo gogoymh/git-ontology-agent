@@ -1,0 +1,25 @@
+{
+  "name": "rentalyield",
+  "title": {"en": "Rental yield", "ko": "임대 수익률"},
+  "triggers": ["rental yield", "rent yield", "임대 수익률", "임대수익률", "월세 수익률"],
+  "inputs": [
+    {"id": "rentalyield.price", "currency": "KRW", "type": "Constraint", "label": {"en": "property price", "ko": "매매가"}, "default": 300000000, "parse": "number", "keywords": ["property price", "purchase price", "매매가", "매매 가격", "매입가"], "min": 0, "max": 10000000000000},
+    {"id": "rentalyield.deposit", "currency": "KRW", "type": "Constraint", "label": {"en": "deposit", "ko": "보증금"}, "default": 10000000, "parse": "number", "keywords": ["deposit", "보증금"], "min": 0, "max": 10000000000000},
+    {"id": "rentalyield.rent", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly rent", "ko": "월세"}, "default": 1000000, "parse": "number", "keywords": ["monthly rent", "rent", "월세", "임대료"], "min": 0, "max": 10000000000000}
+  ],
+  "claims": [
+    {"id": "rentalyield.invested", "type": "Finding", "label": {"en": "money tied up", "ko": "실투자금"}, "depends_on": ["rentalyield.price", "rentalyield.deposit"], "value": {"sub": [{"ref": "rentalyield.price"}, {"ref": "rentalyield.deposit"}]}},
+    {"id": "rentalyield.yearly", "type": "Finding", "label": {"en": "rent a year", "ko": "연 임대료"}, "depends_on": ["rentalyield.rent"], "value": {"mul": [{"ref": "rentalyield.rent"}, 12]}},
+    {"id": "rentalyield.rate", "type": "Decision", "label": {"en": "yield (%)", "ko": "수익률(%)"}, "depends_on": ["rentalyield.invested", "rentalyield.yearly"], "value": {"if": [{"lte": [{"ref": "rentalyield.invested"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "rentalyield.yearly"}, 100]}, {"ref": "rentalyield.invested"}]}, 2]}]}},
+    {"id": "rentalyield.back", "type": "Finding", "label": {"en": "years to earn it back", "ko": "회수 기간(년)"}, "depends_on": ["rentalyield.yearly", "rentalyield.invested"], "value": {"if": [{"lte": [{"ref": "rentalyield.yearly"}, 0]}, 0, {"round": [{"div": [{"ref": "rentalyield.invested"}, {"ref": "rentalyield.yearly"}]}, 1]}]}},
+    {"id": "rentalyield.summary", "type": "Decision", "label": {"en": "yield summary", "ko": "임대 수익률 요약"}, "depends_on": ["rentalyield.rate", "rentalyield.invested"], "value": {"format": {"en": "{r}% a year on ₩{i}, before loan interest, tax and repairs", "ko": "실투자금 ₩{i}에 연 {r}%, 대출 이자와 세금, 수리비는 빼지 않음"}, "args": {"r": {"ref": "rentalyield.rate"}, "i": {"ref": "rentalyield.invested"}}}}
+  ],
+  "examples": [
+    {"text": "임대 수익률 계산: 매매가 2억원, 보증금 1천만원, 월세 80만원", "lang": "ko", "expect": {"rentalyield.price": 200000000, "rentalyield.deposit": 10000000, "rentalyield.rent": 800000}},
+    {"text": "Rental yield: property price 150000000, deposit 5000000, monthly rent 600000", "lang": "en", "expect": {"rentalyield.price": 150000000, "rentalyield.deposit": 5000000, "rentalyield.rent": 600000}},
+    {"text": "월세 수익률 봐줘. 보증금은 3천만원이야", "lang": "ko", "expect": {"rentalyield.deposit": 30000000}},
+    {"text": "Rental yield with a monthly rent of 900000", "lang": "en", "expect": {"rentalyield.rent": 900000}},
+    {"text": "오피스텔 임대 수익률 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Rental yield: is tax counted", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

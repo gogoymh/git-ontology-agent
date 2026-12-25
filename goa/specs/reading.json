@@ -1,0 +1,24 @@
+{
+  "name": "reading",
+  "title": {"en": "Reading plan", "ko": "독서 계획"},
+  "triggers": ["reading plan", "독서 계획", "책 읽기 계획", "완독 계획"],
+  "inputs": [
+    {"id": "reading.pages", "type": "Constraint", "label": {"en": "pages in all", "ko": "전체 쪽수"}, "default": 300, "parse": "number", "keywords": ["pages in all", "total pages", "total", "전체 쪽수", "전체", "총"], "min": 0, "max": 1000000},
+    {"id": "reading.daily", "type": "Constraint", "label": {"en": "pages a day", "ko": "하루 쪽수"}, "default": 20, "parse": "number", "keywords": ["pages a day", "a day", "daily", "하루 쪽수", "하루", "매일"], "min": 1, "max": 100000}
+  ],
+  "claims": [
+    {"id": "reading.days", "type": "Decision", "label": {"en": "days needed", "ko": "걸리는 날"}, "depends_on": ["reading.pages", "reading.daily"], "value": {"ceil": {"div": [{"ref": "reading.pages"}, {"ref": "reading.daily"}]}}},
+    {"id": "reading.weeks", "type": "Finding", "label": {"en": "weeks needed", "ko": "걸리는 주"}, "depends_on": ["reading.days"], "value": {"round": [{"div": [{"ref": "reading.days"}, 7]}, 1]}},
+    {"id": "reading.weekly", "type": "Finding", "label": {"en": "pages a week", "ko": "한 주 쪽수"}, "depends_on": ["reading.daily"], "value": {"mul": [{"ref": "reading.daily"}, 7]}},
+    {"id": "reading.last", "type": "Finding", "label": {"en": "pages on the last day", "ko": "마지막 날 쪽수"}, "depends_on": ["reading.pages", "reading.daily", "reading.days"], "value": {"if": [{"lte": [{"ref": "reading.pages"}, 0]}, 0, {"sub": [{"ref": "reading.pages"}, {"mul": [{"ref": "reading.daily"}, {"sub": [{"ref": "reading.days"}, 1]}]}]}]}},
+    {"id": "reading.summary", "type": "Decision", "label": {"en": "reading summary", "ko": "독서 계획 요약"}, "depends_on": ["reading.pages", "reading.daily", "reading.days"], "value": {"format": {"en": "{p} pages at {d} a day take {n} days", "ko": "{p}쪽을 하루 {d}쪽씩 {n}일"}, "args": {"p": {"ref": "reading.pages"}, "d": {"ref": "reading.daily"}, "n": {"ref": "reading.days"}}}}
+  ],
+  "examples": [
+    {"text": "독서 계획: 전체 450쪽, 하루 25쪽", "lang": "ko", "expect": {"reading.pages": 450, "reading.daily": 25}},
+    {"text": "Reading plan: total 240 pages, 12 pages a day", "lang": "en", "expect": {"reading.pages": 240, "reading.daily": 12}},
+    {"text": "하루 40쪽으로 독서 계획 짜줘", "lang": "ko", "expect": {"reading.daily": 40}},
+    {"text": "Reading plan for a book of total 600 pages", "lang": "en", "expect": {"reading.pages": 600}},
+    {"text": "이번 달 독서 계획 세워줘", "lang": "ko", "expect": {}},
+    {"text": "Reading plan: how long does it take", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

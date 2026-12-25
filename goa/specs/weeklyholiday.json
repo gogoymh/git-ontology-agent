@@ -1,0 +1,25 @@
+{
+  "name": "weeklyholiday",
+  "title": {"en": "Weekly holiday pay", "ko": "주휴수당"},
+  "triggers": ["weekly holiday pay", "weekly holiday allowance", "주휴수당", "주휴 수당"],
+  "inputs": [
+    {"id": "weeklyholiday.wage", "currency": "KRW", "type": "Constraint", "label": {"en": "hourly wage", "ko": "시급"}, "default": 10000, "parse": "number", "keywords": ["hourly wage", "hourly pay", "wage", "시급"], "min": 0, "max": 10000000000000},
+    {"id": "weeklyholiday.hours", "type": "Constraint", "label": {"en": "hours a week", "ko": "주 근로 시간"}, "default": 40, "parse": "number", "keywords": ["hours a week", "weekly hours", "hours", "주 근로 시간", "근로 시간", "근무 시간", "주", "시간"], "min": 0, "max": 168}
+  ],
+  "claims": [
+    {"id": "weeklyholiday.counted", "type": "Finding", "label": {"en": "hours counted", "ko": "인정 시간"}, "depends_on": ["weeklyholiday.hours"], "value": {"if": [{"lte": [{"ref": "weeklyholiday.hours"}, 14.999]}, 0, {"min": [{"ref": "weeklyholiday.hours"}, 40]}]}},
+    {"id": "weeklyholiday.paid_hours", "type": "Finding", "label": {"en": "paid hours", "ko": "주휴 시간"}, "depends_on": ["weeklyholiday.counted"], "value": {"round": [{"mul": [{"div": [{"ref": "weeklyholiday.counted"}, 40]}, 8]}, 2]}},
+    {"id": "weeklyholiday.amount", "type": "Decision", "label": {"en": "holiday pay a week", "ko": "한 주 주휴수당"}, "depends_on": ["weeklyholiday.counted", "weeklyholiday.wage"], "value": {"round": {"mul": [{"div": [{"ref": "weeklyholiday.counted"}, 40]}, 8, {"ref": "weeklyholiday.wage"}]}}},
+    {"id": "weeklyholiday.week", "type": "Finding", "label": {"en": "pay for the week with it", "ko": "주휴 포함 주급"}, "depends_on": ["weeklyholiday.wage", "weeklyholiday.hours", "weeklyholiday.amount"], "value": {"sum": [{"round": {"mul": [{"ref": "weeklyholiday.wage"}, {"ref": "weeklyholiday.hours"}]}}, {"ref": "weeklyholiday.amount"}]}},
+    {"id": "weeklyholiday.month", "type": "Finding", "label": {"en": "a month", "ko": "한 달 주휴수당"}, "depends_on": ["weeklyholiday.amount"], "value": {"round": {"div": [{"mul": [{"ref": "weeklyholiday.amount"}, 365]}, 84]}}},
+    {"id": "weeklyholiday.summary", "type": "Decision", "label": {"en": "holiday pay summary", "ko": "주휴수당 요약"}, "depends_on": ["weeklyholiday.amount", "weeklyholiday.paid_hours"], "value": {"format": {"en": "₩{a} a week for {p} paid hours; simplified as hours ÷ 40 × 8 × wage, and nothing under 15 hours", "ko": "한 주에 ₩{a}({p}시간분), 주 근로 시간 ÷ 40 × 8 × 시급으로 단순 계산했고 주 15시간 미만은 0원"}, "args": {"a": {"ref": "weeklyholiday.amount"}, "p": {"ref": "weeklyholiday.paid_hours"}}}}
+  ],
+  "examples": [
+    {"text": "주휴수당 계산: 시급 11000원, 주 30시간", "lang": "ko", "expect": {"weeklyholiday.wage": 11000, "weeklyholiday.hours": 30}},
+    {"text": "Weekly holiday pay: hourly wage 12000, 24 hours a week", "lang": "en", "expect": {"weeklyholiday.wage": 12000, "weeklyholiday.hours": 24}},
+    {"text": "주휴수당 봐줘. 시급은 9900원이야", "lang": "ko", "expect": {"weeklyholiday.wage": 9900}},
+    {"text": "Weekly holiday pay for 16 hours a week", "lang": "en", "expect": {"weeklyholiday.hours": 16}},
+    {"text": "알바 주휴수당 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Weekly holiday pay: who gets it", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

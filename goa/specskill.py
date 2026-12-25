@@ -38,7 +38,7 @@ why and the work built on it waits for a new value. `"unit": "%"` marks an input
 
 `"convert": {"개월": [1, 12]}` lets a number be said in another unit: 240개월 is 240 × 1 / 12 years. A word that stands
 before its number works too ("연봉 6000만원" for a monthly pay). `"counts": ["hours"]` names units a number may carry
-that do not find it: "workload 120 hours, 8 hours a day" has two of them. A number in a unit an input neither has nor converts
+that do not find it: "workload 120 hours, 8 hours a day" has two of them. With "m" there, "5m" is 5 metres. A number in a unit an input neither has nor converts
 ("3박스" of a quantity), money for a percentage ("할인 3만원"), a bare 0.035 for one, and two numbers for one input ("20개
 아니면 30개") are asked about.
 
@@ -46,6 +46,7 @@ A change may be said against the value there is: "10개 늘려줘", "raise it by
 `relative_changes`). "10개로 늘려줘" names the new value. Korean number words ("스무 개", "만오천원") are read like digits.
 
 Optional `unless` lists phrases a trigger does not count in: "operating expenses" is no "expenses" report.
+Optional `yields` lists other work a trigger is only a condition of: "퇴직금 계산: 월급 300만원" is no payroll.
 
 Optional `examples` say how the spec should read its own sentences; `goa tools --check-specs` checks them (never the
 loader, so loading costs nothing more). Each text must read exactly the inputs its `expect` names and nothing else;
@@ -73,6 +74,7 @@ import json
 import math
 import os
 import re
+import sys
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
@@ -127,6 +129,15 @@ class CalcError(ValueError):
 
 
 # --- loading and checking -----------------------------------------------------------
+def _shared(seen: Dict[Any, Any]) -> Callable[[List[Tuple[str, Any]]], Dict[str, Any]]:
+    """A JSON hook that keeps one copy of what a spec repeats, `{"ref": id}` above all: a spec is read and never changed."""
+    def keep(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        if len(pairs) == 1 and pairs[0][0] == "ref" and isinstance(pairs[0][1], str):
+            return seen.setdefault(pairs[0][1], {"ref": sys.intern(pairs[0][1])})
+        return {k: seen.setdefault((v,), v) if type(v) is str else v for k, v in pairs}
+    return keep
+
+
 def load_spec(path: str) -> Dict[str, Any]:
     """Read and check one spec file; raises SpecError with an English reason."""
     name = os.path.basename(path)
@@ -134,7 +145,7 @@ def load_spec(path: str) -> Dict[str, Any]:
         if os.path.getsize(path) > _MAX_SPEC_BYTES:
             raise SpecError(f"spec {name}: larger than {_MAX_SPEC_BYTES // 1024} KiB")
         with open(path, encoding="utf-8") as f:
-            spec = json.load(f)
+            spec = json.load(f, object_pairs_hook=_shared({}))
     except OSError as e:
         raise SpecError(f"spec {name}: cannot read it: {e}") from e
     except json.JSONDecodeError as e:
@@ -159,6 +170,8 @@ def check_spec(spec: Any, name: str = "spec") -> None:
     unless = spec.get("unless", [])
     if not isinstance(unless, list) or not all(isinstance(t, str) and t.strip() for t in unless):
         fail("`unless` must be a list of phrases")
+    if not isinstance(spec.get("yields", []), list) or not all(isinstance(t, str) and t.strip() for t in spec.get("yields", [])):
+        fail("`yields` must be a list of phrases")
     inputs, claims = spec.get("inputs", []), spec.get("claims")
     if not isinstance(inputs, list) or not isinstance(claims, list) or not claims:
         fail("`inputs` must be a list and `claims` a non-empty list")
@@ -927,6 +940,7 @@ class SpecSkill(Skill):
         self.produces = tuple(self.order)
         self.triggers = [t.lower() for t in spec["triggers"]]
         self.unless = [t.lower() for t in spec.get("unless", ())]   # phrases of other work a trigger is part of
+        self.yields = [t.lower() for t in spec.get("yields", ())]   # other work whose conditions a trigger is one of
         words = set(self.triggers)
         for i in self.inputs:
             words.update(k.lower() for k in i.get("keywords", []))
@@ -957,6 +971,8 @@ class SpecSkill(Skill):
         t = text.lower()
         for phrase in self.unless:
             t = t.replace(phrase, " ")
+        if any(self._has(t, w) for w in self.yields):
+            return False
         return any(self._has(t, w) for w in self.triggers)
 
     def mentions(self, text: str) -> bool:
@@ -1028,7 +1044,9 @@ class SpecSkill(Skill):
         if parse == "pattern":
             m = re.search(item["pattern"], text[:_PATTERN_TEXT], re.IGNORECASE)
             return m.group(1) if m else None
-        hits = [(t.find(o.lower()), o) for o in item["options"] if self._has(t, o.lower())]
+        called = item.get("option_names", {})
+        hits = [(min(t.find(w) for w in words), o) for o in item["options"]
+                for words in [[w for w in (o.lower(), *(d[o].lower() for d in called.values() if len(d.get(o, "")) > 1)) if self._has(t, w)]] if words]
         if not hits:
             return None
         if parse == "choice":
@@ -1120,6 +1138,8 @@ class SpecSkill(Skill):
     def _in_unit(self, cid: str, num: _Num, t: str) -> Tuple[_Num, str]:
         """(the number in the unit of the input, "") or, when it is said in one the input has no use for, that unit."""
         item, after, before = self._items[cid], t[num.end:], t[max(0, num.start - 12):num.start]
+        if "m" in item.get("counts", ()) and num.value is not None and re.search(r"\dm$", t[num.start:num.end]):
+            return num._replace(value=_tidy(num.value / 10 ** 6)), ""  # "0.1m" of a thickness is a metre, not a million
         convert = {w.lower(): r for w, r in item.get("convert", {}).items()}
         ratio = None
         for w in sorted(convert, key=len, reverse=True):
@@ -1254,6 +1274,12 @@ class SpecSkill(Skill):
         hits = [relative.Hit(*h) for h in _keyword_hits(t, names)]
         found = relative.find(t, numbers, [h for h in hits if t[h.start:h.end] != "%"], self._percents)
         only = self._num_keywords[0][0] if len(self._num_keywords) == 1 else ""
+        for k, c in enumerate(found):  # "두께를 5cm 늘려줘": the amount is in a unit of its own
+            item = self._items.get(c.cid or only, {})
+            by = next((n for n in _tokens(t) if c.start <= n.start < c.end and n.value is not None and n.value == abs(c.amount)), None) if item.get("convert") or item.get("counts") else None
+            if by is not None and c.op not in (relative.PERCENT, relative.RATIO, relative.TIMES):
+                now = self._in_unit(c.cid or only, by, t)[0].value
+                found[k] = c._replace(amount=now if c.amount >= 0 else -now)
         return [c._replace(cid=c.cid or only) for c in found]
 
     def _changed(self, text: str, state: Optional[State]) -> Tuple[Dict[str, Any], List[Tuple[str, str, str, Any]]]:

@@ -68,23 +68,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             None if change else listask.categorize(a, t, text, n, about) or listask.every(a, t, text, n, about) or listask.moved(a, t, text, n, about))
         if got is not None:
             return got
-    return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs) or _item_first(a, t, text, n, jobs)
-
-
-def _item_first(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
-    """"채용을 45분으로 바꿔줘" on an agenda with an item called so: the item, not new work of that name."""
-    if not settled.CHANGE.search(t) or inquiry.supposes(t) or inquiry._asks(t) and "?" in t or settled.another(text, jobs[0].skill):
-        return None
-    own = settled.owners(a.skills, text)
-    if not own or any(s.name == j.skill.name for s in own for j in a._jobs()):
-        return None
-    for job in _about(t, jobs):
-        if any(settled._at(x.lower(), t) for _, x in job.skill.items):
-            claims = job.skill.interpret(text, "probe", job.state, 0)
-            if claims:
-                _log.info("req.%d names an item of %s, not new work", n, job.skill.name)
-                return listask._correct(a, text, n, job, claims)
-    return None
+    return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
 
 
 _RENAME = lazy(r"^\W*(?P<old>.{1,40}?)(?:을|를|의|은|는)?\s+(?:이름을\s+)?(?P<new>[^\s].{0,29}?)(?:으로|로|이라고|라고)\s*(?:항목 ?)?(?:이름|명칭)?(?:을|를|만)?\s*(?:바꿔|변경해|고쳐|수정해|불러|해)\s?(?:줘|주세요|줄래)?\W*$")

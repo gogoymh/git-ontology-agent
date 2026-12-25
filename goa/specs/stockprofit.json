@@ -1,0 +1,25 @@
+{
+  "name": "stockprofit",
+  "title": {"en": "Stock profit", "ko": "주식 수익"},
+  "triggers": ["stock profit", "stock return", "profit on shares", "주식 수익", "주식 손익", "주식 차익", "주식 수익률"],
+  "inputs": [
+    {"id": "stockprofit.buy", "currency": "KRW", "type": "Constraint", "label": {"en": "buy price", "ko": "매수가"}, "default": 50000, "parse": "number", "keywords": ["buy price", "bought at", "purchase price", "매수가", "매수 가격", "산 가격", "매입가"], "min": 0, "max": 10000000000000},
+    {"id": "stockprofit.sell", "currency": "KRW", "type": "Constraint", "label": {"en": "sell price", "ko": "매도가"}, "default": 60000, "parse": "number", "keywords": ["sell price", "sold at", "selling price", "매도가", "매도 가격", "판 가격"], "min": 0, "max": 10000000000000},
+    {"id": "stockprofit.shares", "type": "Constraint", "label": {"en": "shares", "ko": "수량"}, "default": 10, "parse": "number", "keywords": ["shares", "수량", "주"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "stockprofit.cost", "type": "Finding", "label": {"en": "money put in", "ko": "매수 금액"}, "depends_on": ["stockprofit.buy", "stockprofit.shares"], "value": {"round": {"mul": [{"ref": "stockprofit.buy"}, {"ref": "stockprofit.shares"}]}}},
+    {"id": "stockprofit.proceeds", "type": "Finding", "label": {"en": "money taken out", "ko": "매도 금액"}, "depends_on": ["stockprofit.sell", "stockprofit.shares"], "value": {"round": {"mul": [{"ref": "stockprofit.sell"}, {"ref": "stockprofit.shares"}]}}},
+    {"id": "stockprofit.profit", "type": "Decision", "label": {"en": "profit", "ko": "수익"}, "depends_on": ["stockprofit.proceeds", "stockprofit.cost"], "value": {"sub": [{"ref": "stockprofit.proceeds"}, {"ref": "stockprofit.cost"}]}},
+    {"id": "stockprofit.rate", "type": "Decision", "label": {"en": "return (%)", "ko": "수익률(%)"}, "depends_on": ["stockprofit.cost", "stockprofit.profit"], "value": {"if": [{"lte": [{"ref": "stockprofit.cost"}, 0]}, 0, {"round": [{"div": [{"mul": [{"ref": "stockprofit.profit"}, 100]}, {"ref": "stockprofit.cost"}]}, 2]}]}},
+    {"id": "stockprofit.summary", "type": "Decision", "label": {"en": "profit summary", "ko": "주식 수익 요약"}, "depends_on": ["stockprofit.profit", "stockprofit.rate", "stockprofit.cost"], "value": {"format": {"en": "₩{p}, {r}% on ₩{c}, before fees and tax", "ko": "₩{c} 투자에 수익 ₩{p}, 수익률 {r}%, 수수료와 세금 제외 전"}, "args": {"p": {"ref": "stockprofit.profit"}, "r": {"ref": "stockprofit.rate"}, "c": {"ref": "stockprofit.cost"}}}}
+  ],
+  "examples": [
+    {"text": "주식 수익 계산: 매수가 3만원, 매도가 4만 5천원, 수량 20주", "lang": "ko", "expect": {"stockprofit.buy": 30000, "stockprofit.sell": 45000, "stockprofit.shares": 20}},
+    {"text": "Stock profit: buy price 12000, sell price 15000, 40 shares", "lang": "en", "expect": {"stockprofit.buy": 12000, "stockprofit.sell": 15000, "stockprofit.shares": 40}},
+    {"text": "매도가 8만원으로 주식 수익 계산해줘", "lang": "ko", "expect": {"stockprofit.sell": 80000}},
+    {"text": "Stock return for 300 shares", "lang": "en", "expect": {"stockprofit.shares": 300}},
+    {"text": "내 주식 손익 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Stock profit: are fees counted", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

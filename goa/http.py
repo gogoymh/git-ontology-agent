@@ -1,11 +1,8 @@
 """Tiny JSON-over-HTTP client on the standard library. Tests swap `transport`."""
 from __future__ import annotations
 
-import email.utils
 import json
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from . import log
@@ -27,6 +24,9 @@ class HTTPError(RuntimeError):
 
 def _urllib(url: str, headers: Dict[str, str], body: Dict[str, Any], timeout: float) -> Dict[str, Any]:
     data = json.dumps(body).encode()
+    import urllib.error
+    import urllib.request   # only what calls a provider pays for loading it
+
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/json", **headers})
     try:
@@ -45,6 +45,7 @@ transport: Callable[[str, Dict[str, str], Dict[str, Any], float], Dict[str, Any]
 
 def _seconds_until(value: Any, now: float) -> Optional[float]:
     """A reset hint as seconds from now: delta seconds, epoch seconds, epoch ms, or an HTTP date."""
+    import email.utils
     if value is None or value == "":
         return None
     try:

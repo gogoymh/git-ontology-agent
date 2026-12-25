@@ -1,0 +1,28 @@
+{
+  "name": "abtest",
+  "title": {"en": "A/B test", "ko": "A/B 테스트"},
+  "triggers": ["a/b test", "ab test", "a/b 테스트", "ab 테스트", "에이비 테스트"],
+  "inputs": [
+    {"id": "abtest.visits_a", "type": "Constraint", "label": {"en": "A visits", "ko": "A 방문"}, "default": 1000, "parse": "number", "keywords": ["a visits", "a visitors", "visits a", "a 방문", "a 방문자"], "min": 1, "max": 1000000000000},
+    {"id": "abtest.orders_a", "type": "Constraint", "label": {"en": "A conversions", "ko": "A 전환"}, "default": 50, "parse": "number", "keywords": ["a conversions", "conversions a", "a 전환"], "min": 0, "max": 1000000000000},
+    {"id": "abtest.visits_b", "type": "Constraint", "label": {"en": "B visits", "ko": "B 방문"}, "default": 1000, "parse": "number", "keywords": ["b visits", "b visitors", "visits b", "b 방문", "b 방문자"], "min": 1, "max": 1000000000000},
+    {"id": "abtest.orders_b", "type": "Constraint", "label": {"en": "B conversions", "ko": "B 전환"}, "default": 60, "parse": "number", "keywords": ["b conversions", "conversions b", "b 전환"], "min": 0, "max": 1000000000000}
+  ],
+  "claims": [
+    {"id": "abtest.rate_a", "type": "Finding", "label": {"en": "A conversion rate (%)", "ko": "A 전환율(%)"}, "depends_on": ["abtest.orders_a", "abtest.visits_a"], "value": {"round": [{"div": [{"mul": [{"ref": "abtest.orders_a"}, 100]}, {"ref": "abtest.visits_a"}]}, 2]}},
+    {"id": "abtest.rate_b", "type": "Finding", "label": {"en": "B conversion rate (%)", "ko": "B 전환율(%)"}, "depends_on": ["abtest.orders_b", "abtest.visits_b"], "value": {"round": [{"div": [{"mul": [{"ref": "abtest.orders_b"}, 100]}, {"ref": "abtest.visits_b"}]}, 2]}},
+    {"id": "abtest.lift", "type": "Decision", "label": {"en": "lift of B over A (%)", "ko": "B 상승률(%)"}, "depends_on": ["abtest.orders_a", "abtest.orders_b", "abtest.visits_a", "abtest.visits_b"], "value": {"if": [{"lte": [{"ref": "abtest.orders_a"}, 0]}, 0, {"round": [{"sub": [{"div": [{"mul": [{"ref": "abtest.orders_b"}, {"ref": "abtest.visits_a"}, 100]}, {"mul": [{"ref": "abtest.orders_a"}, {"ref": "abtest.visits_b"}]}]}, 100]}, 2]}]}},
+    {"id": "abtest.pool", "type": "Finding", "label": {"en": "conversion rate of both", "ko": "합친 전환율"}, "depends_on": ["abtest.orders_a", "abtest.orders_b", "abtest.visits_a", "abtest.visits_b"], "value": {"div": [{"sum": [{"ref": "abtest.orders_a"}, {"ref": "abtest.orders_b"}]}, {"sum": [{"ref": "abtest.visits_a"}, {"ref": "abtest.visits_b"}]}]}},
+    {"id": "abtest.z", "type": "Finding", "label": {"en": "z score", "ko": "z 값"}, "depends_on": ["abtest.pool", "abtest.orders_b", "abtest.visits_b", "abtest.orders_a", "abtest.visits_a"], "value": {"if": [{"lte": [{"mul": [{"ref": "abtest.pool"}, {"sub": [1, {"ref": "abtest.pool"}]}]}, 0]}, 0, {"round": [{"div": [{"sub": [{"div": [{"ref": "abtest.orders_b"}, {"ref": "abtest.visits_b"}]}, {"div": [{"ref": "abtest.orders_a"}, {"ref": "abtest.visits_a"}]}]}, {"max": [{"pow": [{"mul": [{"ref": "abtest.pool"}, {"sub": [1, {"ref": "abtest.pool"}]}, {"sum": [{"div": [1, {"ref": "abtest.visits_a"}]}, {"div": [1, {"ref": "abtest.visits_b"}]}]}]}, 0.5]}, 1e-09]}]}, 2]}]}},
+    {"id": "abtest.verdict", "type": "Decision", "label": {"en": "verdict", "ko": "판정"}, "depends_on": ["abtest.z"], "value": {"if": [{"gte": [{"mul": [{"ref": "abtest.z"}, {"ref": "abtest.z"}]}, 3.8416]}, {"en": "the difference is unlikely to be chance (95%)", "ko": "우연으로 보기 어려운 차이(95% 수준)"}, {"en": "it could still be chance (95%)", "ko": "아직 우연일 수 있는 차이(95% 수준)"}]}},
+    {"id": "abtest.summary", "type": "Decision", "label": {"en": "test summary", "ko": "테스트 요약"}, "depends_on": ["abtest.rate_a", "abtest.rate_b", "abtest.lift", "abtest.verdict"], "value": {"format": {"en": "A {a}%, B {b}%: B is {l}% against A, and {v}", "ko": "A {a}%, B {b}%, A 대비 B {l}%, {v}"}, "args": {"a": {"ref": "abtest.rate_a"}, "b": {"ref": "abtest.rate_b"}, "l": {"ref": "abtest.lift"}, "v": {"ref": "abtest.verdict"}}}}
+  ],
+  "examples": [
+    {"text": "A/B 테스트 계산: A 방문 2000명, A 전환 80명, B 방문 2100명, B 전환 126명", "lang": "ko", "expect": {"abtest.visits_a": 2000, "abtest.orders_a": 80, "abtest.visits_b": 2100, "abtest.orders_b": 126}},
+    {"text": "A/B test: A visits 500, A conversions 20, B visits 500, B conversions 30", "lang": "en", "expect": {"abtest.visits_a": 500, "abtest.orders_a": 20, "abtest.visits_b": 500, "abtest.orders_b": 30}},
+    {"text": "A/B 테스트 봐줘. B 전환은 90명이야", "lang": "ko", "expect": {"abtest.orders_b": 90}},
+    {"text": "A/B test with A visits of 3000", "lang": "en", "expect": {"abtest.visits_a": 3000}},
+    {"text": "A/B 테스트 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "A/B test: is the difference real", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

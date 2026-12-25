@@ -2061,7 +2061,8 @@ class Agent:
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
         fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value) and not links.beside(c.id)]
-        changed = [(c.label or c.id, old.value, c.value) for c, old in fixed]
+        named = getattr(target.skill, "shown", lambda _, v: v)   # an option is called what this language calls it
+        changed = [(c.label or c.id, named(c.id, old.value), named(c.id, c.value)) for c, old in fixed]
         # the subject names every claim this commit changed, each with its own values
         parts = [f"{c.id}: add ({_short(c.value)})" if old is None else f"{c.id}: correct ({old.value} → {c.value})"
                  for c, old in zip(claims, olds) if old is None or not same_value(old.value, c.value)]
@@ -2469,7 +2470,7 @@ class Agent:
                     c.from_ not in first or c.from_ in fixing and c.type in (CONSTRAINT, ASSUMPTION)) and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
                     and not c.same(base.get(c.id)):
                 nth = i18n.ordinal(int(c.from_.split(".")[1]), i18n.template_lang(self.lang))
-                prov.append((c.label or c.id, c.value, nth, "changed" if c.corrects else "added"))
+                prov.append((c.label or c.id, next((s.shown(c.id, c.value) for s in self.skills if c.id in getattr(s, "_items", ())), c.value), nth, "changed" if c.corrects else "added"))
         conflicts = [(c.label or c.id, c.alternatives[0], c.alternatives[-1])
                      for c in merged.held() if c.id in involved or c.id.startswith("worktree.conflict.")]
         noted = self._noted(merged, reqs)

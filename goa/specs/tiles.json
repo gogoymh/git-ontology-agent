@@ -1,0 +1,25 @@
+{
+  "name": "tiles",
+  "title": {"en": "Tiles", "ko": "타일"},
+  "triggers": ["tile job", "tiles needed", "tiling", "타일 계산", "타일 수량", "타일 시공"],
+  "inputs": [
+    {"id": "tiles.area", "type": "Constraint", "label": {"en": "floor area (m²)", "ko": "바닥 넓이(㎡)"}, "default": 10, "parse": "number", "keywords": ["floor area", "area", "바닥 넓이", "바닥 면적", "시공 면적"], "min": 0, "max": 10000000},
+    {"id": "tiles.tile", "type": "Constraint", "label": {"en": "area of one tile (m²)", "ko": "타일 한 장 넓이(㎡)"}, "default": 0.09, "parse": "number", "keywords": ["one tile", "tile size", "each tile", "타일 한 장", "한 장", "장당"], "min": 0.0001, "max": 100},
+    {"id": "tiles.spare", "unit": "%", "type": "Constraint", "label": {"en": "spare (%)", "ko": "여유분(%)"}, "default": 10, "parse": "number", "keywords": ["spare", "waste", "extra", "여유분", "여유", "로스"], "min": 0, "max": 100}
+  ],
+  "claims": [
+    {"id": "tiles.bare", "type": "Finding", "label": {"en": "tiles without spare", "ko": "여유분 없는 장수"}, "depends_on": ["tiles.area", "tiles.tile"], "value": {"ceil": {"div": [{"ref": "tiles.area"}, {"ref": "tiles.tile"}]}}},
+    {"id": "tiles.count", "type": "Decision", "label": {"en": "tiles needed", "ko": "필요한 장수"}, "depends_on": ["tiles.area", "tiles.spare", "tiles.tile"], "value": {"ceil": {"round": [{"div": [{"mul": [{"ref": "tiles.area"}, {"sum": [100, {"ref": "tiles.spare"}]}]}, {"mul": [{"ref": "tiles.tile"}, 100]}]}, 6]}}},
+    {"id": "tiles.extra", "type": "Finding", "label": {"en": "spare tiles", "ko": "여유 장수"}, "depends_on": ["tiles.count", "tiles.bare"], "value": {"sub": [{"ref": "tiles.count"}, {"ref": "tiles.bare"}]}},
+    {"id": "tiles.covered", "type": "Finding", "label": {"en": "area they cover (m²)", "ko": "타일 전체 넓이(㎡)"}, "depends_on": ["tiles.count", "tiles.tile"], "value": {"round": [{"mul": [{"ref": "tiles.count"}, {"ref": "tiles.tile"}]}, 2]}},
+    {"id": "tiles.summary", "type": "Decision", "label": {"en": "tile summary", "ko": "타일 요약"}, "depends_on": ["tiles.count", "tiles.area", "tiles.extra"], "value": {"format": {"en": "{c} tiles for {a} m², {e} of them spare", "ko": "{a}㎡에 {c}장, 그중 여유분 {e}장"}, "args": {"c": {"ref": "tiles.count"}, "a": {"ref": "tiles.area"}, "e": {"ref": "tiles.extra"}}}}
+  ],
+  "examples": [
+    {"text": "타일 계산: 바닥 넓이 12제곱미터, 타일 한 장 0.36제곱미터, 여유분 5%", "lang": "ko", "expect": {"tiles.area": 12, "tiles.tile": 0.36, "tiles.spare": 5}},
+    {"text": "Tiles needed: floor area 30, one tile 0.25", "lang": "en", "expect": {"tiles.area": 30, "tiles.tile": 0.25}},
+    {"text": "여유분 15%로 타일 수량 계산해줘", "lang": "ko", "expect": {"tiles.spare": 15}},
+    {"text": "Tiling with a floor area of 8", "lang": "en", "expect": {"tiles.area": 8}},
+    {"text": "욕실 타일 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Tiles needed: how much spare is usual", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

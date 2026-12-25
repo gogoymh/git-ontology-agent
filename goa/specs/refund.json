@@ -1,0 +1,25 @@
+{
+  "name": "refund",
+  "title": {"en": "Refund", "ko": "환불"},
+  "triggers": ["prorated refund", "refund for", "refund:", "환불 계산", "환불액 계산", "환불금 계산", "중도 해지 환불"],
+  "inputs": [
+    {"id": "refund.paid", "currency": "KRW", "type": "Constraint", "label": {"en": "amount paid", "ko": "결제액"}, "default": 100000, "parse": "number", "keywords": ["amount paid", "paid", "결제액", "결제 금액", "낸 금액"], "min": 0, "max": 10000000000000},
+    {"id": "refund.used", "type": "Constraint", "label": {"en": "days used", "ko": "이용일"}, "default": 10, "parse": "number", "keywords": ["used days", "days used", "used", "이용일", "이용 일수", "사용일"], "min": 0, "max": 100000, "counts": ["일", "days", "day", "일간"]},
+    {"id": "refund.days", "type": "Constraint", "label": {"en": "days in all", "ko": "전체 일수"}, "default": 30, "parse": "number", "keywords": ["total days", "total", "in all", "전체 일수", "전체 기간", "전체"], "min": 1, "max": 100000, "counts": ["일", "days", "day", "일간"]}
+  ],
+  "claims": [
+    {"id": "refund.left", "type": "Finding", "label": {"en": "days left", "ko": "남은 일수"}, "depends_on": ["refund.days", "refund.used"], "value": {"max": [0, {"sub": [{"ref": "refund.days"}, {"ref": "refund.used"}]}]}},
+    {"id": "refund.daily", "type": "Finding", "label": {"en": "price of a day", "ko": "하루 금액"}, "depends_on": ["refund.paid", "refund.days"], "value": {"round": {"div": [{"ref": "refund.paid"}, {"ref": "refund.days"}]}}},
+    {"id": "refund.amount", "type": "Decision", "label": {"en": "refund", "ko": "환불액"}, "depends_on": ["refund.paid", "refund.left", "refund.days"], "value": {"round": {"div": [{"mul": [{"ref": "refund.paid"}, {"ref": "refund.left"}]}, {"ref": "refund.days"}]}}},
+    {"id": "refund.kept", "type": "Finding", "label": {"en": "price of the days used", "ko": "이용 금액"}, "depends_on": ["refund.paid", "refund.amount"], "value": {"sub": [{"ref": "refund.paid"}, {"ref": "refund.amount"}]}},
+    {"id": "refund.summary", "type": "Decision", "label": {"en": "refund summary", "ko": "환불 요약"}, "depends_on": ["refund.amount", "refund.left", "refund.days"], "value": {"format": {"en": "₩{a} back for {l} of {d} days, with no penalty taken off", "ko": "전체 {d}일 가운데 남은 {l}일치 ₩{a}, 위약금은 빼지 않음"}, "args": {"a": {"ref": "refund.amount"}, "l": {"ref": "refund.left"}, "d": {"ref": "refund.days"}}}}
+  ],
+  "examples": [
+    {"text": "환불 계산: 결제액 9만원, 이용일 12일, 전체 60일", "lang": "ko", "expect": {"refund.paid": 90000, "refund.used": 12, "refund.days": 60}},
+    {"text": "Refund: paid 200000, used 5 days, total 20 days", "lang": "en", "expect": {"refund.paid": 200000, "refund.used": 5, "refund.days": 20}},
+    {"text": "이용일 7일로 환불 계산해줘", "lang": "ko", "expect": {"refund.used": 7}},
+    {"text": "Prorated refund on 80000 paid", "lang": "en", "expect": {"refund.paid": 80000}},
+    {"text": "헬스장 환불 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Prorated refund: is there a penalty", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

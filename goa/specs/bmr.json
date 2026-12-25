@@ -1,0 +1,26 @@
+{
+  "name": "bmr",
+  "title": {"en": "Basal metabolic rate", "ko": "기초대사량"},
+  "triggers": ["basal metabolic rate", "bmr", "daily calories", "기초대사량", "기초 대사량"],
+  "inputs": [
+    {"id": "bmr.weight", "type": "Constraint", "label": {"en": "weight (kg)", "ko": "몸무게(kg)"}, "default": 65, "parse": "number", "keywords": ["weight", "kg", "몸무게", "체중"], "min": 20, "max": 400},
+    {"id": "bmr.height", "type": "Constraint", "label": {"en": "height (cm)", "ko": "키(cm)"}, "default": 170, "parse": "number", "keywords": ["height", "cm", "키", "신장"], "min": 80, "max": 260},
+    {"id": "bmr.age", "type": "Constraint", "label": {"en": "age", "ko": "나이"}, "default": 30, "parse": "number", "keywords": ["age", "years old", "나이", "세", "살"], "min": 10, "max": 120},
+    {"id": "bmr.sex", "type": "Constraint", "label": {"en": "sex", "ko": "성별"}, "default": "male", "parse": "choice", "options": ["female", "male"], "option_names": {"ko": {"male": "남성", "female": "여성"}}}
+  ],
+  "claims": [
+    {"id": "bmr.body", "type": "Finding", "label": {"en": "from weight and height", "ko": "몸무게와 키 몫"}, "depends_on": ["bmr.weight", "bmr.height"], "value": {"round": [{"sum": [{"mul": [{"ref": "bmr.weight"}, 10]}, {"mul": [{"ref": "bmr.height"}, 6.25]}]}, 2]}},
+    {"id": "bmr.rate", "type": "Decision", "label": {"en": "calories at rest", "ko": "하루 기초대사량(kcal)"}, "depends_on": ["bmr.body", "bmr.age", "bmr.sex"], "value": {"round": {"sum": [{"sub": [{"ref": "bmr.body"}, {"mul": [{"ref": "bmr.age"}, 5]}]}, {"lookup": {"ref": "bmr.sex"}, "table": {"male": 5, "female": -161}}]}}},
+    {"id": "bmr.light", "type": "Finding", "label": {"en": "with light activity", "ko": "가벼운 활동(kcal)"}, "depends_on": ["bmr.rate"], "value": {"round": {"mul": [{"ref": "bmr.rate"}, 1.375]}}},
+    {"id": "bmr.active", "type": "Finding", "label": {"en": "with regular exercise", "ko": "보통 활동(kcal)"}, "depends_on": ["bmr.rate"], "value": {"round": {"mul": [{"ref": "bmr.rate"}, 1.55]}}},
+    {"id": "bmr.summary", "type": "Decision", "label": {"en": "calorie summary", "ko": "기초대사량 요약"}, "depends_on": ["bmr.rate", "bmr.light", "bmr.active"], "value": {"format": {"en": "{r} kcal at rest, {l} with light activity, {a} with regular exercise (Mifflin-St Jeor)", "ko": "기초대사량 {r}kcal, 가벼운 활동 {l}kcal, 보통 활동 {a}kcal(미플린-세인트 지어 식)"}, "args": {"r": {"ref": "bmr.rate"}, "l": {"ref": "bmr.light"}, "a": {"ref": "bmr.active"}}}}
+  ],
+  "examples": [
+    {"text": "기초대사량 계산: 몸무게 62kg, 키 168cm, 나이 45세, 여성", "lang": "ko", "expect": {"bmr.weight": 62, "bmr.height": 168, "bmr.age": 45, "bmr.sex": "female"}},
+    {"text": "BMR: weight 80 kg, height 182 cm, age 28, male", "lang": "en", "expect": {"bmr.weight": 80, "bmr.height": 182, "bmr.age": 28, "bmr.sex": "male"}},
+    {"text": "몸무게 55kg 기초대사량 알려줘", "lang": "ko", "expect": {"bmr.weight": 55}},
+    {"text": "Basal metabolic rate at age 50", "lang": "en", "expect": {"bmr.age": 50}},
+    {"text": "기초대사량 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "BMR: which formula is it", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}

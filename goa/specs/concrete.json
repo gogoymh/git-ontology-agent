@@ -1,0 +1,25 @@
+{
+  "name": "concrete",
+  "title": {"en": "Concrete", "ko": "콘크리트"},
+  "triggers": ["concrete volume", "concrete needed", "concrete:", "콘크리트", "레미콘"],
+  "inputs": [
+    {"id": "concrete.width", "type": "Constraint", "label": {"en": "width (m)", "ko": "가로(m)"}, "default": 3, "parse": "number", "keywords": ["width", "가로"], "min": 0, "max": 100000, "counts": ["m", "미터"]},
+    {"id": "concrete.length", "type": "Constraint", "label": {"en": "length (m)", "ko": "세로(m)"}, "default": 3, "parse": "number", "keywords": ["length", "세로"], "min": 0, "max": 100000, "counts": ["m", "미터"]},
+    {"id": "concrete.depth", "type": "Constraint", "label": {"en": "thickness (m)", "ko": "두께(m)"}, "default": 0.1, "parse": "number", "keywords": ["thickness", "depth", "두께"], "min": 0, "max": 1000, "convert": {"cm": [1, 100]}, "counts": ["m", "미터"]}
+  ],
+  "claims": [
+    {"id": "concrete.area", "type": "Finding", "label": {"en": "area (m²)", "ko": "넓이(㎡)"}, "depends_on": ["concrete.width", "concrete.length"], "value": {"round": [{"mul": [{"ref": "concrete.width"}, {"ref": "concrete.length"}]}, 3]}},
+    {"id": "concrete.volume", "type": "Decision", "label": {"en": "volume (m³)", "ko": "부피(㎥)"}, "depends_on": ["concrete.width", "concrete.length", "concrete.depth"], "value": {"round": [{"mul": [{"ref": "concrete.width"}, {"ref": "concrete.length"}, {"ref": "concrete.depth"}]}, 3]}},
+    {"id": "concrete.spare", "type": "Finding", "label": {"en": "volume with 5% spare (m³)", "ko": "5% 여유 포함 부피(㎥)"}, "depends_on": ["concrete.volume"], "value": {"round": [{"mul": [{"ref": "concrete.volume"}, 1.05]}, 3]}},
+    {"id": "concrete.weight", "type": "Finding", "label": {"en": "weight (t)", "ko": "무게(t)"}, "depends_on": ["concrete.volume"], "value": {"round": [{"mul": [{"ref": "concrete.volume"}, 2.3]}, 2]}},
+    {"id": "concrete.summary", "type": "Decision", "label": {"en": "concrete summary", "ko": "콘크리트 요약"}, "depends_on": ["concrete.volume", "concrete.area", "concrete.spare", "concrete.weight"], "value": {"format": {"en": "{v} m³ for {a} m², {s} m³ with 5% spare, about {w} t", "ko": "{a}㎡에 {v}㎥, 5% 여유를 더하면 {s}㎥, 무게는 약 {w}t"}, "args": {"v": {"ref": "concrete.volume"}, "a": {"ref": "concrete.area"}, "s": {"ref": "concrete.spare"}, "w": {"ref": "concrete.weight"}}}}
+  ],
+  "examples": [
+    {"text": "콘크리트 계산: 가로 6m, 세로 3m, 두께 0.15m", "lang": "ko", "expect": {"concrete.width": 6, "concrete.length": 3, "concrete.depth": 0.15}},
+    {"text": "Concrete: width 2, length 8, thickness 0.2", "lang": "en", "expect": {"concrete.width": 2, "concrete.length": 8, "concrete.depth": 0.2}},
+    {"text": "콘크리트 양 봐줘. 두께는 0.12m야", "lang": "ko", "expect": {"concrete.depth": 0.12}},
+    {"text": "Concrete needed over a length of 12", "lang": "en", "expect": {"concrete.length": 12}},
+    {"text": "주차장 콘크리트 계산해줘", "lang": "ko", "expect": {}},
+    {"text": "Concrete: how heavy is it", "lang": "en", "expect": {}, "mentions": true}
+  ]
+}
