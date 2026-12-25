@@ -9,31 +9,32 @@ import re
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import log, numerals
+from .patterns import lazy
 from .correction import REQUEST_ID
-from .ontology import PROGRESS, REQUEST, SUPERSEDED, Claim, State
+from .ontology import PROGRESS, REQUEST, SUPERSEDED, Claim, State, same_value
 from .skills import _QUESTION, _TELL, Skill
 
 _log = log.get("settled")
 
 # The message says it changes a value, so an unnamed or owned one is a correction and not a request of its own.
-CHANGE = re.compile(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아"
+CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아"
                     r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bcut\b|\badd\b"
                     r"|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
                     r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
 # "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
-_ONLY_AMOUNT = re.compile(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|oh|ok|okay|no|sorry|actually|then)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
+_ONLY_AMOUNT = lazy(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|그거|그건|그것은?|이거|이건|저거|oh|ok|okay|no|sorry|actually|then|make it|that)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
                           r"(?:[가-힣]{1,3}?|%|[a-z]+)(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:할게요?|해 ?(?:줘|주세요)|부탁[가-힣]*|please))?\W*$")
 # "2박스로 바꿔줘", "make it 30": a change that says nothing but the new amount.
-_BARE_CHANGE = re.compile(r"^\W*(?:(?:make|set|change|turn) (?:it|that|them) (?:to )?(?:\d[\d,.]*|(?:" + numerals._EN_WORD + r")(?:[\s-](?:" + numerals._EN_WORD + r"))*)(?: [a-z]+)?(?: please)?"
+_BARE_CHANGE = lazy(r"^\W*(?:(?:make|set|change|turn) (?:it|that|them) (?:to )?(?:\d[\d,.]*|(?:" + numerals._EN_WORD + r")(?:[\s-](?:" + numerals._EN_WORD + r"))*)(?: [a-z]+)?(?: please)?"
                           r"|\d[\d,.]*\s?[가-힣]{0,4}?(?:으로|로) ?(?:바꿔|변경|수정|고쳐|해) ?[가-힣 ]*)\W*$")
-_CHANGES_IT = re.compile(r"바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|\b(?:change|update|correct|switch)\b")
+_CHANGES_IT = lazy(r"바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|\b(?:change|update|correct|switch)\b")
 # One more piece of the same kind of work, not a change to the one there is ("별도로 새 견적서도 하나").
 _ANOTHER = r"별도(?:로|의)|따로|하나 ?더|또 ?하나|\banother\b|\bseparate(?:ly)?\b|\ba second\b"
 _NEW = r"(?:새|새로운|\bnew|\badditional)\s+"
 # Words that point back at the work in progress ("R1", "지금 하는 것").
-_REFERS = re.compile(REQUEST_ID + r"|(?:지금|현재) ?(?:하는|하던|진행하는|진행 ?중인)|하던 ?(?:거|것|일|작업)|진행 ?중인"
+_REFERS = lazy(REQUEST_ID + r"|(?:지금|현재) ?(?:하는|하던|진행하는|진행 ?중인)|하던 ?(?:거|것|일|작업)|진행 ?중인"
                      r"|현재 ?(?:요청|작업)|\b(?:current|open|ongoing|this) (?:one|request|task|work)\b|\bin progress\b")
-_MAKES = re.compile(r"(?:짜|만들어|작성해|구현해|써|사|그려|준비해|보내) ?(?:줘|주세요|줄래)"
+_MAKES = lazy(r"(?:짜|만들어|작성해|구현해|써|사|그려|준비해|보내) ?(?:줘|주세요|줄래)"
                     r"|^\W*(?:please )?(?:write|make|create|build|draft|buy|get|send|prepare|plan)\b")
 
 # What a question about a value may say besides the name of the value and of the work.
@@ -42,7 +43,7 @@ _ASK_EN = frozenset(
     " tell me show give know let i we you can could please now current currently value values number figure amount"
     " come out at again and or still which who when where will be again final result exactly right ok okay so then"
     .split())
-_ASK_KO = re.compile(
+_ASK_KO = lazy(
     r"(?:값|얼마|몇|뭐|뭔|무엇|무슨|어떻게|어떤|언제|누구|누가|어디|알려|말해|보여|확인|지금|현재|다시|좀|그|최종|결과|나온|나와"
     r"|정해진|확정된?|얼마나|정확히|금액|숫자|수치|개|명|원|일|주|시|대|편|회|건|통)?"
     r"(?:은|는|이|가|을|를|의|도|와|과|랑|이랑|하고|그리고|만|으로|로|에|이고|하고)?"
@@ -100,6 +101,11 @@ def _at(name: str, t: str) -> Optional[Tuple[int, int]]:
     edge = (r"(?<![a-z0-9])", r"(?![a-z0-9])") if re.search(r"[a-z0-9]", name) else ("", "")
     m = re.search(edge[0] + re.escape(name) + edge[1], t)
     return m.span() if m else None
+
+
+def same(a: Optional[Claim], b: Optional[Claim]) -> bool:
+    """Whether two claims hold the same settled value."""
+    return a is not None and b is not None and a.status == b.status and same_value(a.value, b.value)
 
 
 def _asks(t: str) -> bool:
@@ -185,10 +191,10 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
     return out
 
 
-_CUT = re.compile(r"(?:[.!?。]+(?=\s|$)|[;\n]+)\s*|\s*,?\s*(?:그리고(?: ?또)?|또한|\band (?:also|then)\b|\balso\b)[\s,]+"
+_CUT = lazy(r"(?:[.!?。]+(?=\s|$)|[;\n]+)\s*|\s*,?\s*(?:그리고(?: ?또)?|또한|\band (?:also|then)\b|\balso\b)[\s,]+"
                   r"|(?<=[가-힣])(?:하고|해 ?주고)\s+|\s+and\s+", re.IGNORECASE)
-_COMMA = re.compile(r"\s*,\s*")
-_LEAD = re.compile(r"^(?:그리고|또한?|and also|and then|and|also|then)[\s,]+", re.IGNORECASE)
+_COMMA = lazy(r"\s*,\s*")
+_LEAD = lazy(r"^(?:그리고|또한?|and also|and then|and|also|then)[\s,]+", re.IGNORECASE)
 
 
 def _reads(skill: Skill, text: str) -> Dict[str, object]:

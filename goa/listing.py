@@ -1,0 +1,253 @@
+"""What a message does with a list (see goa.lists): begin one, put an item in or take one out, or ask about its items.
+
+Values of the items are corrected like the inputs of any work; only what changes the list itself is here."""
+from __future__ import annotations
+
+import json
+import re
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+
+from . import i18n, inquiry, lists, log, notes, settled
+from .patterns import lazy
+from .intake import Message, whole
+from .ontology import CONSTRAINT, Claim
+from .specskill import SpecSkill
+
+if TYPE_CHECKING:
+    from .agent import Agent, Answer
+
+_log = log.get("listing")
+
+_ADD = lazy(r"추가|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
+_REMOVE = lazy(r"(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
+_ASK_ALL = lazy(r"목록|항목(?:들)?(?:은|이|을)?\s*(?:뭐|무엇|보여|알려|전부|모두)|\b(?:list|show)\b.*\b(?:items?|stages?|list)\b|\bwhat(?:'s| is) on the list\b")
+_MOST = lazy(r"(?:제일|가장|최고로?)\s*(?P<ko>크|큰|비싼|비싸|많|작|작은|싼|적|긴|길|짧)|\b(?P<en>biggest|largest|highest|most expensive|costliest|longest|smallest|cheapest|lowest|shortest)\b")
+_WHEN = lazy(r"언제|며칠|몇 ?일|날짜|\bwhen\b|\bwhat (?:day|date)\b")
+_ENDS = lazy(r"끝|완료|종료|마감|마무리|\b(?:end|ends|finish|finishes|finished|done|complete|over)\b")
+_BEGINS = lazy(r"시작|착수|\b(?:start|starts|begin|begins)\b")
+_AFTER = lazy(r"^\W*(?P<name>.{1,40}?)\s*(?P<at>다음에?|뒤에?|후에?|앞에?|전에?|이전에?)\s+(?P<rest>.*)$")
+_AFTER_EN = lazy(r"^(?P<rest>.*?)\s+(?P<at>after|before)\s+(?:the )?(?P<name>[a-z][a-z -]*?)\W*$", re.IGNORECASE)
+_EACH = lazy(r"^\W*(?:(?:한|하나|1)?\s?(?:개|대|명|장|권)?당|각각|각자|하나에|한 ?개에|씩|단가|each|per (?:unit|item|one)|unit price|apiece)")
+_ALL = lazy(r"^\W*(?:모두|전부|다 ?합|합쳐|합해|합계|총|통틀어|(?:the )?total|all together|altogether|in total|together|for all)")
+
+
+def begins(text: str, skills: Sequence[Any]) -> bool:
+    """Whether `text` begins a list: it is read whole then, never cut into several requests."""
+    return lists.read(text, _known(text, skills)) is not None
+
+
+def _known(text: str, skills: Sequence[Any]) -> List[str]:
+    """The words the specs that own `text` have for their inputs."""
+    own = [s for s in settled.owners(skills, text) if isinstance(s, SpecSkill) and not isinstance(s, lists.ListSkill)]
+    return [w for s in own for i in s.inputs for w in [*i.get("keywords", ()), *s.names(i["id"])]]
+
+
+def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    got = _settled(a, text, n)
+    if got is not None:
+        return got
+    r = lists.read(text, _known(text, a.skills))
+    if r is not None:
+        return _begin(a, r, text, text, n)
+    jobs = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill)]
+    if not jobs or len(text) > 400:
+        return None
+    t = text.lower()
+    return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
+
+
+def _begin(a: "Agent", r: lists.Read, source: str, text: str, n: int) -> List["Answer"]:
+    """Open the list as a request of its own, or ask for what it cannot be computed without."""
+    say = inquiry._Words(a.lang)
+    if len(r.items) > lists.MAX_ITEMS:
+        return notes.tell(a, text, n, "list", say(f"한 목록에는 항목을 {lists.MAX_ITEMS}개까지 넣을 수 있는데 {len(r.items)}개라서 만들지 않았습니다. 나눠서 보내 주세요.",
+                                                  f"A list takes {lists.MAX_ITEMS} items at most and this has {len(r.items)}, so I made none. Please send it in parts."))
+    unclear = [x for x in r.items if x.unclear]
+    if unclear:
+        x = unclear[0]
+        shown = i18n.number(x.u)
+        return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’에서 {shown}은 하나당 값인가요, 모두 합친 값인가요? ‘개당’ 또는 ‘모두 합쳐서’로 답해 주세요.",
+                                                  f"In “{x.unclear}”, is {shown} for each one or for all of them? Reply “each” or “in total”."), Unclear=json.dumps(["each", source]))
+    if r.kind == lists.PLAN and not r.options.get("start"):
+        names = ", ".join(f"{x.name} {x.d}" + ("일" if say.ko else " days") for x in r.items)
+        return notes.tell(a, text, n, "list", say(f"언제 시작하나요? 시작일을 알려 주시면 일정을 짜겠습니다: {names}.", f"When does it start? Tell me the start date and I'll lay out the schedule: {names}."), Unclear=json.dumps(["start", source]))
+    name, state = f"list{n}", a.repo.read_state("main")
+    claims = lists.claims_for(r, name, f"req.{n}", a.lang)
+    for c in claims:
+        state.put(c.clone())
+    a._relink([state])
+    skill = next((s for s in a.skills if s.name == name), None)
+    if skill is None:
+        raise RuntimeError(f"{name} could not be read back")
+    if r.unread:
+        a._notices.append(say(f"읽지 못해 넣지 않은 부분이 있습니다: {', '.join(r.unread[:3])}.", f"I could not read this part, so it is not in: {', '.join(r.unread[:3])}."))
+    if r.kind == lists.TABLE:
+        a._notices.append("\n" + _grid(skill, state, say))
+    _log.info("req.%d begins a %s of %d items", n, r.kind, len(r.items))
+    return a._start(text, n, bool(a.open_tasks()), skill, claims)[1]
+
+
+def _grid(skill: lists.ListSkill, state: Any, say: "inquiry._Words") -> str:
+    from . import tables
+    rows = []
+    for i, name in skill.items:
+        q, u, x = (state.get(f"{skill.name}.{f}{i}") for f in "qua")
+        cost = x.value if x is not None else q.value * u.value
+        rows.append([name, tables._exact(q.value) if q else "", tables._exact(u.value) if u else "", tables._exact(cost)])
+    return tables._grid(say(("항목", "수량", "단가", "금액"), ("Item", "Quantity", "Unit price", "Amount")), rows, (False, True, True, True))
+
+
+def _settled(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """The reply to what `_begin` asked: read the message it was asked about with it."""
+    if len(text) > 80:
+        return None
+    try:
+        need, source = json.loads(notes.last(a).get("Unclear", "null") or "null") or ("", "")
+    except (ValueError, TypeError):
+        return None
+    if not source:
+        return None
+    t, known = text.lower(), _known(source, a.skills)
+    left = Message(source, f"{source} ({whole(text)})", getattr(text, "redacted", False))
+    if need == "start":
+        day = lists._ISO.search(lists.dates(text))
+        r = lists.read(f"{source}, 시작일 {day.group()}", known) if day else None
+        if r is not None and lists._WEEKDAYS.search(text):
+            r.options["basis"] = "weekdays"
+    else:
+        each = "each" if _EACH.search(t) else "all" if _ALL.search(t) else ""
+        r = lists.read(source, known, each) if each else None
+    return _begin(a, r, source, left, n) if r is not None else None
+
+
+# --- questions -------------------------------------------------------------------------------------------------------------------
+def _ask(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
+    if inquiry.supposes(t) or settled.CHANGE.search(t) or inquiry._WHY.search(t):
+        return None
+    say = inquiry._Words(a.lang)
+    m = _MOST.search(t)
+    for job in _about(t, jobs):
+        skill, state = job.skill, inquiry._finish(job.skill, job.state.copy())
+        rows = skill.amounts(state)
+        if m and rows and re.search(r"항목|뭐|무엇|어떤|어느|누가|누구|\b(?:item|what|which|who|stage|expense)\b", t):
+            small = (m.group("ko") or "").startswith(("작", "싼", "적", "짧")) or (m.group("en") or "") in ("smallest", "cheapest", "lowest", "shortest")
+            best = (min if small else max)(x[2] for x in rows)
+            names = ", ".join(x[1] for x in rows if x[2] == best)
+            unit = say("일", " days") if skill.kind == lists.PLAN else ""
+            return notes.tell(a, text, n, "list", say(f"가장 {'작은' if small else '큰'} 항목은 {names}이고 {i18n.number(best)}{unit}입니다.", f"The {'smallest' if small else 'largest'} is {names}: {i18n.number(best)}{unit}."), job.ref)
+        if skill.kind == lists.PLAN and _WHEN.search(t) and (_ENDS.search(t) or _BEGINS.search(t)):
+            name = next(((i, x) for i, x in sorted(skill.items, key=lambda y: -len(y[1])) if settled._at(x.lower(), t)), None)
+            field = "e" if _ENDS.search(t) else "b"
+            cid = f"{skill.name}.{field}{name[0]}" if name else f"{skill.name}.end" if field == "e" else f"{skill.name}.b{skill.items[0][0]}"
+            c = state.get(cid)
+            if c is not None and c.value:
+                what = name[1] if name else say("전체 일정", "the schedule")
+                verb = say("끝납니다" if field == "e" else "시작합니다", "ends" if field == "e" else "starts")
+                return notes.tell(a, text, n, "list", say(f"{i18n.josa(what, '은/는')} {c.value}에 {verb}. 공휴일은 반영하지 않았습니다.", f"{what[:1].upper() + what[1:]} {verb} on {c.value}. Public holidays are not considered."), job.ref)
+        if _ASK_ALL.search(t) and inquiry._asks(t) and not re.search(r"표|csv|table", t):
+            lines = [f"- {x}: {i18n.number(v)}" + (say("일", " days") if skill.kind == lists.PLAN else "") for _, x, v in rows]
+            return notes.tell(a, text, n, "list", f"{skill.title('')}\n" + "\n".join(lines), job.ref)
+    return None
+
+
+def _about(t: str, jobs: Sequence["inquiry.Job"]) -> List["inquiry.Job"]:
+    """The lists `t` can mean: the ones it calls by name, or that have an item it names; else all, the newest first."""
+    jobs = sorted(jobs, key=lambda j: -int(j.skill.name[4:]))
+    named = [j for j in jobs if j.skill.owns(t)] or [j for j in jobs if any(settled._at(x.lower(), t) for _, x in j.skill.items)]
+    return named or list(jobs)
+
+
+# --- the list itself ---------------------------------------------------------------------------------------------------------------
+def _change(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
+    basis = bool(lists._WEEKDAYS.search(t) or re.search(r"주말|달력|calendar", t))
+    if inquiry._asks(t) and not (basis and "?" not in t) or inquiry.supposes(t):
+        return None
+    about = _about(t, jobs)
+    if _REMOVE.search(t):
+        hits = [(j, i, x) for j in about for i, x in j.skill.items
+                if any(settled._at(y, t) for y in (x.lower(), lists._singular(x.lower()))) and _only(t, x)]
+        if hits:
+            longest = max(len(x) for _, _, x in hits)
+            job = next(h for h in hits if len(h[2]) == longest)[0]
+            return _take_out(a, text, n, job, [i for j, i, _ in hits if j is job])
+    if _ADD.search(t):
+        got = _put_in(a, text, n, about[0])
+        if got is not None:
+            return got
+    if _ADD.search(t) or basis:  # "의자 2개 더 추가해줘", "주말 빼고 계산해줘"
+        for job in about:
+            claims = job.skill.interpret(text, "probe", job.state, 0)
+            if claims:
+                task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
+                return a._correct_open(task, claims, text, n, {}) if task else a._correct_main(settled.Reading(job.skill, claims, []), text, n, bool(a.open_tasks()))
+    return None
+
+
+def _only(t: str, name: str) -> bool:
+    """Whether `t` takes out the item itself, not a part of its value ("노트북 2대 빼줘", "커피 단가 빼줘")."""
+    after = t[t.find(lists._singular(name.lower())) + len(lists._singular(name.lower())):]
+    return not re.match(r"s?(?:의)?\s*(?:수량|단가|가격|금액|할인|\d|quantity|price)", after) and not re.search(r"\d", after)
+
+
+def _take_out(a: "Agent", text: str, n: int, job: "inquiry.Job", gone: List[int]) -> List["Answer"]:
+    say, skill = inquiry._Words(a.lang), job.skill
+    left = [(i, x) for i, x in skill.items if i not in gone]
+    if not left:
+        return notes.tell(a, text, n, "list", say("마지막 항목이라 빼지 않았습니다. 목록에는 항목이 하나는 있어야 합니다.", "That is the last item, so I kept it: a list needs one."), job.ref)
+    return _commit(a, text, n, job, left, [])
+
+
+def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:
+    say, skill = inquiry._Words(a.lang), job.skill
+    said, spot = str(text).strip().rstrip(".!"), len(skill.items)
+    m = _AFTER.match(said) if not said.isascii() else _AFTER_EN.match(said)
+    if m:
+        k = next((k for k, (_, x) in enumerate(skill.items) if x.lower() == m.group("name").strip().lower()), None)
+        if k is not None:
+            spot, said = k + (0 if re.match(r"앞|전|이전|before", m.group("at").lower()) else 1), m.group("rest")
+    strip = lambda part: re.sub(r"\s*(?:도|을|를)?\s*(?:하나 )?(?:더\s?)?(?:추가|넣어|더해|포함해|끼워)(?:해|서)?\s?(?:줘|주세요|줄래|둬|자)?\s*$|^\W*(?:please |also |can you )*(?:add|include|insert|append)\s+(?:an?\s+(?=[a-z])|the\s+)?|\s+(?:to|in|into|on) (?:the |my )?(?:list|quote|invoice|expenses|schedule|table)$|\s+please$",
+                  "", part.strip(), flags=re.IGNORECASE).strip()  # noqa: E731
+    said = re.sub(r"^(?:견적|견적서|목록|지출|일정)에\s*", "", said)
+    kind, new, unclear = skill.kind, [], []
+    for part in lists._PART.split(said):
+        x = lists.item(strip(part or ""), kind)
+        if x is None:
+            if strip(part or ""):
+                return None
+            continue
+        if x.unclear and kind != lists.PLAN:
+            unclear.append(x)
+        new.append(x)
+    if not new or any(x.name.lower() == y.lower() for x in new for _, y in skill.items):
+        return None  # "모니터 2대 추가해줘": more of what is there, a relative change of its quantity
+    if unclear:
+        x = unclear[0]
+        return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’ 값이 하나당 값인지 모두 합친 값인지 확실하지 않아 넣지 않았습니다. ‘{x.name} {x.q}개 개당 {i18n.number(x.u)}원 추가해줘’처럼 알려 주세요.",
+                                                  f"I can't tell whether “{x.unclear}” is for each or for all, so I did not add it. Say it like “add {x.q} {x.name} at {i18n.number(x.u)} each”."), job.ref)
+    if len(skill.items) + len(new) > lists.MAX_ITEMS:
+        return notes.tell(a, text, n, "list", say(f"한 목록에는 항목을 {lists.MAX_ITEMS}개까지 넣을 수 있어 추가하지 않았습니다.", f"A list takes {lists.MAX_ITEMS} items at most, so I added nothing."), job.ref)
+    if kind == lists.PLAN:
+        job.skill._seen(job.state)
+        new = [x._replace(d=int(x.d / 7 * 5) if skill._weekdays and re.match(r"주|week", x.unclear.lower()) else x.d, unclear="") for x in new]
+    used = [int(m.group(1)) for c in job.state.claims for m in [re.match(re.escape(skill.name) + r"\.[quad](\d+)$", c)] if m]
+    first = max(used, default=0) + 1
+    claims: List[Claim] = []
+    added: List[Tuple[int, str]] = []
+    for i, x in enumerate(new, first):
+        claims += lists.item_claims(x, skill.name, i, f"req.{n}", a.lang)
+        added.append((i, x.name))
+    return _commit(a, text, n, job, [*skill.items[:spot], *added, *skill.items[spot:]], claims)
+
+
+def _commit(a: "Agent", text: str, n: int, job: "inquiry.Job", items: Sequence[Tuple[int, str]], claims: List[Claim]) -> List["Answer"]:
+    skill = job.skill
+    old = job.state.get(skill.name + ".items")
+    head = Claim(old.id, CONSTRAINT, ", ".join(x for _, x in items), f"req.{n}", label=old.label, source_ref=f"{skill.kind}:{' '.join(str(i) for i, _ in items)}")
+    task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
+    _log.info("req.%d makes %s: %s", n, skill.name, head.value)
+    if task is not None:
+        return a._correct_open(task, [head, *claims], text, n, {})
+    return a._correct_main(settled.Reading(skill, [head, *claims], []), text, n, bool(a.open_tasks()))
+
+
+__all__ = ["answer", "begins"]

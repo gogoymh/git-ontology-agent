@@ -129,6 +129,17 @@ def whole(text: str) -> str:
     return text.whole if isinstance(text, Message) else text
 
 
+# Half a character (a surrogate alone), control characters but tab and line ends, and the marks that turn the direction of
+# text around: none can be written to git as UTF-8 or read in an answer as it was meant.
+_ODD = re.compile("[\ud800-\udfff\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def written(text: str) -> str:
+    """`text` with every character that cannot be kept or shown replaced by U+FFFD."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return _ODD.sub("\ufffd", text) if _ODD.search(text) else text
+
+
 class Taken(NamedTuple):
     text: str        # what is interpreted (a Message when it was cut)
     redacted: bool   # a key was masked
@@ -137,11 +148,11 @@ class Taken(NamedTuple):
 
 def take(raw: str) -> Taken:
     """The message as it is worked on. The whole of it is masked before it is cut, so no key is cut in two."""
-    full = whole(raw).strip()
+    full = written(whole(raw)).strip()
     clean = redact(full)
     redacted = clean != full or getattr(raw, "redacted", False)
     if isinstance(raw, Message):  # taken before, by `Agent.split_intents`
-        return Taken(Message(redact(str(raw)).strip(), clean, redacted), redacted, True)
+        return Taken(Message(redact(written(str(raw))).strip(), clean, redacted), redacted, True)
     if len(clean) <= READ_CHARS:
         return Taken(clean, redacted, False)
     return Taken(Message(clean[:READ_CHARS].strip(), clean, redacted), redacted, True)

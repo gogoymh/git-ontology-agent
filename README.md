@@ -302,17 +302,39 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Why is the grand total 330,000?" | every value it is built on, with the request or default each came from |
 | "Raise the unit price by 10%", "double the quantity" | changes the value there is; for an input that is itself a percentage, asks whether you mean a ratio or points |
 | "Undo that", "Redo that", "Reset to the first values" | a new correction commit restores the values; history stays |
+| "Put only the unit price back to its first value", "Undo the last 2 corrections" | one value, or that many corrections, in one new commit that names what it takes back |
+| "Keep the total under 400,000", then "Change the quantity to 30" | held back, with the highest quantity that fits (24); "Change it anyway" goes ahead |
+| "What unit price makes the grand total exactly 440,000?" | 20,000, or the nearest value and what it gives |
+| "Save this as plan A", "Compare plan A and plan B", "Go back to plan A" | plans are commits: compared side by side, restored as a correction |
 | "Don't change the quantity", "Keep the quantity as it is and set the unit price to 20,000" | what you rule out stays; only the rest changes |
 | "Set the discount to 30,000 won", "make it 30" | a number that fits no input, or could mean several, is asked about; a known unit such as 240 months on a loan in years is converted |
 | "New quote: 10 units at 15,000 won", then "Change the first quote's quantity to 30" | both quotes stay on `main`; only the first is worked out again |
 | "Add up the two quote totals. How much is it?" | the sum, with the total of each |
 | "profit = grand total - 200000" | your own formula becomes a claim, recomputed when the quote changes |
+| "bonus = if(sales > 1000, sales * 10%, 0), sales 1500" | `max` `min` `round` `ceil` `floor` `abs` `sqrt` `if` `^`, parsed (never run as code), with limits on size and depth |
+| "Show the formula for the grand total" | net amount + tax amount = 300,000 + 30,000 = 330,000 |
+| "What is the median of 3, 7, 9 and 12?", "What date is 100 days from today?" | worked out at once; a date says which day it counts from |
 | "What is 15% of 80,000?", "What is 10% of the grand total?" | answered on the spot; nothing is stored |
-| "Show that as a table", "Export it as CSV", "Show a table of the total for 10, 20 and 30 units" | every value with where it came from, or one row per value tried |
+| "Show that as a table", "Export it as CSV", "Export as JSON", "Show a table of the total for 10, 20 and 30 units" | every value with where it came from, or one row per value tried |
 | "Which input affects the total the most?" | each input raised by 10% in turn, ranked by how far the total moves |
 | "What can you do?" | the work it knows, and how to ask |
 | "What was the original quantity?", "What changed?" | read from the commits |
+| "Answer in Korean" | the rest of this conversation is in Korean; every number stays |
+| "The door code is 4417", then "What is the door code?" | kept as a claim of this conversation, with the request it came from |
 | Two jobs in one message | each runs on its own branch with its own values |
+
+**Lists of named items** · each item has claims of its own, so changing one recomputes that item and the totals only
+
+| You say | What happens |
+| --- | --- |
+| "Quote: 4 chairs at 120,000 won each, 2 desks at 300,000 won each" | ₩1,080,000 before VAT, ₩1,188,000 with VAT; "Add 3 lamps at 20,000 won each" and "Remove the desks" follow |
+| "Quote: 3 laptops 1,500,000 won" | asks whether that is for each one or in total |
+| "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
+| "Split the bill: Ann paid 30000, Ben paid 50000, Cho paid 10000" | 30,000 each: Cho → Ben 20,000 |
+| "Schedule: planning 3 days, build 2 weeks, test 5 days, start Jan 4, 2027, weekdays" | dates per stage, each starting after the one before; public holidays are not considered, and it says so |
+| "To-do: write the report, send the mail", then "Write the report is done" | a to-do list for this conversation; done is a commit |
+
+A conversation whose Git files got damaged opens at its newest readable state, puts the damaged files aside and tells you which requests were lost.
 
 API keys, tokens, passwords, database URLs, card numbers and Korean resident registration numbers in a message are masked before anything is committed.
 

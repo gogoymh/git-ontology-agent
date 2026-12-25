@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from . import calculator, earlier, history, i18n, inquiry, log, negation, ownformula, settled, smalltalk, tables
+from . import calculator, earlier, facts, finished, history, i18n, inquiry, language, limits, listing, log, negation, notes, ownformula, plans, settled, smalltalk, stats, tables, todo
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
@@ -19,11 +19,7 @@ if TYPE_CHECKING:
 _log = log.get("dialog")
 
 
-def _tell(a: "Agent", text: str, n: int, kind: str, said: str, ref: str = "main") -> List["Answer"]:
-    """An answer that changes nothing: only `answers` gets a commit."""
-    a._incoming = None
-    _log.info("req.%d: %s answered, nothing stored", n, kind)
-    return [a._record_answer("interim", said, f"req.{n}", "", 1.0, ref, a.repo.rev(ref) or "", user_text=text, extra={"Inquiry": kind})]
+_tell = notes.tell
 
 
 # --- what must not change ---------------------------------------------------------------------------------------------------
@@ -62,6 +58,8 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     if len(text) > 400:
         return text, None
     first = negation.read(text)
+    if limits.states(text):
+        return text, None  # "합계는 40만원을 넘기지 마" sets a limit
     if not first.kind and not any(w in text.lower() for w in ("말고", "아니", "not ", "instead of", "rather than")):
         return text, None
     known = _known(a)
@@ -115,12 +113,31 @@ def _open_pieces(a: "Agent") -> List[Tuple[int, str, State, str]]:
     return [(t.n, t.branch, a.repo.read_state(t.branch), t.skill.name) for t in a.open_tasks() if t.skill.settled and not t.corrects]
 
 
+def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
+    if len(text) > 2000:
+        return None
+    for read in (language.answer, finished.given_value, limits.answer, finished.answer, finished.ask_value):
+        got = read(a, text, n)
+        if got is not None:
+            return got
+    return None if a.llm.offline else facts.answer(a, text, n)
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if len(text) > 2000:
         return None
     talk = smalltalk.answer(text, a.skills, a._jobs, a.lang)
     if talk is not None:
         return _tell(a, text, n, *talk)
+    got = todo.answer(a, text, n)
+    if got is not None:
+        return got
+    got = plans.answer(a, text, n) or listing.answer(a, text, n)
+    if got is not None:
+        return got
+    if history.times_asked(text):
+        return _back_times(a, text, n, history.times_asked(text))
     if history.first_asked(text):
         got = _back_to_first(a, text, n)
         if got is not None:
@@ -145,11 +162,13 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     found = tables.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    said = calculator.answer(text, a.lang)
+    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang)
     if said is not None:
         return _tell(a, text, n, "sum", said)
     found = tables.derived(text, jobs, a.lang)
-    return _tell(a, text, n, found.kind, found.text, found.ref) if found is not None else None
+    if found is not None:
+        return _tell(a, text, n, found.kind, found.text, found.ref)
+    return facts.answer(a, text, n)
 
 
 def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List["Answer"]]:
@@ -219,15 +238,46 @@ def _redo(a: "Agent", text: str, n: int) -> List["Answer"]:
     return a._correct_open(task, claims, text, n, {"Redoes": found.undo})
 
 
+def _back_times(a: "Agent", text: str, n: int, times: int) -> List["Answer"]:
+    """The last `times` corrections taken back at once, with one new correction; all of them when there are fewer."""
+    say = inquiry._Words(a.lang)
+    open_ = a.open_tasks()
+    taken = history.in_effect(a.repo, [(t.branch, t.base, t.skill) for t in open_], a.skills)
+    own = {s.name for s in settled.owners(a.skills, text)}
+    if own:
+        taken = [x for x in taken if x.skill.name in own]
+    if not taken:
+        return _tell(a, text, n, "undo", say("되돌릴 정정이 없습니다. 값은 그대로입니다.", "There is no correction to take back, so nothing was changed."))
+    last = taken[:times]
+    if len({(x.ref, x.skill.name) for x in last}) > 1:
+        main = a.repo.read_state("main")
+        titles = list(dict.fromkeys(x.skill.title_on("", main) for x in last))
+        return _tell(a, text, n, "which", say(f"말씀하신 정정이 여러 작업에 걸쳐 있습니다: {', '.join(titles)}. ‘{titles[0]} 한 번 전으로 되돌려줘’처럼 작업을 하나씩 말씀해 주세요. 바꾼 것은 없습니다.",
+                                              f"Those corrections belong to several pieces of work: {i18n.join(titles, 'en')}. Name one, like “{titles[0]}: undo the last one change”. Nothing was changed."))
+    first = last[-1]
+    back = history.first_values(a.repo, first.skill, a.repo.read_state(first.ref), a.repo.read_state(f"{first.sha}^"), first.ref,
+                                request=", ".join(x.request for x in last))
+    if back is None:
+        return _tell(a, text, n, "undo", say("그때의 값이 지금과 같습니다. 바꾼 것은 없습니다.", "The values were the same then, so nothing was changed."))
+    if times > len(taken):
+        a._notices.append(say(f"바꾼 적이 {len(taken)}번뿐이라 처음 상태로 되돌렸습니다.", f"There were only {len(taken)} corrections, so this is the first state."))
+    _log.info("req.%d takes back %s", n, back.request)
+    claims = [c.clone() for _, c in back.before if c is not None and c.value is not None]
+    if first.ref == "main":
+        return a._correct_main(settled.Reading(back.skill, claims, []), text, n, bool(open_), back)
+    return a._correct_open(next(t for t in open_ if t.branch == first.ref), claims, text, n, {"Undoes": back.request}, back)
+
+
 def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """Every value back to what it was when the work was first done, with one new correction."""
     say = inquiry._Words(a.lang)
     own = {s.name for s in settled.owners(a.skills, text)}
     found = []
+    only = {cid for j in a._jobs() for cid in _inputs_named(text.lower(), j)}  # "수량만": the rest stays as it is now
     for t in a.open_tasks():
         if t.skill.settled and not t.corrects and (not own or t.skill.name in own):
             commits = a.repo.log(f"{t.base}..refs/heads/{t.branch}", n=inquiry.MAX_COMMITS)
-            back = history.first_values(a.repo, t.skill, a.repo.read_state(t.branch), a.repo.read_state(commits[-1][0]), t.branch) if commits else None
+            back = history.first_values(a.repo, t.skill, a.repo.read_state(t.branch), a.repo.read_state(commits[-1][0]), t.branch, sorted(only)) if commits else None
             if back:
                 found.append((back, t))
     busy = {t.skill.name for t in a.open_tasks()}
@@ -235,7 +285,7 @@ def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     held = [s for s in settled.jobs(a.skills, main) if s.name not in busy and (not own or s.name in own)]
     for s in held:
         first = _first_state(a, s)
-        back = history.first_values(a.repo, s, main, first, "main") if first is not None else None
+        back = history.first_values(a.repo, s, main, first, "main", sorted(only)) if first is not None else None
         if back:
             found.append((back, None))
     if not found:
@@ -253,14 +303,22 @@ def _back_to_first(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     return a._correct_open(task, claims, text, n, {}, back)
 
 
+def _inputs_named(t: str, job: "inquiry.Job") -> List[str]:
+    """The inputs of `job` that `t` names, by their labels or else by another name of two letters or more."""
+    items = {i["id"]: job.skill.label(i["id"]).lower() for i in getattr(job.skill, "inputs", ())}
+    full = [cid for cid, label in items.items() if label and settled._at(label, t)]
+    return full or [s.cid for s in inquiry._spoken(t, job.skill, job.state) if s.cid in items and s.end - s.start > 1]
+
+
 def _first_state(a: "Agent", skill: Any) -> Optional[State]:
     """The state main had right after the current piece of `skill`'s work was first merged."""
     commits = a.repo.first_parents("main", inquiry.MAX_COMMITS)
-    if skill.name == ownformula.NAME:  # each value as it first came to main
+    prefix = "own." if skill.name == ownformula.NAME else skill.name + "." if skill.name.startswith("list") else ""
+    if prefix:  # each value as it first came to main
         out = State()
         for sha, _ in reversed(commits):
             for c in a.repo.read_state(sha):
-                if c.id.startswith("own.") and "#" not in c.id and out.get(c.id) is None and c.value is not None:
+                if c.id.startswith(prefix) and "#" not in c.id and out.get(c.id) is None and c.value is not None:
                     out.put(c)
         return out
     n = earlier.current(skill, a.repo.read_state("main"), a.repo)
@@ -278,6 +336,7 @@ _TROUBLE = {
     "long": ("계산식이 너무 깁니다. 둘로 나눠 이름을 붙여 주세요.", "That formula is too long. Split it in two and give each part a name."),
     "deep": ("괄호가 너무 여러 겹입니다. 둘로 나눠 이름을 붙여 주세요.", "That formula has too many brackets inside each other. Split it in two."),
     "big": ("숫자가 너무 커서 계산할 수 없습니다. 1,000조 이하로 알려 주세요.", "A number in it is too large. Keep it under 10^15."),
+    "root": ("음수의 제곱근이나 소수 제곱은 실수로 계산할 수 없습니다.", "A fractional power of a negative number is no real number."),
     "twice": ("같은 이름의 계산식이 두 개입니다. 이름을 다르게 정해 주세요.", "Two formulas have the same name. Give them different names."),
     "many": (f"계산식은 한 번에 {ownformula.MAX_FORMULAS}개까지 만들 수 있습니다.", f"I take at most {ownformula.MAX_FORMULAS} formulas at a time."),
 }

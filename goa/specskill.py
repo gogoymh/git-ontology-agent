@@ -70,7 +70,7 @@ import math
 import os
 import re
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 try:
     from re import _constants as _sre, _parser as _sre_parse  # Python 3.11+
@@ -78,7 +78,7 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_constants as _sre  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-from . import i18n, log, numerals, relative
+from . import i18n, log, numerals, relative, unplaced
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
@@ -103,6 +103,9 @@ OPS: Dict[str, Tuple[str, ...]] = {
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
     "div": (), "ceil": (), "round": (), "pow": (),
 }
+# op -> how it is computed, from its evaluated argument and the language: what only the work a conversation makes itself
+# is computed with (goa.lists, goa.ownformula). A spec file cannot name them.
+EXTRA: Dict[str, Callable[[Any, str], Any]] = {}
 _WHERE = ("field", "has", "lte", "gte", "eq")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -510,8 +513,10 @@ def evaluate(e: Any, env: Dict[str, Any], lang: str = "en") -> Any:
         return [evaluate(x, env, lang) for x in e] if isinstance(e, list) else e
     if _is_text(e):
         return _say(e, lang)
-    op = next(k for k in e if k in OPS)
+    op = next(k for k in e if k in OPS or k in EXTRA)
     arg = e[op]
+    if op in EXTRA:
+        return EXTRA[op](evaluate(arg, env, lang), lang)
     if op == "const":
         return _say(arg, lang)
     if op == "ref":
@@ -700,6 +705,8 @@ def _raw_tokens(t: str) -> List[Tuple[_Num, str]]:
         told = True
         if re.match(r"\s*(?:배(?![가-힣])|배(?:로|까지|만큼)|times\b)|x(?![a-z])", t[end:]):
             value = None  # "2배로": a factor, not an amount
+        elif numerals.goes_on(t, end):
+            value = None  # "3천백억": only the front part would be read
         elif re.match(r"\s?번째|(?:st|nd|rd|th)\b", t[end:]):
             value, told = None, False
         out.append((_Num(start, end, value, currency, told), scale))
@@ -884,6 +891,7 @@ class _Scan(NamedTuple):
     refused: List[Tuple[str, str, str, Any]]      # (input id, its words, why, the limit)
     changes: List[relative.Change]                # "10개 늘려줘": what they come to depends on the value there is
     loose: List[Tuple[str, _Num]] = []            # numbers no input took, with their words
+    strange: List[str] = []                       # what is given to a name this work does not know ("배송비 3000원")
 
 
 # --- the skill ------------------------------------------------------------------------
@@ -989,8 +997,12 @@ class SpecSkill(Skill):
         if cache.text != t:
             read: Dict[str, Any] = {}
             refused: List[Tuple[str, str, str, Any]] = []
-            changes = self._relative(t)
-            left = t
+            left, beside = t, []  # type: str, List[str]
+            if len(self._num_keywords) and not self.name.startswith(("own", "list")):
+                for x in unplaced.strangers(t, [w for w in self._mention_words if w not in UNITS], lambda text: set(bind_numbers(text, self._num_keywords))):
+                    left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
+                    beside.append(x.said)
+            changes = self._relative(left)
             for c in changes:  # not amounts: blanked, so everything else keeps its place
                 left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
             left, odd = self._odd(left)
@@ -1016,7 +1028,7 @@ class SpecSkill(Skill):
                         read[cid] = num.value
             if refused:
                 _log.info("spec %s: refused %s", self.name, [(c, _clip(w), why) for c, w, why, _ in refused])
-            cache = self._num_cache = _Scan(t, read, refused, changes, self._loose(left, [n for n, _ in bound.values()]))
+            cache = self._num_cache = _Scan(t, read, refused, changes, self._loose(left, [n for n, _ in bound.values()]), beside)
         return cache
 
     def _odd(self, t: str) -> Tuple[str, List[Tuple[str, str, str, Any]]]:
@@ -1107,12 +1119,12 @@ class SpecSkill(Skill):
         """(inputs whose default must wait, sentences) for the numbers of a new request that no input took. `bare`: of a
         change that says nothing but a number ("2박스로 바꿔줘")."""
         scan = self._numbers(text.lower())
-        if not scan.loose or not self._num_keywords or not (bare or self.owns(text)) or state is None:
+        if not (scan.loose or scan.strange) or not self._num_keywords or not (bare or self.owns(text)) or state is None:
             return [], []
         done = {*scan.read, *(cid for cid, *_ in scan.refused), *(c.cid for c in scan.changes)}
         left = [cid for cid, _ in self._num_keywords if cid not in done]
         ids: List[str] = []
-        said: List[str] = []
+        said = [self._no_place(x) for x in scan.strange]
         for words, n in scan.loose:
             money = n.currency or ("KRW" if re.search(r"원$|won$|krw$", words) else "")
             pct = bool(re.search(r"%|퍼센트|프로$|percent", words))
@@ -1138,9 +1150,12 @@ class SpecSkill(Skill):
                 said.append(f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
                             f"I can't tell what “{_clip(words)}” is for: {names}?")
             elif not bare and not plain:
-                said.append(f"‘{_clip(words)}’ 값은 이 작업에 쓰는 곳이 없어 계산에 넣지 않았습니다." if self.lang == "ko" else
-                            f"Nothing in this work uses “{_clip(words)}”, so I left it out.")
+                said.append(self._no_place(words))
         return ids, said
+
+    def _no_place(self, words: str) -> str:
+        return (f"‘{_clip(words)}’ 값은 이 작업에 쓰는 곳이 없어 계산에 넣지 않았습니다." if self.lang == "ko" else
+                f"Nothing in this work uses “{_clip(words)}”, so I left it out.")
 
     def _home(self, cid: str) -> str:
         item = self._items[cid]

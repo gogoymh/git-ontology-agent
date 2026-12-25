@@ -7,6 +7,7 @@ import re
 from typing import Any, List, Optional, Sequence, Tuple
 
 from . import i18n
+from .patterns import lazy
 from .inquiry import Job, _finish, _number, _rows, _Words
 from .ontology import CONFIRMED
 from .skills import Skill
@@ -14,13 +15,13 @@ from .specskill import SpecSkill
 
 HELP_CHARS = 850      # what an answer to "what can you do?" takes at most
 _FILL = r"(?:아|어|음|저기|혹시|근데|그럼|그런데|goa|hey|hi|ok|okay|so|well|please|좀|너|넌|네가|니가|여기서|이거|이 ?앱|you)"
-_HELP = re.compile(rf"^\W*(?:{_FILL}[\s,]+)*(?:(?:뭘|뭐|무엇을?|무슨 ?(?:일|걸?)을?|어떤 ?(?:일|걸|것)을?)\s*(?:할|도와|해 ?줄|처리할)\s*(?:수|줄)?\s*(?:있|주|알)?[가-힣 ]*"
+_HELP = lazy(rf"^\W*(?:{_FILL}[\s,]+)*(?:(?:뭘|뭐|무엇을?|무슨 ?(?:일|걸?)을?|어떤 ?(?:일|걸|것)을?)\s*(?:할|도와|해 ?줄|처리할)\s*(?:수|줄)?\s*(?:있|주|알)?[가-힣 ]*"
                    r"|(?:도움말|사용법|기능|할 ?수 ?있는 ?(?:일|것|거))(?:을|를|이|은)?\s*(?:좀 )?(?:뭐야|뭐가 ?있어|알려 ?줘|보여 ?줘|알려 ?주세요)?|어떻게 (?:써|쓰는|사용)[가-힣 ]*"
                    r"|what (?:can|do|could) you (?:do|help(?: me)? with|handle|support)[a-z ]*|help(?: me)?|how do(?:es)? (?:i use you|you work|this work|it work)|what are you able to do|your features)\W*$")
-_THANKS = re.compile(rf"^\W*(?:{_FILL}[\s,]+)*(?:고마워|고맙|감사|땡큐|수고|잘했|훌륭|좋아(?!하| ?진행)|좋네|완벽|최고|thanks?|thank you|thx|great|nice|awesome|perfect|well done|good job|cool)[가-힣a-z ,!~ㅎㅋ^]{{0,24}}\W*$")
-_HELLO = re.compile(r"^\W*(?:안녕(?:하세요|하십니까)?|반가워(?:요)?|반갑습니다|하이|헬로|hello|hi|hey|good (?:morning|afternoon|evening))(?:\s*(?:goa|there|요))?\W*$")
-_BYE = re.compile(r"^\W*(?:잘 ?가|안녕히[가-힣 ]*|다음에 ?(?:봐|보자)|bye|goodbye|see you(?: later)?)\W*$")
-_SUMMARY = re.compile(r"^\W*(?:(?:지금까지|여태|전체|현재|지금|이제|좀|내용|결과|상황|대화|이거|일|한|작업|값)(?:의|을|를|은)?\s*)*(?:요약|정리)\s?(?:좀 ?)?(?:해|부탁|하면|보여)?\s*(?:줘|주세요|줄래|봐|해)?(?:요)?\W*$"
+_THANKS = lazy(rf"^\W*(?:{_FILL}[\s,]+)*(?:고마워|고맙|감사|땡큐|수고|잘했|훌륭|좋아(?!하| ?진행)|좋네|완벽|최고|thanks?|thank you|thx|great|nice|awesome|perfect|well done|good job|cool)[가-힣a-z ,!~ㅎㅋ^]{{0,24}}\W*$")
+_HELLO = lazy(r"^\W*(?:안녕(?:하세요|하십니까)?|반가워(?:요)?|반갑습니다|하이|헬로|hello|hi|hey|good (?:morning|afternoon|evening))(?:\s*(?:goa|there|요))?\W*$")
+_BYE = lazy(r"^\W*(?:잘 ?가|안녕히[가-힣 ]*|다음에 ?(?:봐|보자)|bye|goodbye|see you(?: later)?)\W*$")
+_SUMMARY = lazy(r"^\W*(?:(?:지금까지|여태|전체|현재|지금|이제|좀|내용|결과|상황|대화|이거|일|한|작업|값)(?:의|을|를|은)?\s*)*(?:요약|정리)\s?(?:좀 ?)?(?:해|부탁|하면|보여)?\s*(?:줘|주세요|줄래|봐|해)?(?:요)?\W*$"
                       r"|^\W*(?:please )?(?:summari[sz]e|sum up|recap|give me (?:a|the) (?:summary|recap)|summary)(?: (?:it|this|that|everything|the (?:work|results?|conversation)|so far|what (?:we|you) (?:have|did)[a-z ]*))?(?: please)?\W*$")
 
 

@@ -79,6 +79,10 @@ def _env() -> Dict[str, str]:
     return clean_env(extra=_ENV)
 
 
+class Damaged(RuntimeError):
+    """An object of the history is there no more, or does not read (see goa.repair)."""
+
+
 _WRITES = [0]  # ref writes this process made, any repository: the conversation lock tells others by it
 
 
@@ -118,7 +122,26 @@ class Repo:
         self._objs_bytes = 0
         self._known_objs: set = set()  # object shas already written or verified on disk
         self._created_dirs: set = set()  # objects/<xx>, refs, and reflog folders already ensured
+        self._fresh: List[int] = []  # open object files written since a ref last moved, not known to be on the disk itself yet
+        self._grafts = _grafts(self._gitdir)  # commit -> the parents it goes on with instead of its own
         self._tmp_seq = 0  # per-instance counter for tmp_obj_ names without mkstemp RNG overhead
+
+    def forget(self) -> None:
+        """Read everything from the disk again: goa.repair moved files under this object."""
+        self._gitdir = self._plain_gitdir()
+        self._grafts = _grafts(self._gitdir)
+        self._refs = self._kept_refs = None
+        for kept in (self._states, self._commits, self._objs, self._known_objs, self._created_dirs):
+            kept.clear()
+        self._states_bytes = self._objs_bytes = 0
+        if self._packs is not None:
+            packs, self._packs = self._packs, None
+            packs.close()
+        if self._cat is not None:
+            cat, self._cat = self._cat, None
+            cat.stdin.close()
+            cat.wait()
+            cat.stdout.close()
 
     # --- low level ----------------------------------------------------------
     def git(self, *args: str, input: Optional[str] = None) -> str:
@@ -239,7 +262,14 @@ class Repo:
             return sha
         folder = os.path.join(self._gitdir, "objects", sha[:2])
         target = os.path.join(folder, sha[2:])
-        if not os.path.exists(target):
+        # a file of that name that does not read is written again: a commit must never lean on a damaged one
+        there = os.path.exists(target)
+        if there and sha not in self._known_objs and self._loose(sha) is None and self._is_ours():
+            os.makedirs(os.path.join(self.path, "damaged"), exist_ok=True)
+            os.replace(target, os.path.join(self.path, "damaged", sha))
+            _log.warning("object %s did not read and is written again; the damaged file is in damaged/", sha)
+            there = False
+        if not there:
             # no mkdir up front: the open below makes objects/<xx> only when it is missing
             self._tmp_seq += 1
             tmp = os.path.join(folder, f"tmp_obj_{os.getpid()}_{self._tmp_seq}")
@@ -257,11 +287,15 @@ class Repo:
                 buf = memoryview(zlib.compress(raw, 1))
                 while buf:
                     buf = buf[os.write(fd, buf):]
-                os.close(fd)
-                fd = -1
+                if os.name == "nt":  # an open file cannot be renamed there
+                    os.close(fd)
+                    fd = -1
                 if needs_chmod:
                     os.chmod(tmp, 0o444)
                 os.replace(tmp, target)
+                if fd >= 0:  # stays open for `_settle`: opening it again would cost as much as writing it
+                    self._fresh.append(fd)
+                    fd = -1
                 self._written += 1
             except BaseException:
                 if fd >= 0:
@@ -272,6 +306,8 @@ class Repo:
         if len(self._known_objs) >= 8192:
             self._known_objs.clear()
         self._known_objs.add(sha)
+        if len(self._fresh) >= 64:
+            self._settle()
         return sha
 
     def pack_loose(self, opening: bool = False) -> int:
@@ -353,7 +389,20 @@ class Repo:
             args += ["-p", p]
         return self.git(*args, "-F", "-", input=message)
 
+    def _settle(self) -> None:
+        """Have the disk hold the objects written since the last branch move before a branch points at them: a power cut
+        in between must leave a branch at a commit that reads."""
+        fresh, self._fresh = self._fresh, []
+        for fd in fresh:
+            try:
+                os.fsync(fd)
+            except OSError as e:
+                _log.debug("fsync of an object: %s", e)
+            finally:
+                os.close(fd)
+
     def _set(self, ref: str, sha: str, old: Optional[str]) -> None:
+        self._settle()
         try:
             if not (self._gitdir and self._read_ref(ref) != "" and self._set_loose(ref, sha, old)):
                 self.git("update-ref", f"refs/heads/{ref}", sha, *( [old] if old else [] ))
@@ -489,6 +538,10 @@ class Repo:
         if text is None:
             try:
                 text = self.show(sha or ref, STATE_FILE)
+            except Damaged:
+                if sha and self.resolve(sha):  # the commit is there and its files are not: no empty state to go on with
+                    raise
+                return State()
             except RuntimeError:
                 return State()
             self._remember(sha, text)
@@ -946,7 +999,7 @@ class Repo:
                                  capture_output=True, env=_env())
             got = _batch_entry(io.BytesIO(res.stdout)) if res.returncode == 0 else None
         if got is None:
-            raise RuntimeError(f"git cat-file {sha} failed: no such object")
+            raise Damaged(f"git cat-file {sha} failed: no such object")
         return got
 
     def _commit_info(self, sha: str) -> Tuple[str, Tuple[str, ...], int, str]:
@@ -967,6 +1020,8 @@ class Repo:
                 elif key == b"committer":
                     stamp = val.rsplit(b" ", 2)
                     when = int(stamp[1]) if len(stamp) == 3 and stamp[1].isdigit() else 0
+            if sha in self._grafts:
+                parents = self._grafts[sha]
             info = (tree, tuple(parents), when, msg.decode("utf-8", "replace"))
             if len(self._commits) >= 4096:
                 self._commits.clear()
@@ -1057,6 +1112,16 @@ STATE_CACHE_BYTES = 2 << 20        # state texts a Repo keeps; the oldest go fir
 CLEAN_LINES = 4096                 # lines of states known to hold nothing to mask
 OBJECT_CACHE_BYTES = 8 << 20       # decoded object bytes a Repo keeps; cleared all at once when full
 OBJECT_CACHE_MAX_BYTES = 64 << 10  # larger objects are read again each time
+
+
+def _grafts(gitdir: Optional[str]) -> Dict[str, List[str]]:
+    """`info/grafts` as git reads it: a commit and the parents it has instead of its own."""
+    try:
+        with open(os.path.join(gitdir or "", "info", "grafts"), encoding="ascii") as f:
+            rows = [line.split() for line in f if gitdir and not line.startswith("#")]
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return {r[0]: r[1:] for r in rows if r and all(_HEX40.fullmatch(x) for x in r)}
 
 
 def _lock_stamp(path: str) -> Optional[tuple]:
@@ -1242,5 +1307,6 @@ def _batch_entry(stream) -> Optional[Tuple[str, bytes]]:
     if len(parts) != 3 or not parts[2].isdigit():
         return None
     data = stream.read(int(parts[2]))
-    stream.read(1)  # the newline after the content
+    if len(data) != int(parts[2]) or stream.read(1) != b"\n":  # git died on a damaged object after its header
+        return None
     return parts[1].decode("ascii"), data

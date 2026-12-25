@@ -14,7 +14,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, log, relative, settled
+from . import explain, i18n, lists, log, relative, seek, settled
+from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, same_value)
@@ -26,7 +27,6 @@ _log = log.get("inquiry")
 MAX_JOBS = 3        # pieces of work one question is answered for
 MAX_ROWS = 8        # results one answer names
 MAX_STEPS = 200     # steps of one skill in one computation, as `Agent.run`
-MAX_TRIALS = 160    # computations one search for a limit may take
 MAX_COMMITS = 400   # commits of main or a branch a question about the past reads
 
 
@@ -45,46 +45,47 @@ class Reply(NamedTuple):
 
 # --- what kind of question it is ------------------------------------------------------------------------------------
 _END = r"(?=[\s,?？.!]|$)"
-_IF_KO = re.compile(r"만약|만일|(?:이라|라|이|하|되|리|추|꾸|이|[\d가-힣%])면(?:은|요)?" + _END)
-_IF_EN = re.compile(r"\bif\b|\bsuppos(?:e|ing)\b|\bassum(?:e|ing)\b|\bhypothetically\b"
+_IF_KO = lazy(r"만약|만일|(?:이라|라|이|하|되|리|추|꾸|이|[\d가-힣%])면(?:은|요)?" + _END)
+_IF_EN = lazy(r"\bif\b|\bsuppos(?:e|ing)\b|\bassum(?:e|ing)\b|\bhypothetically\b"
                     r"|\bwould\b.*\b(?:be|cost|come|look|change|happen)\b")
 # A request to change something, whatever condition it comes with ("괜찮으면 30개로 바꿔줘", "can you set it to 30?").
-_ORDER = re.compile(r"(?:바꿔|바꾸어|고쳐|늘려|줄여|올려|낮춰|높여|내려|맞춰|잡아|짜|써|(?:변경|수정|정정|반영|적용|설정|준비|작성|진행)해"
+_ORDER = lazy(r"(?:바꿔|바꾸어|고쳐|늘려|줄여|올려|낮춰|높여|내려|맞춰|잡아|짜|써|(?:변경|수정|정정|반영|적용|설정|준비|작성|진행)해"
                     r"|(?<![가-힣])해) ?(?:줘|주세요|줄래|주실|줄 ?수|놔|둬|라(?![가-힣]))"
                     r"|^\W*(?:(?:please|ok|okay|and|so|then|just),? )*(?:(?:can|could|would|will) you (?:please )?)?"
                     r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch|use|keep|cap|put)\b"
                     r"|,\s*(?:(?:please|then|just|can you|could you|would you|will you) )*"
                     r"(?:set|change|make|update|raise|lower|increase|decrease|reduce|cut|switch)\b")
-_WHAT_IF = re.compile(r"\bwhat (?:if|happens|would)\b|\bhow much would\b")
-_OUTCOME = re.compile(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
-_WHY = re.compile(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
+_WHAT_IF = lazy(r"\bwhat (?:if|happens|would)\b|\bhow much would\b")
+_OUTCOME = lazy(r"어떻게|얼마|몇|만약|만일|\bwhat (?:happens|would)\b|\bhow (?:much|many)\b|\bwould\b")
+_WHY = lazy(r"왜|이유|근거|어째서|어떻게 ?(?:나온|나왔|계산)|\bwhy\b|\bhow come\b|\bhow (?:did|was|is|were) .*"
                   r"(?:calculated|computed|worked out|get|come (?:to|out))")
-_WHY_ONLY = re.compile(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|는|은)?\s*왜 ?(?:이렇게|그렇게|이런|그런)?\s*(?:나왔|나온|됐|된|돼|거|결과|값)"
+_WHY_ONLY = lazy(r"^\W*(?:이 ?|그 ?)?(?:결과|값|숫자|금액)?(?:이|가|는|은)?\s*왜 ?(?:이렇게|그렇게|이런|그런)?\s*(?:나왔|나온|됐|된|돼|거|결과|값)"
                        r"[가-힣 ]*\W*$|^\W*why (?:is|was) (?:it|this|that)(?: so| the result| like this)?\W*$|^\W*(?:왜|why)\W*$")
-_COMPARE = re.compile(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
-_AT_MOST = re.compile(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지|넘기지|미만|초과하지|못 ?넘|\b(?:under|below|within|at most|up to|no more than"
+_COMPARE = lazy(r"비교|차이|\bcompar|\bvs\b|\bversus\b|\bdifference between\b|둘 ?중|중에? ?(?:뭐|어느|어떤|무엇)")
+_AT_MOST = lazy(r"이하|이내|안으로|안에서|안쪽|안 ?넘|넘지|넘기지|미만|초과하지|못 ?넘|\b(?:under|below|within|at most|up to|no more than"
                       r"|not exceed|less than|or less|max(?:imum)? of)\b")
-_AT_LEAST = re.compile(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
-_HOW_FAR = re.compile(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
+_AT_LEAST = lazy(r"이상|초과|넘기려|넘으려|넘게|\b(?:over|above|at least|no less than|more than|or more|exceed|reach)\b")
+_HOW_FAR = lazy(r"몇|얼마|최대|최소|한도|\bhow (?:many|much|long|far|large|big|high|low)\b"
                       r"|\b(?:max(?:imum)?|min(?:imum)?|most|least|largest|biggest|highest|lowest|smallest)\b|\bwhat\b")
-_WAS = re.compile(r"원래(?!대로)|처음|최초|당초|이전|(?<![가-힣])전(?:에|엔|에는)(?![가-힣])|(?:바꾸|바뀌|고치)기 ?전|직전"
+_GOAL = lazy(r"맞추|맞춰|만들려|나오려|되려|되게 ?하|나오게|\bgives?\b|\bget(?:s|ting)?\b|\bmakes?\b|\bbrings?\b|\bfor (?:a|the)\b|\bneed(?:ed|s)?\b|\bto (?:get|make|have|be|reach|hit)\b")
+_WAS = lazy(r"원래(?!대로)|처음|최초|당초|이전|(?<![가-힣])전(?:에|엔|에는)(?![가-힣])|(?:바꾸|바뀌|고치)기 ?전|직전"
                   r"|\boriginal(?:ly)?\b|\binitial(?:ly)?\b|\bbefore\b|\bprevious(?:ly)?\b|\bused to be\b|\bat first\b")
-_CHANGED = re.compile(r"(?:뭐|뭘|무엇|무슨|어떤|어디).{0,12}(?:바뀌|바꿨|바뀐|변경|달라|고쳤|고친)|(?:바뀐|바꾼|변경된?|고친) ?(?:거|것|게|내용|점|값|부분|항목|내역|사항)"
+_CHANGED = lazy(r"(?:뭐|뭘|무엇|무슨|어떤|어디).{0,12}(?:바뀌|바꿨|바뀐|변경|달라|고쳤|고친)|(?:바뀐|바꾼|변경된?|고친) ?(?:거|것|게|내용|점|값|부분|항목|내역|사항)"
                       r"|변경 ?(?:내역|이력|사항)|(?:바뀐|수정) ?이력|\bwhat(?:['’]s| has| have| did)?(?: \w+)? change[ds]?\b|\bchange (?:history|log)\b"
                       r"|\b(?:list|show)(?: me)? .*\bchanges\b")
-_IS_IT = re.compile(r"(?:맞아요?|맞지|맞나요?|맞습니까|이?야|이?예요|이에요|인가요?|인지|입니까|이?지)\s*[?？]\s*$|^\W*(?:is|are|was|were)\b")
-_UNDO = re.compile(r"되돌려|되돌리자|되돌릴게|원래대로|원상 ?복구|이전 ?(?:값|상태|걸|것)?(?:으)?로 ?(?:돌려|복구|바꿔)"
+_IS_IT = lazy(r"(?:맞아요?|맞지|맞나요?|맞습니까|이?야|이?예요|이에요|인가요?|인지|입니까|이?지)\s*[?？]\s*$|^\W*(?:is|are|was|were)\b")
+_UNDO = lazy(r"되돌려|되돌리자|되돌릴게|원래대로|원상 ?복구|이전 ?(?:값|상태|걸|것)?(?:으)?로 ?(?:돌려|복구|바꿔)"
                    r"|(?:방금|아까|직전|마지막).{0,8}(?:바꾼|바꿨던|고친|수정|정정|변경).{0,8}(?:취소|물러|없던)"
                    r"|\bundo\b|\brevert\b|\broll(?:ing)? ?(?:it |that )?back\b|\b(?:put|change|set) (?:it|that|this) back\b"
                    r"|\bback to (?:what|how) it was\b")
-_NO_UNDO = re.compile(r"되돌리면|되돌려도|되돌릴 ?수|\bhow (?:do|can|to)\b|\bcan i\b|\bif i\b|\bdon['’]?t\b|\bdo not\b|지 ?마")
+_NO_UNDO = lazy(r"되돌리면|되돌려도|되돌릴 ?수|\bhow (?:do|can|to)\b|\bcan i\b|\bif i\b|\bdon['’]?t\b|\bdo not\b|지 ?마")
 
 _ORDINAL_KO = {w: n for n, w in enumerate(("첫", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열"), 1)}
 _ORDINAL_EN = {i18n.ordinal(n, "en"): n for n in range(1, 11)}
-_NTH = re.compile(rf"(?P<ko>{'|'.join(_ORDINAL_KO)}) ?번째|(?P<n>\d+) ?(?:번째|st\b|nd\b|rd\b|th\b)|(?P<start>맨 ?처음|첫 (?!번))"
+_NTH = lazy(rf"(?P<ko>{'|'.join(_ORDINAL_KO)}) ?번째|(?P<n>\d+) ?(?:번째|st\b|nd\b|rd\b|th\b)|(?P<start>맨 ?처음|첫 (?!번))"
                   rf"|\b(?P<en>{'|'.join(_ORDINAL_EN)})\b|(?P<last>지난번?|저번|이전|\b(?:previous|last)\b)")
 # Words such a question may hold besides the names of values and of the work.
-_SMALL_TALK = re.compile(
+_SMALL_TALK = lazy(
     r"왜|이유[가-힣]*|근거[가-힣]*|어째서|이렇게|그렇게|이런|그런|나왔[가-힣]*|나온[가-힣]*|된|됐[가-힣]*|된거야|거야|건가요?|건지|거지|그래[가-힣]*|그런[가-힣]*|거기[가-힣]*|거예요|계산[가-힣]*"
     r"|설명[가-힣]*|원래[가-힣]*|처음[가-힣]*|최초[가-힣]*|당초|이전[가-힣]*|전에[가-힣]*|전엔|직전[가-힣]*|바뀌기|바꾸기|고치기|전|였[가-힣]*|이었[가-힣]*"
     r"|얼마였[가-힣]*|몇|개였[가-힣]*|[개명원일년주시간회건]+(?:였|이었)[가-힣]*|번째|첫|두|세|네|\d+|요청[가-힣]*|했[가-힣]*|줬[가-힣]*|높[가-힣]*|많[가-힣]*|낮[가-힣]*|비싸[가-힣]*|적[가-힣]*"
@@ -128,6 +129,10 @@ class Said(NamedTuple):
     cid: str
 
 
+_TOTAL = lazy(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total)\b")
+_TOTAL_NAME = lazy(r"^합계|총액$|\btotal$")
+
+
 def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     """Where `t` (lowercased) names a value of `skill`, in the order said. A full name wins over a shorter one inside
     it; one word of a longer name ("합계" for "합계 금액") counts when no full name says it."""
@@ -160,13 +165,19 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
     for name, cid in rows:
         if cid in skill.produces and " " in name:
             for word in name.split():
-                if len(word) >= 2 and word not in by_name and not skill.owns(word) and cid not in parts.setdefault(word, []):
+                if len(word) >= 2 and word not in ("of", "per", "to", "in", "and", "the", "for") and word not in by_name and not skill.owns(word) and cid not in parts.setdefault(word, []):
                     parts[word].append(cid)
     for word in sorted(parts, key=lambda n: (-len(n), n)):
         cids = parts[word]
         decided = [c for c in cids if state.get(c).type == DECISION and _number(state.get(c).value)]
         if len(cids) == 1 or len(decided) == 1:
             take(word, cids if len(cids) == 1 else decided)
+    m = _TOTAL.search(left)
+    if m:  # "총액", "총 금액": the result a person calls the total, by whatever name the work has for it
+        totals = list(dict.fromkeys(cid for name, cid in rows if cid in skill.produces and _TOTAL_NAME.search(name) and _number(state.get(cid).value)))
+        totals = [c for c in totals if state.get(c).type == DECISION] or totals
+        if len(totals) == 1:
+            out.append(Said(m.start(), m.end(), totals[0]))
     return sorted(out)
 
 
@@ -201,6 +212,7 @@ def _number(v: Any) -> bool:
 
 def _finish(skill: Skill, state: State) -> State:
     """`state` (changed in place) with every step of `skill` that is left done; nothing is committed."""
+    skill = skill.on(state)
     for _ in range(MAX_STEPS):
         claims = skill.next_step(state, "probe", 0)
         if not claims:
@@ -316,27 +328,6 @@ def _what_if(text: str, job: Job, say: _Words) -> Optional[str]:
     return " ".join(out)
 
 
-_SIGNS = {"mul": " × ", "sum": " + ", "sub": " − ", "div": " ÷ "}
-
-
-def _formula(e: Any, name: Callable[[str], str], inner: bool = False) -> str:
-    """An expression in the names of its values ("수량 × 단가"), or "" when it is more than arithmetic."""
-    if _number(e):
-        return i18n.number(e)
-    if not isinstance(e, dict):
-        return ""
-    if "ref" in e:
-        return name(e["ref"])
-    op = next(iter(e))
-    if op in ("round", "ceil") and not isinstance(e[op], list):
-        return _formula(e[op], name, inner)
-    if op not in _SIGNS or not isinstance(e[op], list):
-        return ""
-    parts = [_formula(x, name, True) for x in e[op]]
-    if not all(parts):
-        return ""
-    text = _SIGNS[op].join(parts)
-    return f"({text})" if inner else text
 
 
 def _source(c: Claim, skill: Skill, say: _Words) -> str:
@@ -349,7 +340,8 @@ def _source(c: Claim, skill: Skill, say: _Words) -> str:
 
 def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
-    if not _WHY.search(t):
+    formula = explain.asked(t)
+    if not _WHY.search(t) and not (formula and "=" not in t and not settled.CHANGE.search(t)):
         return None
     said = _spoken(t, skill, job.state) if not skill.pending(job.state) else []
     state = _finish(skill, job.state.copy())
@@ -357,13 +349,19 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
     ids = list(dict.fromkeys(s.cid for s in said))
     # "단가가 왜 15000원이야?": the value it has is no other subject
     bare = re.sub(r"[₩$]?\d[\d,.]*\s?(?:%|[가-힣]{1,3}?(?=이|인|야|예|으|로|\s|\?|$))?(?:이야|야|이에요|예요|인가요|인지|이죠|으로|로)?", lambda m: " " * len(m.group()), t)
+    if formula:  # "세액 계산식 보여줘": the word for a formula names nothing either
+        bare = re.sub(explain.FORMULA.pattern + r"(?:\s*(?:을|를|은|는|이|가|좀))?|값(?:은|이|을)?\s", lambda m: " " * len(m.group()), bare)
     if ids and not _only_about(bare, said, skill, state):
         return None
     if not ids:
-        if not _WHY_ONLY.search(t):
+        if not _WHY_ONLY.search(t) and not (formula and _only_about(bare, said, skill, state)):
             return None
         built_on = {d for c in state for d in c.depends_on}
         ids = [c for c in skill.produces if c not in built_on][-1:]
+        if formula:  # a sentence has no formula: the last amount it is made of does
+            ids = [c for c in skill.produces if explain.rule(skill, state, c, say.ko)][-1:] or ids
+    if formula:  # "세금 계산식" is the name of what the user wrote: how the tax came out is what is asked
+        ids = [c.replace("own.f", "own.r", 1) if c.startswith("own.f") else c for c in ids]
     ids = [c for c in ids if c in skill.produces][:MAX_JOBS] or ids[:MAX_JOBS]
     out = []
     for cid in ids:
@@ -387,8 +385,8 @@ def _why(text: str, job: Job, say: _Words) -> Optional[str]:
                          if source else say.named(skill, state, d.id, d.value))
         out.append(say(f"{i18n.josa(label, '은/는')} {value}입니다. 근거: {', '.join(basis)}.",
                        f"{label}: {value}. It is built on {i18n.join(basis, 'en')}."))
-        rule = _formula(skill.work[cid]["value"], skill.label) if isinstance(skill, SpecSkill) and cid in skill.work else ""
-        if rule and rule != skill.label(deps[0].id):
+        rule = explain.rule(skill, state, cid, say.ko)
+        if rule:
             out.append(say(f"계산식: {rule}.", f"Formula: {rule}."))
     if out and say.unfinished(job):
         out.append(say.unfinished(job))
@@ -440,12 +438,14 @@ class _NoAnswer(Exception):
 
 def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     t, skill = text.lower(), job.skill
+    if isinstance(skill, lists.ListSkill):
+        t = skill._clear(t).lower()
     if not isinstance(skill, SpecSkill) or not _HOW_FAR.search(t) or not _asks(t):
         return None
     base = _finish(skill, job.state.copy())
     said = _spoken(t, skill, base)
     results = [s for s in said if s.cid in skill.produces and _number(base.get(s.cid).value)]
-    numbers = [n for n in _tokens(t) if n.value is not None]
+    numbers = [n for n in _tokens(t) if n.value is not None and not any(s.start <= n.start < s.end for s in said)]
     if not results or len(numbers) != 1:
         return None
     n = numbers[0]
@@ -456,7 +456,8 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     # what the amount is and which way it bounds: the words right around it
     near = t[max(0, n.start - 24):n.end + 24]
     up = bool(_AT_LEAST.search(near)) and not _AT_MOST.search(near)
-    if not up and not _AT_MOST.search(near) and not (_IF_KO.search(t) or re.search(r"맞추|맞춰|\bto (?:get|make|have|be)\b", t)):
+    exact = not up and not _AT_MOST.search(near) and not re.search(r"최대|최소|까지|\b(?:max|most|least|highest|lowest|largest|smallest)", t)
+    if not up and not _AT_MOST.search(near) and not (_GOAL.search(t) or _IF_KO.search(t) or re.search(r"맞추|맞춰|\bto (?:get|make|have|be)\b", t)):
         return None
     left = t[:n.start] + " " * (n.end - n.start) + t[n.end:]
     left = re.sub(r"(?<=\s)(?:원|won\b)", " ", left) if left[n.end:n.end + 1] == "원" else left
@@ -464,6 +465,8 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
     if not asked:
         for h in sorted(_unit_hits(skill, left, n.end)):
             asked.append(h[1])
+    if not asked:
+        asked = _part_named(skill, base, left, out)
     numeric = [c for c in dict.fromkeys(asked) if skill._items[c]["parse"] == "number"]
     label = base.get(out).label or out
     if len(numeric) != 1:
@@ -473,7 +476,7 @@ def _limit(text: str, job: Job, say: _Words) -> Optional[str]:
                    f"Tell me which value to change for the {label}: {names}.")
     cid = numeric[0]
     try:
-        return _furthest(skill, base, cid, out, n.value, up, say)
+        return _exactly(skill, base, cid, out, n.value, say) if exact else _furthest(skill, base, cid, out, n.value, up, say)
     except _NoAnswer as e:
         return str(e)
 
@@ -492,40 +495,25 @@ def _unit_hits(skill: SpecSkill, t: str, start: int) -> List[Tuple[int, str]]:
 def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: bool, say: _Words) -> str:
     """The furthest value of the input `cid` that keeps the result `out` at or below `goal` (`up`: at or above),
     found by halving its range. The result must move one way only over the range; if not, no limit is claimed."""
-    item, label, name = skill._items[cid], skill.label(cid), base.get(out).label or out
+    label, name = skill.label(cid), base.get(out).label or out
     if out not in base.dependents([cid]):
         raise _NoAnswer(say(f"{i18n.josa(label, '은/는')} {name}에 영향을 주지 않습니다.", f"The {label} does not change the {name}."))
-    now = base.get(cid).value if base.get(cid) is not None else item.get("default")
-    fine = cid in skill._percents or isinstance(now, float)
-    scale = 100 if fine else 1
-    low, high = int(round(item.get("min", 0) * scale)), int(round(item.get("max", 10 ** 15) * scale))
-    seen: Dict[int, Optional[float]] = {}
+    curve = seek.Curve(skill, base, cid, out)
+    try:
+        return _bound(curve, label, name, goal, up, say)
+    except seek.TooMany:
+        raise _NoAnswer(say("계산 횟수가 한도를 넘어 답을 찾지 못했습니다.", "I stopped looking: it takes too many computations."))
 
-    def at(k: int) -> Any:
-        return k / scale if fine and k % scale else k // scale
 
-    def result(k: int) -> Optional[float]:
-        if k not in seen:
-            if len(seen) >= MAX_TRIALS:
-                raise _NoAnswer(say("계산 횟수가 한도를 넘어 답을 찾지 못했습니다.", "I stopped looking: it takes too many computations."))
-            trial = _suppose(skill, base, [Claim(cid, item["type"], at(k), "probe", label=label)])
-            c = trial.get(out)
-            seen[k] = c.value if c is not None and c.status == CONFIRMED and _number(c.value) else None
-        return seen[k]
-
-    # points over the whole range, close together near its start and around the value there is
-    points = {low, high, *(low + 10 ** e for e in range(16) if low + 10 ** e < high),
-              *(low + (high - low) * i // 8 for i in range(1, 8))}
-    if _number(now):
-        points |= {k for k in (int(now * scale * f) for f in (0.5, 0.9, 1, 1.1, 1.5, 2, 3)) if low <= k <= high}
-    ks = [k for k in sorted(points) if result(k) is not None]
+def _bound(curve: "seek.Curve", label: str, name: str, goal: Any, up: bool, say: _Words) -> str:
+    skill, cid, seen, at, result = curve.skill, curve.cid, curve.seen, curve.at, curve.result
+    ks = curve.points()
     if len(ks) < 2:
         raise _NoAnswer(say(f"{i18n.josa(name, '을/를')} 계산할 수 있는 {label} 값이 없습니다.", f"No {label} gives a usable {name}."))
-    steps = [seen[b] - seen[a] for a, b in zip(ks, ks[1:])]
-    if any(s > 0 for s in steps) and any(s < 0 for s in steps):
+    rises, falls = curve.moves(ks)
+    if rises and falls:
         raise _NoAnswer(say(f"{label}에 따라 {i18n.josa(name, '이/가')} 늘기도 줄기도 해서 한도를 하나로 정할 수 없습니다.",
                             f"The {name} goes both up and down with the {label}, so there is no single limit."))
-    rises = any(s > 0 for s in steps)
     ok = (lambda k: result(k) is not None and result(k) >= goal) if up else (lambda k: result(k) is not None and result(k) <= goal)
     good, bad = (ks[-1], ks[0]) if rises == up else (ks[0], ks[-1])  # the end of the range that meets the goal, if any
     show = lambda k: say.value(skill, cid, at(k))  # noqa: E731
@@ -538,13 +526,8 @@ def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: 
         raise _NoAnswer(say(f"{i18n.josa(label, '이/가')} {show(ks[0])}부터 {show(ks[-1])}까지 어떤 값이어도 {i18n.josa(name, '은/는')} {bound}입니다.",
                             f"The {name} is {bound} whatever the {label} is, from {show(ks[0])} to {show(ks[-1])}."))
     first_bad = bad
-    while abs(good - bad) > 1:
-        mid = (good + bad) // 2
-        if ok(mid):
-            good = mid
-        else:
-            bad = mid
-    _log.info("limit of %s for %s %s %s: %s after %d computations", cid, out, ">=" if up else "<=", goal, at(good), len(seen))
+    good, bad = curve.edge(good, bad, lambda v: v is not None and (v >= goal if up else v <= goal))
+    _log.info("limit of %s for %s %s %s: %s after %d computations", cid, curve.out, ">=" if up else "<=", goal, at(good), len(seen))
     most = first_bad > good
     next_value = result(bad)
     text = say(f"{i18n.josa(name, '이/가')} {i18n.josa(bound, '이/가')} 되는 {label}의 {'최댓값' if most else '최솟값'}은 {show(good)}입니다. 이때 {i18n.josa(name, '은/는')} {i18n.number(seen[good])}",
@@ -554,6 +537,34 @@ def _furthest(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, up: 
     else:
         text += say("입니다.", ".")
     return text + " " + say("저장된 값은 바꾸지 않았습니다.", "Nothing stored was changed.")
+
+
+def _exactly(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, say: _Words) -> str:
+    """Every value of the input `cid` that makes the result `out` exactly `goal`, else the nearest one."""
+    label, name = skill.label(cid), base.get(out).label or out
+    if out not in base.dependents([cid]):
+        raise _NoAnswer(say(f"{i18n.josa(label, '은/는')} {name}에 영향을 주지 않습니다.", f"The {label} does not change the {name}."))
+    curve = seek.Curve(skill, base, cid, out)
+    spans, near = curve.equal(goal)
+    show = lambda k: say.value(skill, cid, curve.at(k))  # noqa: E731
+    shown, kept = say.exact(skill, out, goal), say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
+    if spans:
+        rows = [show(a) if a == b else say(f"{show(a)}부터 {show(b)}까지", f"{show(a)} to {show(b)}") for a, b in spans[:MAX_ROWS]]
+        more = say(f" 등 {len(spans)}가지", f" and {len(spans) - MAX_ROWS} more") if len(spans) > MAX_ROWS else ""
+        return " ".join([say(f"{i18n.josa(label, '이/가')} {' 또는 '.join(rows)}{more}이면 {i18n.josa(name, '이/가')} {shown}입니다.",
+                             f"With the {label} at {' or '.join(rows)}{more}, the {name} is {shown}."), kept])
+    if near is None:
+        raise _NoAnswer(say(f"{i18n.josa(name, '을/를')} 계산할 수 있는 {label} 값이 없습니다.", f"No {label} gives a usable {name}."))
+    return " ".join([say(f"{i18n.josa(name, '을/를')} 정확히 {i18n.josa(shown, '으로/로')} 만드는 {label} 값은 없습니다. 가장 가까운 값은 {show(near)}이고, 이때 {i18n.josa(name, '은/는')} {say.exact(skill, out, curve.seen[near])}입니다.",
+                         f"No {label} makes the {name} exactly {shown}. The nearest is {show(near)}: the {name} is then {say.exact(skill, out, curve.seen[near])}."), kept])
+
+
+def _part_named(skill: SpecSkill, base: State, t: str, out: str) -> List[str]:
+    """The numeric inputs behind `out` that one word of `t` starts the name of: "할인" for "할인율"."""
+    words = [re.sub(r"(?:을|를|은|는|이|가)$", "", w) or w for w in re.findall(r"[^\W\d_]{2,}", t)]
+    found = [i["id"] for i in skill.inputs if i["parse"] == "number" and out in base.dependents([i["id"]])
+             and any(n.startswith(w) and len(w) > 1 for x in skill.names(i["id"]) for n in x.lower().split() for w in words if w not in ("what", "how"))]
+    return found if len(found) == 1 else []
 
 
 def _is_it(text: str, job: Job, say: _Words) -> Optional[str]:
@@ -572,6 +583,23 @@ def _is_it(text: str, job: Job, say: _Words) -> Optional[str]:
         out.append(say(f"{'네, ' if same else '아니요, '}{i18n.josa(old.label or c.id, '은/는')} {value}입니다.",
                        f"{'Yes' if same else 'No'}, the {old.label or c.id} is {value}."))
     return " ".join(out)
+
+
+def _held(text: str, job: Job, say: _Words) -> Optional[str]:
+    """The one value a question comes down to (see `explain.plainly`), with what VAT makes of it."""
+    skill, state = job.skill, _finish(job.skill, job.state.copy())
+    said = [s for s in _spoken(text.lower(), skill, state) if state.get(s.cid).status == CONFIRMED]
+    if len({s.cid for s in said}) != 1 or not _only_about(text.lower(), said, skill, state):
+        return None
+    c = state.get(said[0].cid)
+    unit = "%" if getattr(skill, "_items", {}).get(c.id, {}).get("unit") == "%" else ""
+    source = _source(c, skill, say)
+    more = explain.beside(skill, c.id, state, say.ko)
+    if not more and source:
+        more = say(" 말씀하지 않으셔서 쓴 기본값입니다." if c.source_ref == DEFAULT else f" {source}에서 정한 값입니다.",
+                   " You did not set it, so it is the default." if c.source_ref == DEFAULT else f" It was set in {source}.")
+    value = say.exact(skill, c.id, c.value) + unit
+    return say(f"{i18n.josa(c.label or c.id, '은/는')} {value}입니다.{more}", f"The {c.label or c.id} is {value}.{more}")
 
 
 def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
@@ -748,11 +776,18 @@ def _nth_piece(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
 def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, lang: str) -> Optional[Reply]:
     """The answer to a question about `jobs` (open work first, then what main holds), or None when `text` is
     something else: a request, a change, or a question about something they do not hold."""
+    asked_as, text = text, explain.plainly(text, [j.skill for j in jobs])
     t = text.lower()
-    if not jobs or not (_asks(t) or _CHANGED.search(t)):
+    if not jobs or not (_asks(t) or _CHANGED.search(t) or explain.asked(t)):
         return None
+    if text != asked_as.strip():  # "부가세율이 몇 퍼센트로 계산된 거야?": about work there is, whatever its words name besides
+        for j in jobs:
+            said = _held(text, j, _Words(lang))
+            if said:
+                return Reply("value", said, j.ref)
     own = {s.name for s in settled.owners(skills, text)}
     among = [j for j in jobs if j.skill.name in own] if own else list(jobs)
+    among = among or [j for j in jobs if isinstance(j.skill, lists.ListSkill) and j.skill.owns(text)]
     if not among or any(settled.another(text, j.skill) for j in among if j.skill.name in own):
         return None  # work of its own, which none of these is
     if not own:
@@ -793,7 +828,7 @@ def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill
         tr = trailers(body)
         req = tr.get("Request", "")
         if tr.get("Undoes"):
-            undone.add(tr["Undoes"])
+            undone.update(x.strip() for x in tr["Undoes"].split(","))
             return None
         if not req or req in undone or opening and not tr.get("Corrects"):
             return None
