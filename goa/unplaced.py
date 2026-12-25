@@ -21,6 +21,9 @@ _WAGE = lazy(rf"(?P<name>시급|시간당(?:\s?(?:급여|임금))?|hourly (?:wag
                    rf"|(?<!\d)₩?(?P<n2>{_NUM})\s?(?:won )?(?:per|an|/) ?hour\b", re.IGNORECASE)
 _WEEK = lazy(rf"(?:일주일에|한 주에|매주|주당|주)\s?(?P<n>{_NUM})\s?시간(?:\s?(?:근무|일함|일하고|씩))?|(?<!\d)(?P<n2>{_NUM})\s?hours? (?:a|per) week(?:ly)?|(?<!\d)(?P<n3>{_NUM})[- ]hour week", re.IGNORECASE)
 
+# "하루 8시간, 22일": the hours of a month, said by the day
+_DAYS = lazy(rf"(?:하루(?:에)?|일일|매일)\s?(?P<h>{_NUM})\s?시간(?:씩|\s?근무)?[\s,]{{1,4}}(?:한 ?달에?\s?|월\s?)?(?P<d>{_NUM})\s?일(?:\s?(?:근무|일함|일하고|일하면))?|(?<!\d)(?P<h2>{_NUM})\s?hours? (?:a|per) day,?\s(?:for )?(?P<d2>{_NUM})\s?days?(?: a month)?", re.IGNORECASE)
+
 
 class Prepared(NamedTuple):
     text: str
@@ -92,12 +95,19 @@ def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
     out, more = _in_won(out, ko)
     notes += more
     wage = _WAGE.search(out)
-    if not wage or re.search(r"얼마|몇|how much|what", out, re.IGNORECASE) or not pays(out, wage.start()):
+    if not wage or not pays(out, wage.start()):
+        return Prepared(out, notes)
+    week, by_day = _WEEK.search(out), _DAYS.search(out)
+    if not week and not by_day and re.search(r"얼마|몇|how much|what", out, re.IGNORECASE):
         return Prepared(out, notes)
     n = float((wage.group("n") or wage.group("n2")).replace(",", "")) * {"천": 1000, "만": 10000, "k": 1000}.get((wage.group("k") or "").lower(), 1)
     if not n <= MAX_WON:
         return Prepared(out, notes)
-    week = _WEEK.search(out)
+    if by_day:
+        h, d = (float(x.replace(",", "")) for x in (by_day.group("h") or by_day.group("h2"), by_day.group("d") or by_day.group("d2")))
+        if not (0 < h <= 24 and 0 < d <= 31):
+            return Prepared(out, notes)
+        return _by_day(out, wage, by_day, n, h, d, notes, ko)
     hours = float(next(g for g in week.groups() if g).replace(",", "")) if week else 40.0
     month = _month_hours(hours)
     base = round(n * month)
@@ -116,6 +126,20 @@ def prepare(text: str, lang: str, pays: Callable[[str, int], bool]) -> Prepared:
         note = f"I took {said} won an hour over {month} paid hours a month ({at} hours a week) as a base pay of {pay} won."
         if hours > 40:
             note += " Hours over 40 a week are not in it: tell me the overtime hours."
+    return Prepared(out, [*notes, note])
+
+
+def _by_day(out: str, wage: "re.Match[str]", days: "re.Match[str]", n: float, h: float, d: float, notes: List[str], ko: bool) -> Prepared:
+    """The base pay of so many hours a day for so many days of a month, without the paid holiday of a week."""
+    base, hours = round(n * h * d), i18n.number(round(h * d, 2))
+    out = out[:days.start()] + " " * (days.end() - days.start()) + out[days.end():]
+    korean = re.search(r"[가-힣]", out)
+    out = out[:wage.start()] + (f"기본급{wage.group('josa') or ' '}{base}원" if korean else f"base pay{wage.group('josa') or ' '}{base} won") + out[wage.end():]
+    out = re.sub(r"(?:\s*,)+(\s*,|\s*$)", r"\1", out)
+    said, pay = i18n.number(round(n, 2)), i18n.number(base)
+    _log.info("an hourly wage of %s is read as a base pay of %s over %s hours", said, pay, hours)
+    note = (f"시급 {said}원에 하루 {h:g}시간씩 {d:g}일, 모두 {hours}시간을 곱해 기본급 {pay}원으로 계산했습니다. 주휴수당은 넣지 않았습니다." if ko else
+            f"I took {said} won an hour for {h:g} hours a day over {d:g} days, {hours} hours in all, as a base pay of {pay} won, with no paid weekly holiday in it.")
     return Prepared(out, [*notes, note])
 
 

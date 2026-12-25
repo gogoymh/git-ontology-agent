@@ -3,9 +3,9 @@
   "title": {"en": "Lifetime value", "ko": "고객 생애 가치"},
   "triggers": ["ltv", "lifetime value", "고객 생애 가치", "고객생애가치"],
   "inputs": [
-    {"id": "ltv.revenue", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly revenue per customer", "ko": "고객당 월 매출"}, "default": 30000, "parse": "number", "keywords": ["monthly revenue", "revenue", "월 매출", "월매출", "매출"], "min": 0, "max": 10000000000},
+    {"id": "ltv.revenue", "phrases": ["(월|매달|한 달에) #", "# (a|per) month"], "currency": "KRW", "type": "Constraint", "label": {"en": "monthly revenue per customer", "ko": "고객당 월 매출"}, "default": 30000, "parse": "number", "keywords": ["monthly revenue", "revenue", "월 매출", "월매출", "매출"], "min": 0, "max": 10000000000},
     {"id": "ltv.margin", "unit": "%", "type": "Constraint", "label": {"en": "margin (%)", "ko": "마진율(%)"}, "default": 50, "parse": "number", "keywords": ["margin", "마진율", "마진"], "min": 0, "max": 100},
-    {"id": "ltv.churn", "unit": "%", "type": "Constraint", "label": {"en": "monthly churn (%)", "ko": "월 이탈률(%)"}, "default": 5, "parse": "number", "keywords": ["churn", "이탈률", "이탈", "해지율"], "min": 0.01, "max": 100}
+    {"id": "ltv.churn", "ways": ["stay"], "unit": "%", "type": "Constraint", "label": {"en": "monthly churn (%)", "ko": "월 이탈률(%)"}, "default": 5, "parse": "number", "keywords": ["churn", "이탈률", "이탈", "해지율"], "min": 0.01, "max": 100}
   ],
   "claims": [
     {"id": "ltv.months", "type": "Finding", "label": {"en": "months a customer stays", "ko": "평균 유지 개월"}, "depends_on": ["ltv.churn"], "value": {"round": [{"div": [100, {"ref": "ltv.churn"}]}, 2]}},

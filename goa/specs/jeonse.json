@@ -3,7 +3,7 @@
   "title": {"en": "Deposit to rent", "ko": "전월세 전환"},
   "triggers": ["jeonse", "deposit to rent", "전월세 전환", "월세 전환", "전월세"],
   "inputs": [
-    {"id": "jeonse.deposit", "currency": "KRW", "type": "Constraint", "label": {"en": "deposit to convert", "ko": "전환할 보증금"}, "default": 100000000, "parse": "number", "keywords": ["deposit", "보증금", "전환할 보증금", "전세금"], "min": 0, "max": 1000000000000},
+    {"id": "jeonse.deposit", "ways": ["lowered"], "currency": "KRW", "type": "Constraint", "label": {"en": "deposit to convert", "ko": "전환할 보증금"}, "default": 100000000, "parse": "number", "keywords": ["deposit", "보증금", "전환할 보증금", "전세금"], "min": 0, "max": 1000000000000},
     {"id": "jeonse.rate", "unit": "%", "type": "Constraint", "label": {"en": "conversion rate (%)", "ko": "전환율(%)"}, "default": 6, "parse": "number", "keywords": ["rate", "전환율", "전환 이율"], "min": 0, "max": 100}
   ],
   "claims": [

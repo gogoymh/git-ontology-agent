@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 _log = log.get("listask")
 
 _SORT = lazy(r"정렬|내림차순|오름차순|순(?:서)?(?:대로|으로|로)|순위|랭킹|등수|\bsort(?:ed)?\b|\border(?:ed)? by\b|\brank(?:ing|ed|s)?\b|\bin order\b")
-_LOW_FIRST = lazy(r"오름차순|(?:작은|적은|싼|저렴한|낮은|짧은) ?(?:것|거|금액|순)|\b(?:ascending|smallest|lowest|cheapest|least|shortest)\b")
+_LOW_FIRST = lazy(r"오름차순|(?:작은|적은|(?<!비)싼|저렴한|낮은|짧은) ?(?:것|거|금액|순)|\b(?:ascending|smallest|lowest|cheapest|least|shortest)\b")
 _BY_NAME = lazy(r"이름|가나다|알파벳|\b(?:by name|alphabetical)")
 _OVER = (("<=", lazy(r"이하|\b(?:at most|no more than|up to)\b")), (">=", lazy(r"이상|\b(?:at least|no less than)\b")), ("<", lazy(r"미만|보다 ?(?:작|적|싼|낮|짧)|안 ?(?:넘|되)|(?:이|가)? ?못 ?(?:미치|되)|\b(?:under|below|less than|cheaper than|fewer than|lower than)\b")),
          (">", lazy(r"넘|초과|보다 ?(?:크|큰|많|비싸|비싼|높|길|긴)|\b(?:over|above|more than|greater than|exceed\w*|higher than)\b")))
@@ -40,7 +40,7 @@ _TIMES = lazy(r"몇 ?배|\bhow many times\b")
 _VERSUS = lazy(r"중에?서?|보다|이랑|랑|하고|와|과|\b(?:or|than|vs|versus|between)\b")
 _MORE = lazy(r"더|\b(?:more|bigger|larger|higher|cheaper|less|longer|shorter|better|lower|smaller)\b")
 _SMALLER = lazy(r"싸|싼|저렴|작|적|낮|짧|\b(?:cheaper|less|smaller|lower|shorter|cheapest|smallest|lowest|least|worst|last)\b")
-_BIGGEST = lazy(r"1 ?(?:등|위)|일 ?등|우승|이겼|이긴|이겨|당선|승자|최고|최다|(?:제일|가장|젤)\s*(?:좋|큰|크|비싼|비싸|많|높|잘|긴|길|나[은아])|\b(?:first|winner|won|win(?:s|ning)?|best|biggest|largest|highest|most expensive|costliest|longest|most|top)\b")
+_BIGGEST = lazy(r"1 ?(?:등|위)|일 ?등|우승|이겼|이긴|이겨|이기고|앞서|당선|승자|최고|최다|(?:제일|가장|젤)\s*(?:좋|큰|크|비싼|비싸|많|높|잘|긴|길|나[은아])|\b(?:first|winner|won|win(?:s|ning)?|best|biggest|largest|highest|most expensive|costliest|longest|most|top)\b")
 _SMALLEST = lazy(r"꼴찌|꼴등|최하위|최저|최소|(?:제일|가장|젤)\s*(?:싼|싸|저렴|작|적|낮|짧|못|나쁘|나쁜)|\b(?:last place|cheapest|smallest|lowest|least|shortest|worst|fewest)\b")
 _NTH = lazy(r"(?<!\d)(?P<n>\d{1,2}) ?(?:등|위)(?!\w*까지)|(?P<ko>두|세|네|다섯) ?번째(?:로)?|\b(?P<en>second|third|fourth|fifth)\b(?: place)?")
 _BY_CATEGORY = lazy(r"(?:분류|카테고리|종류|항목 ?종류|유형) ?별|(?:분류|카테고리)(?:를|로|는|가)? ?(?:나눠|묶|정리|뭐|보여|알려)|\b(?:by|per|each) (?:category|type|kind)\b|\bcategor(?:y|ies)\b")
@@ -344,7 +344,7 @@ def _best(q: _Ask) -> Optional[List["Answer"]]:
     small, big, nth = small or _SMALLEST.search(q.left), _BIGGEST.search(q.left), _NTH.search(q.left)
     if not (small or big or nth) or q.said or settled.CHANGE.search(q.left) or q.job.skill.kind == lists.PLAN or not (inquiry._asks(q.t) or _ITEMS.search(q.t)):
         return None
-    if _strangers(q.left, q.job, _SMALLEST, _BIGGEST, _NTH, _ITEMS, lazy(r"(?:비싼|비싸|큰|싼|작은|높은|낮은)\S*|(?:했|받|얻|한|된|인|였)\S*")):
+    if _strangers(q.left, q.job, _SMALLEST, _BIGGEST, _NTH, _ITEMS, lazy(r"(?:비싼|비싸|큰|싼|작은|높은|낮은)\S*|(?<![가-힣])(?:달|요일|날|분기|해|주)(?=은|는|이|가|\W|$)|있(?:어|나|니|는지)\S*|\b(?:month|day|week|quarter|year)\b|(?:했|받|얻|한|된|인|였)\S*")):
         return None
     values = sorted({r.value for r in q.rows}, reverse=not small)
     k = int(nth.group("n") or 0) or {"second": 2, "third": 3, "fourth": 4, "fifth": 5, "두": 2, "세": 3, "네": 4, "다섯": 5}.get(nth.group("en") or nth.group("ko") or "", 1) if nth else 1

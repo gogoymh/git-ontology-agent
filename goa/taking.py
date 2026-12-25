@@ -71,6 +71,8 @@ def starts(text: str, skill: Any) -> bool:
     if not isinstance(skill, SpecSkill) or not opening._reads(skill, text):
         return False
     t = " ".join(text.lower().split())
+    if skill.unread(text):   # a number GOA cannot place: a model reads it, and no default stands in for it
+        return False
     if opening._headed(skill, t):
         return True
     if skill._numbers(text.lower()).loose or not opening.opens(text, skill) or opening._ELSE.search(opening._without(skill, t)):

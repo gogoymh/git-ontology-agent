@@ -3,7 +3,7 @@
   "title": {"en": "Room painting", "ko": "페인트 작업"},
   "triggers": ["paint job", "room painting", "repaint", "페인트", "도색"],
   "inputs": [
-    {"id": "paint.area", "type": "Constraint", "label": {"en": "wall area (m²)", "ko": "벽 면적(㎡)"}, "default": 60, "parse": "number", "keywords": ["m2", "m²", "square meters", "면적", "㎡"], "min": 1, "max": 1000000},
+    {"id": "paint.area", "ways": ["area"], "type": "Constraint", "label": {"en": "wall area (m²)", "ko": "벽 면적(㎡)"}, "default": 60, "parse": "number", "keywords": ["m2", "m²", "square meters", "면적", "㎡"], "min": 1, "max": 1000000},
     {"id": "paint.coats", "type": "Constraint", "label": {"en": "coats", "ko": "도장 횟수"}, "default": 2, "parse": "number", "keywords": ["coats", "coat", "회"], "min": 1, "max": 10},
     {"id": "paint.can_price", "type": "Constraint", "label": {"en": "price per can", "ko": "통당 가격"}, "default": 45000, "parse": "number", "keywords": ["per can", "won", "가격", "원"], "min": 0, "max": 100000000}
   ],

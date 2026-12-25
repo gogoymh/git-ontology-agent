@@ -3,7 +3,7 @@
   "title": {"en": "Depreciation", "ko": "감가상각"},
   "triggers": ["depreciation", "감가상각"],
   "inputs": [
-    {"id": "depreciation.cost", "currency": "KRW", "type": "Constraint", "label": {"en": "cost", "ko": "취득가"}, "default": 10000000, "parse": "number", "keywords": ["cost", "purchase price", "취득가", "취득가액", "취득원가"], "min": 0, "max": 1000000000000},
+    {"id": "depreciation.cost", "phrases": ["#짜리", "# (주고|들여)", "#에 (산|사서|샀|구입|구매)", "bought (it)? (at|for) #"], "currency": "KRW", "type": "Constraint", "label": {"en": "cost", "ko": "취득가"}, "default": 10000000, "parse": "number", "keywords": ["cost", "purchase price", "취득가", "취득가액", "취득원가"], "min": 0, "max": 1000000000000},
     {"id": "depreciation.life", "type": "Constraint", "label": {"en": "useful life", "ko": "내용연수"}, "default": 5, "parse": "number", "keywords": ["useful life", "years", "내용연수", "년"], "min": 1, "max": 100},
     {"id": "depreciation.salvage", "currency": "KRW", "type": "Constraint", "label": {"en": "salvage value", "ko": "잔존가치"}, "default": 0, "parse": "number", "keywords": ["salvage value", "salvage", "residual value", "잔존가치", "잔존가액"], "min": 0, "max": 1000000000000}
   ],

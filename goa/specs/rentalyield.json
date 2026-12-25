@@ -3,7 +3,7 @@
   "title": {"en": "Rental yield", "ko": "임대 수익률"},
   "triggers": ["rental yield", "rent yield", "임대 수익률", "임대수익률", "월세 수익률"],
   "inputs": [
-    {"id": "rentalyield.price", "currency": "KRW", "type": "Constraint", "label": {"en": "property price", "ko": "매매가"}, "default": 300000000, "parse": "number", "keywords": ["property price", "purchase price", "매매가", "매매 가격", "매입가"], "min": 0, "max": 10000000000000},
+    {"id": "rentalyield.price", "phrases": ["#짜리", "#에 (산|사서|샀|매입)"], "currency": "KRW", "type": "Constraint", "label": {"en": "property price", "ko": "매매가"}, "default": 300000000, "parse": "number", "keywords": ["property price", "purchase price", "매매가", "매매 가격", "매입가"], "min": 0, "max": 10000000000000},
     {"id": "rentalyield.deposit", "currency": "KRW", "type": "Constraint", "label": {"en": "deposit", "ko": "보증금"}, "default": 10000000, "parse": "number", "keywords": ["deposit", "보증금"], "min": 0, "max": 10000000000000},
     {"id": "rentalyield.rent", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly rent", "ko": "월세"}, "default": 1000000, "parse": "number", "keywords": ["monthly rent", "rent", "월세", "임대료"], "min": 0, "max": 10000000000000}
   ],

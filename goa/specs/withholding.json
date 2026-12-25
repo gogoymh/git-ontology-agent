@@ -4,7 +4,7 @@
   "triggers": ["withholding", "freelance pay", "freelancer pay", "원천징수", "프리랜서"],
   "unless": ["원천징수액"],
   "inputs": [
-    {"id": "withholding.pay", "type": "Constraint", "label": {"en": "gross pay", "ko": "지급액"}, "default": 1000000, "parse": "number", "keywords": ["gross pay", "pay", "fee", "won", "지급액", "계약 금액", "보수", "원"], "min": 0, "max": 1000000000000}
+    {"id": "withholding.pay", "ways": ["net_of_tax"], "type": "Constraint", "label": {"en": "gross pay", "ko": "지급액"}, "default": 1000000, "parse": "number", "keywords": ["gross pay", "pay", "fee", "won", "지급액", "계약 금액", "보수", "원"], "min": 0, "max": 1000000000000}
   ],
   "claims": [
     {"id": "withholding.income_tax", "type": "Finding", "label": {"en": "income tax (3%)", "ko": "소득세(3%)"}, "depends_on": ["withholding.pay"], "value": {"round": {"mul": [{"ref": "withholding.pay"}, 0.03]}}},

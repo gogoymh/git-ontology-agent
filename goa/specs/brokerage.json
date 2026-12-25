@@ -3,7 +3,7 @@
   "title": {"en": "Brokerage fee", "ko": "중개수수료"},
   "triggers": ["brokerage fee", "realtor fee", "agent commission", "중개수수료", "중개 수수료", "복비", "중개보수"],
   "inputs": [
-    {"id": "brokerage.price", "currency": "KRW", "type": "Constraint", "label": {"en": "deal amount", "ko": "거래금액"}, "default": 500000000, "parse": "number", "keywords": ["deal amount", "deal price", "transaction amount", "거래금액", "거래 금액", "거래가"], "min": 0, "max": 10000000000000},
+    {"id": "brokerage.price", "phrases": ["#짜리", "#에 (매매|거래|계약|팔|판|산|사서|샀)", "(매매|거래) #"], "currency": "KRW", "type": "Constraint", "label": {"en": "deal amount", "ko": "거래금액"}, "default": 500000000, "parse": "number", "keywords": ["deal amount", "deal price", "transaction amount", "거래금액", "거래 금액", "거래가"], "min": 0, "max": 10000000000000},
     {"id": "brokerage.rate", "unit": "%", "type": "Constraint", "label": {"en": "rate (%)", "ko": "요율(%)"}, "default": 0.4, "parse": "number", "keywords": ["rate", "요율", "상한 요율"], "min": 0, "max": 10}
   ],
   "claims": [

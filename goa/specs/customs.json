@@ -3,7 +3,7 @@
   "title": {"en": "Import duty", "ko": "관세"},
   "triggers": ["import duty", "customs duty", "관세"],
   "inputs": [
-    {"id": "customs.goods", "currency": "KRW", "type": "Constraint", "label": {"en": "value of the goods", "ko": "물품가"}, "default": 1000000, "parse": "number", "keywords": ["value of the goods", "goods", "물품가", "물품 가격", "과세가격", "물건값"], "min": 0, "max": 10000000000000},
+    {"id": "customs.goods", "phrases": ["#짜리", "# 어치", "# (물건|상품|제품)"], "currency": "KRW", "type": "Constraint", "label": {"en": "value of the goods", "ko": "물품가"}, "default": 1000000, "parse": "number", "keywords": ["value of the goods", "goods", "물품가", "물품 가격", "과세가격", "물건값"], "min": 0, "max": 10000000000000},
     {"id": "customs.duty", "unit": "%", "type": "Constraint", "label": {"en": "duty rate (%)", "ko": "관세율(%)"}, "default": 8, "parse": "number", "keywords": ["duty rate", "duty", "관세율"], "min": 0, "max": 1000},
     {"id": "customs.vat", "unit": "%", "type": "Constraint", "label": {"en": "VAT rate (%)", "ko": "부가세율(%)"}, "default": 10, "parse": "number", "keywords": ["vat rate", "vat", "부가세율", "부가세"], "min": 0, "max": 100}
   ],

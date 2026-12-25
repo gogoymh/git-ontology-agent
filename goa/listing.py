@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, listask, listmore, lists, log, notes, numerals, schedule, settled, unplaced
+from . import comparing, i18n, inquiry, listask, listfollow, listkinds, listmore, lists, log, notes, numerals, schedule, settled, unplaced
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -54,6 +54,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return None
     t = text.lower()
     got = _rename(a, text, n, jobs)
+    if got is not None:
+        return got
+    got = comparing.answer(a, t, text, n, [j for j in _about(t, jobs) if j.skill.kind == listkinds.COMPARE])
+    if got is not None:
+        return got
+    got = None if _others(a, t, text, jobs) else listfollow.answer(a, t, text, n, _about(t, jobs))
     if got is not None:
         return got
     got = listmore.answer(a, t, text, n, _about(t, jobs))
@@ -284,6 +290,20 @@ def next_item(job: "inquiry.Job") -> int:
     """The number of an item no item of the list ever had."""
     used = [int(m.group(1)) for c in job.state.claims for m in [re.match(re.escape(job.skill.name) + r"\.[a-z]+(\d+)$", c)] if m]
     return max(used, default=0) + 1
+
+
+def item_in(part: str, skill: lists.ListSkill) -> Optional[lists.Item]:
+    """The one new item `part` puts into the list, or None."""
+    part = _ADDS.sub("", part.strip().rstrip(".!")).strip()
+    if skill.kind == lists.SPLIT and not re.search(r"\d", part):   # someone who paid nothing
+        name = re.sub(r"(?<=[가-힣]{2})이$", "", re.sub(r"(?:도|을|를)$", "", part))
+        return lists.Item(name, a=0) if re.fullmatch(r"[^\W\d_]{1,12}(?: [^\W\d_]{1,12})?", name) else None
+    x = lists.item(part, skill.kind)
+    return x if x is not None or skill.kind != lists.SPENT else None
+
+
+_ADDS = lazy(r"\s*(?:도|을|를)?\s*(?:하나 )?(?:더\s?)?(?:추가|넣어|더해|포함해|끼워)(?:해|서)?\s?(?:줘|주세요|줄래|둬|자)?\s*$|^\W*(?:please |also |can you )*(?:add|include|insert|append)\s+(?:an?\s+(?=[a-z])|the\s+)?|"
+             r"\s+(?:to|on|in) (?:the|my|this) (?:list|quote|schedule|expenses|agenda|recipe|roster)\s*$|(?<=[a-z\d]) (?:too|as well)\s*$", re.IGNORECASE)
 
 
 def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:

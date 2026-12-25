@@ -4,7 +4,7 @@
   "triggers": ["training course", "curriculum", "course outline", "교육 과정", "커리큘럼"],
   "inputs": [
     {"id": "course.hours", "type": "Constraint", "label": {"en": "total hours", "ko": "총 교육 시간"}, "default": 24, "parse": "number", "keywords": ["hours", "hour", "시간"], "min": 1, "max": 2000},
-    {"id": "course.learners", "type": "Constraint", "label": {"en": "learners", "ko": "수강생"}, "default": 18, "parse": "number", "keywords": ["learners", "students", "명", "수강생"], "min": 1, "max": 10000},
+    {"id": "course.learners", "units": ["명"], "ways": ["heads"], "type": "Constraint", "label": {"en": "learners", "ko": "수강생"}, "default": 18, "parse": "number", "keywords": ["learners", "students", "명", "수강생"], "min": 1, "max": 10000},
     {"id": "course.format", "type": "Assumption", "label": {"en": "format", "ko": "수업 방식"}, "default": "Hybrid", "parse": "choice", "options": ["Hybrid", "Online", "Classroom"], "option_names": {"ko": {"Hybrid": "혼합", "Online": "온라인", "Classroom": "대면"}}}
   ],
   "claims": [

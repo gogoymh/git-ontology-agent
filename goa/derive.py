@@ -225,8 +225,30 @@ _INCLUDED = lazy(r"(?:단가|가격|금액|개당 ?(?:가격|금액)?)(?:은|는
                  r"|\b(?:unit )?prices? (?:already )?(?:includes?|is inclusive of|has|with) (?:the )?(?:vat|tax)\b|\bvat (?:is )?(?:already )?included in the (?:unit )?price\b")
 
 
+_OFF = lazy(r"^\W*(?P<name>.{2,20}?)(?:은|는|을|를|도)?\s*(?:빼|없애|제외해|지워|삭제해) ?(?:줘|주세요|자)?\W*$|^\W*(?:please )?(?:remove|drop|take off|leave out|no) (?:the )?(?P<en>[a-z ]{2,24}?)\W*$")
+
+
+def _optional(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """"배송비 빼줘": a value the work can do without is taken as 0."""
+    m = _OFF.match(text.lower().strip())
+    name = (m.group("name") or m.group("en")).strip() if m else ""
+    for job in a._jobs() if name else ():
+        for i in getattr(job.skill, "inputs", ()) if isinstance(job.skill, SpecSkill) and not hasattr(job.skill, "items") else ():
+            c = job.state.get(i["id"])
+            if "default" in i or i.get("min") != 0 or c is None or not c.value or name not in [x.lower() for x in job.skill.names(i["id"])]:
+                continue
+            claims = [Claim(i["id"], i["type"], 0, "probe", label=job.skill.label(i["id"]))]
+            task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
+            return a._correct_open(task, claims, text, n, {}) if task is not None else a._correct_main(settled.Reading(job.skill, claims, []), text, n, bool(a.open_tasks()))
+    return None
+
+
 def tax(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     t = text.lower().strip()
+    if len(t) <= 60 and not re.search(r"[?？]|\d", t):
+        got = _optional(a, text, n)
+        if got is not None:
+            return got
     if len(t) > 100 or re.search(r"[?？]|\d", t):
         return None
     without, inside = _WITHOUT.match(t), _INCLUDED.search(t)

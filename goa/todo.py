@@ -24,7 +24,7 @@ _ADD = lazy(rf"^\W*(?:(?:오늘|내일|이번 ?주|내|my|today['’]?s?)\s*)?(?
 _ADD_TO = lazy(r"^\W*할 ?일(?: ?목록)?에\s*(?P<items>.+?)(?:을|를|도)?\s*(?:추가|넣어|더해|적어)\s?(?:해)?\s?(?:줘|주세요|둬)?\W*$|^\W*add (?P<en>.+?) to (?:my |the )?(?:to-?do(?: list)?|tasks?)\W*$", re.IGNORECASE)
 _ADD_MORE = lazy(r"^\W*(?P<items>[^\d?？]{2,60}?)(?:을|를|도)?\s*(?:도 )?추가\s?(?:해)?\s?(?:줘|주세요|둬)\W*$|^\W*(?:please )?add (?P<en>[^\d?]{2,60}?)(?: too| please)?\W*$", re.IGNORECASE)
 _LIST = lazy(r"^\W*(?:이제|아직|그럼)?\s*(?:뭐|뭘|무엇|무엇이|뭐가|몇 ?개)\s*(?:가\s*)?(?:더\s*)?(?:남았|남아|안 ?챙겼|빠졌|챙겨야)[가-힣 ]*\W*$|^\W*(?:지금|아직|오늘)?\s*(?:남은|안 ?끝난|못 ?한|해야 ?할|안 ?챙긴|전체|모든|내)?\s*(?:할 ?일|투두|체크 ?리스트|준비물)(?: ?목록| ?리스트)?(?:은|는|이|가|을|를)?\s*(?:좀 )?(?:뭐|무엇|뭔|몇|있|남|알려|보여|정리|말해)?[^\d:]{0,14}[?？.!]*\s*$"
-                   r"|^\W*what (?:is|['’]s) (?:still )?left(?: to (?:pack|do))?\W*$|^\W*(?:what['’]?s|what is|what are|show(?: me)?|list)\b.*\b(?:to-?dos?(?: list)?|tasks?|left to do)\W*(?:left|remaining|now)?\W*$", re.IGNORECASE)
+                   r"|^\W*what(?: is|['’]s) (?:still )?left(?: to (?:pack|do))?\W*$|^\W*(?:what['’]?s|what is|what are|show(?: me)?|list)\b.*\b(?:to-?dos?(?: list)?|tasks?|left to do)\W*(?:left|remaining|now)?\W*$", re.IGNORECASE)
 _DONE = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를|도|이|가)?\s*(?:다\s*)?(?:끝냈|끝났|완료|했어|했다|했습니다|마쳤|다 ?썼|처리했|보냈|챙겼|챙김|넣었|샀)(?:어|다|습니다|음|했어|했습니다|로 표시해 ?줘|처리해 ?줘|해)?(?:요)?\W*$"
                    r"|^\W*(?:i (?:have )?)?(?:finished|completed|did|done with|packed|bought)\s+(?P<en>.+?)\W*$|^\W*(?P<en2>.+?) (?:is|are) (?:done|finished|complete|packed)\W*$", re.IGNORECASE)
 _NTH = lazy(r"^(\d+)\s?(?:번|번째)(?: ?할 ?일)?$")

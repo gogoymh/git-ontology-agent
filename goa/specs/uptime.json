@@ -3,8 +3,8 @@
   "title": {"en": "Uptime", "ko": "가동률"},
   "triggers": ["uptime", "availability target", "가동률", "서비스 가용성"],
   "inputs": [
-    {"id": "uptime.target", "unit": "%", "type": "Constraint", "label": {"en": "target (%)", "ko": "목표 가동률(%)"}, "default": 99.9, "parse": "number", "keywords": ["target", "목표 가동률", "목표"], "min": 0, "max": 100},
-    {"id": "uptime.days", "type": "Constraint", "label": {"en": "period (days)", "ko": "기간(일)"}, "default": 30, "parse": "number", "keywords": ["period", "over", "기간", "일"], "min": 1, "max": 36600, "convert": {"년": [365, 1], "개월": [30, 1]}, "counts": ["일", "days", "day", "일간"]}
+    {"id": "uptime.target", "ways": ["outage"], "unit": "%", "type": "Constraint", "label": {"en": "target (%)", "ko": "목표 가동률(%)"}, "default": 99.9, "parse": "number", "keywords": ["target", "목표 가동률", "목표"], "min": 0, "max": 100},
+    {"id": "uptime.days", "type": "Constraint", "label": {"en": "period (days)", "ko": "기간(일)"}, "default": 30, "parse": "number", "keywords": ["period", "over", "기간", "일"], "min": 1, "max": 36600, "convert": {"년": [365, 1], "개월": [30, 1], "달": [30, 1]}, "counts": ["일", "days", "day", "일간"]}
   ],
   "claims": [
     {"id": "uptime.minutes", "type": "Finding", "label": {"en": "minutes in the period", "ko": "전체 분"}, "depends_on": ["uptime.days"], "value": {"mul": [{"ref": "uptime.days"}, 1440]}},

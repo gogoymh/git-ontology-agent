@@ -3,8 +3,8 @@
   "title": {"en": "ROI", "ko": "투자 수익률"},
   "triggers": ["roi", "return on investment", "투자 수익률", "투자수익률"],
   "inputs": [
-    {"id": "roi.invested", "currency": "KRW", "type": "Constraint", "label": {"en": "amount invested", "ko": "투자 금액"}, "default": 5000000, "parse": "number", "keywords": ["invested", "investment", "투자", "투자금", "투자 금액"], "min": 1, "max": 1000000000000},
-    {"id": "roi.returned", "currency": "KRW", "type": "Constraint", "label": {"en": "amount returned", "ko": "회수 금액"}, "default": 6000000, "parse": "number", "keywords": ["returned", "return", "got back", "회수", "회수액", "회수 금액"], "min": 0, "max": 1000000000000}
+    {"id": "roi.invested", "phrases": ["# (넣|투자|투입|들여|들었|썼)", "put in #", "invested #"], "currency": "KRW", "type": "Constraint", "label": {"en": "amount invested", "ko": "투자 금액"}, "default": 5000000, "parse": "number", "keywords": ["invested", "investment", "투자", "투자금", "투자 금액"], "min": 1, "max": 1000000000000},
+    {"id": "roi.returned", "phrases": ["# (됐|되었|되면|된|돌려받|회수|받았|벌었)", "(got|get) (back)? #", "became #"], "currency": "KRW", "type": "Constraint", "label": {"en": "amount returned", "ko": "회수 금액"}, "default": 6000000, "parse": "number", "keywords": ["returned", "return", "got back", "회수", "회수액", "회수 금액"], "min": 0, "max": 1000000000000}
   ],
   "claims": [
     {"id": "roi.gain", "type": "Finding", "label": {"en": "gain", "ko": "순이익"}, "depends_on": ["roi.returned", "roi.invested"], "value": {"sub": [{"ref": "roi.returned"}, {"ref": "roi.invested"}]}},

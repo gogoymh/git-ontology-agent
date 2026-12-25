@@ -12,7 +12,7 @@
  ],
  "inputs": [
   {
-   "id": "hiring.headcount",
+   "id": "hiring.headcount", "units": ["명", "people"], "ways": ["heads"],
    "type": "Constraint",
    "label": {
     "en": "headcount",

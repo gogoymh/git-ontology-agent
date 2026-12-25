@@ -3,9 +3,9 @@
   "title": {"en": "Server cost", "ko": "서버 비용"},
   "triggers": ["server cost", "server costs", "hosting cost", "서버 비용", "서버비", "서버 요금"],
   "inputs": [
-    {"id": "servercost.servers", "type": "Constraint", "label": {"en": "servers", "ko": "서버 수"}, "default": 2, "parse": "number", "keywords": ["servers", "server count", "서버 수", "서버", "대"], "min": 0, "max": 10000000},
-    {"id": "servercost.price", "currency": "KRW", "type": "Constraint", "label": {"en": "monthly price of one", "ko": "대당 월 비용"}, "default": 100000, "parse": "number", "keywords": ["monthly price", "per server", "each", "대당 월 비용", "대당 월", "대당"], "min": 0, "max": 10000000000000},
-    {"id": "servercost.months", "type": "Constraint", "label": {"en": "months", "ko": "기간(개월)"}, "default": 12, "parse": "number", "keywords": ["months", "기간", "개월"], "min": 0, "max": 1200}
+    {"id": "servercost.servers", "units": ["대", "servers"], "type": "Constraint", "label": {"en": "servers", "ko": "서버 수"}, "default": 2, "parse": "number", "keywords": ["servers", "server count", "서버 수", "서버", "대"], "min": 0, "max": 10000000},
+    {"id": "servercost.price", "phrases": ["#짜리", "(월|매달|한 달에) #", "(대당|한 대에|한 대당|하나에) #", "# (a|per) month"], "currency": "KRW", "type": "Constraint", "label": {"en": "monthly price of one", "ko": "대당 월 비용"}, "default": 100000, "parse": "number", "keywords": ["monthly price", "per server", "each", "대당 월 비용", "대당 월", "대당"], "min": 0, "max": 10000000000000},
+    {"id": "servercost.months", "convert": {"년": [12, 1], "years": [12, 1], "year": [12, 1]}, "type": "Constraint", "label": {"en": "months", "ko": "기간(개월)"}, "default": 12, "parse": "number", "keywords": ["months", "기간", "개월"], "min": 0, "max": 1200}
   ],
   "claims": [
     {"id": "servercost.monthly", "type": "Finding", "label": {"en": "a month", "ko": "한 달 비용"}, "depends_on": ["servercost.servers", "servercost.price"], "value": {"round": {"mul": [{"ref": "servercost.servers"}, {"ref": "servercost.price"}]}}},

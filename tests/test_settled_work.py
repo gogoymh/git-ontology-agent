@@ -91,7 +91,7 @@ class EverySpec(Base):
                 problems.append(f"computed again: {sorted(redone)}")
             return problems
 
-        self.each(grade, [(s, i) for s in spec_skills("en") for i in s.inputs])
+        self.each(grade, [(s, i) for s in spec_skills("en") for i in s.inputs if "default" in i])
 
     def test_each_value_of_merged_work_is_told_from_main(self):
         def grade(skill):

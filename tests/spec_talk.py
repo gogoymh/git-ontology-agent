@@ -11,7 +11,7 @@ from goa.specskill import SpecSkill
 
 SPECS = {s["name"]: s for s in (json.loads(p.read_text(encoding="utf-8"))
                                 for p in sorted((Path(__file__).parent.parent / "goa" / "specs").glob("*.json")))}
-NUMBERS = [(name, item) for name, spec in SPECS.items() for item in spec["inputs"] if item["parse"] == "number"]
+NUMBERS = [(name, item) for name, spec in SPECS.items() for item in spec["inputs"] if item["parse"] == "number" and "default" in item]
 
 
 def skill(name, lang="ko"):

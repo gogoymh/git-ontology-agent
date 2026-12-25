@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 from . import i18n, inquiry, log, notes, settled
 from .patterns import lazy
 from .intake import Message, whole
-from .ontology import CONFIRMED, INVALID
+from .ontology import CONFIRMED, IN_PROGRESS, INVALID
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -141,10 +141,34 @@ def ask_value(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
                                                f"What should the {label} be?" + (f" It is {now} now." if now else "") + choice), job.ref, Waits=cid)
 
 
+_YES = lazy(r"^\W*(?:응|네|예|넵|넹|ㅇㅇ|맞아|맞아요|맞습니다|그래|그래요|어|yes|yep|yeah|yup|right|correct|that['’]s right)(?:[\s,]*(?:맞아|맞아요|맞습니다|그래|it is|that['’]s right))?[\s.!~]*$")
+
+
+def _held_value(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """A reply to work that waits for one value: "응" to the number it showed, or the value alone ("180")."""
+    waiting = [(x, state, [i["id"] for i in x.skill.inputs if state.get(i["id"]) is not None and state.get(i["id"]).status == IN_PROGRESS])
+               for x in a.open_tasks() if isinstance(x.skill, SpecSkill) for state in [a.repo.read_state(x.branch)]]
+    waiting = [w for w in waiting if w[2]]
+    m, yes = _AMOUNT.match(text.lower()), _YES.match(text.lower())
+    if len(waiting) != 1 or not (m or yes):
+        return None
+    task, state, ids = waiting[0]
+    if m and len(ids) > 1 and [c for c in task.skill.interpret(text, "probe", state, 0) if c.id in ids]:
+        return None   # its unit says which one it is
+    said = m.group("v") if m else state.get(ids[0]).source_ref
+    if len(ids) > 1 or not re.search(r"\d", said):
+        return None
+    job = inquiry.Job(task.skill, state, task.branch)
+    return _put(a, job, ids[0], said, text, n)
+
+
 def given_value(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """The value the last answer asked for."""
     if len(text) > 60:
         return None
+    held = _held_value(a, text, n)
+    if held is not None:
+        return held
     waits = notes.last(a).get("Waits", "")
     job = next((j for j in a._jobs() if waits and isinstance(j.skill, SpecSkill) and waits in j.skill._items), None)
     if job is None:
@@ -152,13 +176,18 @@ def given_value(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     skill, item = job.skill, job.skill._items[waits]
     m = _AMOUNT.match(text.lower())
     if item["parse"] == "number" and m:
-        label = skill.label(waits)
-        said = f"{label}: {m.group('v')}" if re.search(r"\(", label) else inquiry._Words(a.lang)(f"{i18n.josa(label, '을/를')} {m.group('v')}로 바꿔줘", f"change the {label} to {m.group('v')}")
-    elif item["parse"] != "number" and skill._read(item, text) is not None:
-        said = text
-    else:
-        return None
-    main = job.state
+        return _put(a, job, waits, m.group("v"), text, n)
+    if item["parse"] != "number" and skill._read(item, text) is not None:
+        return _put(a, job, waits, "", text, n)
+    return None
+
+
+def _put(a: "Agent", job: "inquiry.Job", waits: str, value: str, text: str, n: int) -> Optional[List["Answer"]]:
+    """`value` (or what `text` names) for the input `waits` of the work `job`, as a correction."""
+    skill, main, label = job.skill, job.state, job.skill.label(waits)
+    said = str(text)
+    if value:
+        said = f"{label}: {value}" if re.search(r"\(", label) else inquiry._Words(a.lang)(f"{i18n.josa(label, '을/를')} {value}로 바꿔줘", f"change the {label} to {value}")
     claims = [c for c in skill.interpret(said, "probe", main, 0) if c.id == waits]
     refused = [] if claims else skill.refused(said, main)
     if not claims and not refused:

@@ -3,8 +3,8 @@
   "title": {"en": "Capital gain", "ko": "양도 차익"},
   "triggers": ["capital gain", "capital gains", "양도 차익", "양도차익"],
   "inputs": [
-    {"id": "capitalgain.bought", "currency": "KRW", "type": "Constraint", "label": {"en": "acquisition price", "ko": "취득가"}, "default": 300000000, "parse": "number", "keywords": ["acquisition price", "acquisition", "buying price", "취득가", "취득 가격", "취득가액"], "min": 0, "max": 10000000000000},
-    {"id": "capitalgain.sold", "currency": "KRW", "type": "Constraint", "label": {"en": "transfer price", "ko": "양도가"}, "default": 400000000, "parse": "number", "keywords": ["transfer price", "sale price", "양도가", "양도 가격", "양도가액"], "min": 0, "max": 10000000000000},
+    {"id": "capitalgain.bought", "phrases": ["#에 (사서|사고|샀|산|취득)", "bought (it)? (at|for) #"], "currency": "KRW", "type": "Constraint", "label": {"en": "acquisition price", "ko": "취득가"}, "default": 300000000, "parse": "number", "keywords": ["acquisition price", "acquisition", "buying price", "취득가", "취득 가격", "취득가액"], "min": 0, "max": 10000000000000},
+    {"id": "capitalgain.sold", "phrases": ["#에 (팔|판|양도)", "sold (it)? (at|for) #"], "currency": "KRW", "type": "Constraint", "label": {"en": "transfer price", "ko": "양도가"}, "default": 400000000, "parse": "number", "keywords": ["transfer price", "sale price", "양도가", "양도 가격", "양도가액"], "min": 0, "max": 10000000000000},
     {"id": "capitalgain.costs", "currency": "KRW", "type": "Constraint", "label": {"en": "deductible costs", "ko": "필요경비"}, "default": 0, "parse": "number", "keywords": ["deductible costs", "costs", "expenses", "필요경비", "필요 경비", "경비"], "min": 0, "max": 10000000000000}
   ],
   "claims": [

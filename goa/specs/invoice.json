@@ -13,7 +13,7 @@
  ],
  "inputs": [
   {
-   "id": "invoice.qty",
+   "id": "invoice.qty", "units": ["대", "시간", "hours", "장", "권", "병", "잔", "벌", "켤레", "자루", "건", "식"],
    "type": "Constraint",
    "label": {
     "en": "quantity",
@@ -34,7 +34,7 @@
    "max": 1000000000
   },
   {
-   "id": "invoice.price",
+   "id": "invoice.price", "phrases": ["#짜리", "(개당|대당|장당|권당|건당|시간당|하나에|한 개에|한 대에|한 시간에) #", "# (won)? (an|per) hour", "# (won)? each"],
    "type": "Constraint",
    "label": {
     "en": "unit price",
@@ -86,6 +86,25 @@
    ],
    "min": 0,
    "max": 100
+  },
+  {
+   "id": "invoice.shipping",
+   "type": "Constraint",
+   "label": {
+    "en": "shipping",
+    "ko": "배송비"
+   },
+   "parse": "number",
+   "keywords": [
+    "shipping",
+    "delivery fee",
+    "배송비",
+    "택배비",
+    "운송비"
+   ],
+   "currency": "KRW",
+   "min": 0,
+   "max": 1000000000
   }
  ],
  "claims": [
@@ -188,7 +207,8 @@
    },
    "depends_on": [
     "invoice.net",
-    "invoice.tax"
+    "invoice.tax",
+    "invoice.shipping"
    ],
    "value": {
     "sum": [
@@ -197,6 +217,9 @@
      },
      {
       "ref": "invoice.tax"
+     },
+     {
+      "ref": "invoice.shipping"
      }
     ]
    }

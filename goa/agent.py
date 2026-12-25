@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, oauth, opening, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listfollow, listing, log, notes, oauth, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -1030,6 +1030,14 @@ class Agent:
         text = (relative.as_points if points else relative.as_ratio)(p["text"], doubt[0])
         return self._submit_one(text, p["n"])
 
+    def _change_and_show(self, look: "orders.Shown", text: str, n: int) -> List[Answer]:
+        """"수량 30개로 바꿔주고 표로 보여줘": the change first, then what it leads to, worked out in memory from its branch."""
+        out = self._submit_one(Message(look.change, whole(text), getattr(text, "redacted", False)), n)
+        jobs = [inquiry.Job(j.skill, inquiry._finish(j.skill, j.state.copy()), j.ref) if j.ref != "main" and isinstance(j.skill, SpecSkill) else j for j in self._jobs()]
+        changed = [j for j in jobs if j.ref == f"req/{n}"] or jobs
+        shown = tables.answer(look.look, changed[:1], self.skills, self.lang) or listfollow.chart(look.look, changed[0], self.lang)
+        return out + (notes.tell(self, look.look, n, shown.kind, shown.text, shown.ref) if shown is not None else [])
+
     def _submit_one(self, text: str, n: int = 0) -> List[Answer]:
         """Handle one message as the request `n`, a new one by default."""
         if not n:
@@ -1052,6 +1060,9 @@ class Agent:
         told = dialog.kept(self, text, n)
         if told is not None:
             return told
+        look = orders.shown(text) if self.offline else orders.Shown("", "")
+        if look.look and self._jobs():
+            return self._change_and_show(look, text, n)
         if self.offline:
             told = dialog.answer(self, text, n)
             if told is not None:
@@ -1525,7 +1536,7 @@ class Agent:
     def _route(self, text: str, beside: Sequence[Task] = ()) -> Skill:
         """The skill that does `text`. Work of its own `beside` open requests goes to another skill when one owns it."""
         busy = {t.skill.name for t in beside}
-        owning = [s for s in self.skills if s.owns(text)]
+        owning = [*settled.owners(self.skills, text), *(s for s in self.skills if s.fallback and s.owns(text))]
         return next((s for s in owning if not s.fallback and s.name not in busy), owning[0] if owning else self.skills[-1])
 
     def _begin(self, text: str, n: int, independent: bool) -> List[Answer]:
@@ -1663,6 +1674,8 @@ class Agent:
             }
             if self._last_start_text:
                 facts["previous_interim"] = self._last_start_text
+            if isinstance(skill, SpecSkill) and not made:
+                self._notices += skill.conversions(text)
             ack = self._say("interim", facts, task, task.req, "k3" if independent else "", 1.0)
             self._last_start_text = ack.text
             state = self.repo.read_state(task.branch)

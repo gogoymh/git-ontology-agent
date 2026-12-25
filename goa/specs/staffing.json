@@ -5,7 +5,7 @@
   "inputs": [
     {"id": "staffing.work", "counts": ["시간", "hours", "hour"], "type": "Constraint", "label": {"en": "work (hours)", "ko": "작업량(시간)"}, "default": 120, "parse": "number", "keywords": ["work", "workload", "작업량", "총 작업"], "min": 0, "max": 1000000000},
     {"id": "staffing.per_day", "counts": ["시간", "hours", "hour"], "type": "Constraint", "label": {"en": "hours a day", "ko": "하루 작업 시간"}, "default": 8, "parse": "number", "keywords": ["a day", "per day", "daily", "하루", "일일"], "min": 0.5, "max": 24},
-    {"id": "staffing.people", "type": "Constraint", "label": {"en": "people", "ko": "인원"}, "default": 3, "parse": "number", "keywords": ["people", "workers", "명", "인원", "인력"], "min": 1, "max": 1000000}
+    {"id": "staffing.people", "units": ["명", "people"], "ways": ["heads"], "type": "Constraint", "label": {"en": "people", "ko": "인원"}, "default": 3, "parse": "number", "keywords": ["people", "workers", "명", "인원", "인력"], "min": 1, "max": 1000000}
   ],
   "claims": [
     {"id": "staffing.capacity", "type": "Finding", "label": {"en": "hours a day in all", "ko": "하루 처리 시간"}, "depends_on": ["staffing.per_day", "staffing.people"], "value": {"mul": [{"ref": "staffing.per_day"}, {"ref": "staffing.people"}]}},

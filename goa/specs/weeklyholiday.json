@@ -4,7 +4,7 @@
   "triggers": ["weekly holiday pay", "weekly holiday allowance", "주휴수당", "주휴 수당"],
   "inputs": [
     {"id": "weeklyholiday.wage", "currency": "KRW", "type": "Constraint", "label": {"en": "hourly wage", "ko": "시급"}, "default": 10000, "parse": "number", "keywords": ["hourly wage", "hourly pay", "wage", "시급"], "min": 0, "max": 10000000000000},
-    {"id": "weeklyholiday.hours", "type": "Constraint", "label": {"en": "hours a week", "ko": "주 근로 시간"}, "default": 40, "parse": "number", "keywords": ["hours a week", "weekly hours", "hours", "주 근로 시간", "근로 시간", "근무 시간", "주", "시간"], "min": 0, "max": 168}
+    {"id": "weeklyholiday.hours", "ways": ["by_week"], "type": "Constraint", "label": {"en": "hours a week", "ko": "주 근로 시간"}, "default": 40, "parse": "number", "keywords": ["hours a week", "weekly hours", "hours", "주 근로 시간", "근로 시간", "근무 시간", "주", "시간"], "min": 0, "max": 168}
   ],
   "claims": [
     {"id": "weeklyholiday.counted", "type": "Finding", "label": {"en": "hours counted", "ko": "인정 시간"}, "depends_on": ["weeklyholiday.hours"], "value": {"if": [{"lte": [{"ref": "weeklyholiday.hours"}, 14.999]}, 0, {"min": [{"ref": "weeklyholiday.hours"}, 40]}]}},

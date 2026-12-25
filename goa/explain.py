@@ -92,6 +92,8 @@ def rule(skill: Skill, state: State, cid: str, ko: bool) -> str:
     e = skill.work[cid]["value"]
     if isinstance(e, dict) and "ref" in e:
         return ""
+    if isinstance(e, dict) and isinstance(e.get("sum"), list):   # an input nobody gave, and that has no default, is no part of it
+        e = {"sum": [x for x in e["sum"] if not (isinstance(x, dict) and "ref" in x and state.get(x["ref"]) is None)]}
     words = write(e, named, ko)
     value = state.get(cid).value
     if not words or not isinstance(value, (int, float)):
