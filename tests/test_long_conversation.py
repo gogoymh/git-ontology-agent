@@ -8,23 +8,23 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUN = """import gc, json, sys, time, tracemalloc
+RUN = """import gc, json, os, subprocess, sys, time
 from goa.agent import Agent
 a = Agent(sys.argv[1], lang="ko")
 a.submit("견적서: 수량 20개, 단가 15000원"); a.run()
 took, held = [], {}
-tracemalloc.start()
 for i in range(1, 301):
     t = time.process_time()
     a.submit(f"수량을 {20 + i % 50}개로 바꿔줘"); a.run()
     took.append(time.process_time() - t)
     if i in (20, 300):
-        gc.collect(); held[i] = tracemalloc.get_traced_memory()[0]
+        gc.collect(); held[i] = int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())]))
 v = {c.id: c.value for c in a.repo.read_state("main")}
-print(json.dumps({"mb": (held[300] - held[20]) / 2 ** 20, "first": sorted(took[:30])[15], "last": sorted(took[-30:])[15], "total": v["invoice.total"]}))
+print(json.dumps({"mb": (held[300] - held[20]) / 1024, "first": sorted(took[:30])[15], "last": sorted(took[-30:])[15], "total": v["invoice.total"]}))
 """
 
 
+@unittest.skipIf(os.name == "nt", "ps tells the memory")
 class Long(unittest.TestCase):
     def test_three_hundred_corrections(self):
         folder = tempfile.TemporaryDirectory(prefix="goa-long-")
