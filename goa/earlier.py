@@ -213,7 +213,9 @@ def total(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Seq
             cid = _asked(_no_sum_words(t), p.skill, inquiry._finish(p.skill, p.state.copy()))
             c = inquiry._finish(p.skill, p.state.copy()).get(cid) if cid else None
             if c is None or c.status != CONFIRMED or not inquiry._number(c.value):
-                return None
+                names = ", ".join(dict.fromkeys(x.label for x in inquiry._finish(p.skill, p.state.copy())
+                                                if x.id in p.skill.produces and inquiry._number(x.value)))
+                return say(f"어느 값을 더할지 알 수 없습니다. {names} 가운데 하나를 말씀해 주세요.", f"I can't tell which value to add up. Name one of these: {names}."), "main"
             rows.append((f"{i18n.ordinal(order, 'ko' if ko else 'en')} {c.label}", c.value))
     elif len(own) > 1:
         held = {s.name for s in settled.jobs(skills, main)}
@@ -242,12 +244,25 @@ def _no_sum_words(t: str) -> str:
 
 def _asked(t: str, skill: Skill, state: State) -> str:
     """The value of `skill` a sentence names, else what its work ends in."""
+    title = skill.title_on("", state).lower()
+    if "@" in skill.name:  # without "첫 번째" or "first"
+        title = re.sub(r"^\S+ 번째 |^\S+ (?=[a-z])", "", title)
+    for name in sorted({title, *getattr(skill, "triggers", ())}, key=len, reverse=True):
+        t = t.replace(name, " " * len(name))  # "페인트 작업" is the work, not its "작업 일수"
     said = [s.cid for s in inquiry._spoken(t, skill, state) if inquiry._number(state.get(s.cid).value)]
     said = [c for c in said if c in skill.produces] or said
     if said:
         return said[0]
     ends = [cid for cid in skill.produces if state.get(cid) is not None and state.get(cid).type == DECISION and inquiry._number(state.get(cid).value)]
     return ends[-1] if ends else ""
+
+
+def asked(t: str, job: "inquiry.Job") -> Optional[Tuple[str, Any]]:
+    """(label, value) of what a question names in `job`, worked out from the conditions it has so far."""
+    state = inquiry._finish(job.skill, job.state.copy())
+    cid = _asked(t, job.skill, state)
+    c = state.get(cid) if cid else None
+    return (c.label, c.value) if c is not None and c.value is not None else None
 
 
 def apart(starts: bool, corrects: bool, skill: Skill, base: State, main: State, branch: State, repo: Any) -> Tuple[State, State, State, Optional[int]]:

@@ -6,6 +6,7 @@ rate, is used when the message says it and asked for when it does not; what is a
 from __future__ import annotations
 
 import datetime
+import functools
 import re
 from fractions import Fraction
 from typing import Any, Callable, List, NamedTuple, Optional, Tuple
@@ -49,9 +50,9 @@ def _amt(text: str) -> Fraction:
 
 def _won(text: str) -> Tuple[str, str]:
     """The money word an answer repeats after its amount."""
-    if re.search(r"원|₩|won|krw", text):
+    if _re(r"원|₩|won|krw").search(text):
         return "원", " won"
-    if re.search(r"\$|달러|dollar|usd", text):
+    if _re(r"\$|달러|dollar|usd").search(text):
         return "달러", " dollars"
     return "", ""
 
@@ -63,8 +64,14 @@ def _result(t: str, value: Fraction, how_ko: str = "", how_en: str = "") -> Answ
     return Answer(f"{_n(value)}{ko}입니다.{tail_ko}", f"That is {_n(value)}{en}.{tail_en}")
 
 
+@functools.lru_cache(maxsize=256)
+def _re(pattern: str) -> "re.Pattern[str]":
+    """`pattern`, compiled once: the readers have more of them than the 512 `re` keeps for the whole program."""
+    return re.compile(pattern)
+
+
 def _full(pattern: str, t: str) -> Optional["re.Match[str]"]:
-    return re.fullmatch(pattern, t)
+    return _re(pattern).fullmatch(t)
 
 
 # --- the readers ---------------------------------------------------------------------------------------------------------
@@ -127,7 +134,7 @@ def _percent(t: str) -> Optional[Answer]:
         return Answer(f"{_n(share)}%입니다.", f"That is {_n(share)}%.")
     m = _full(rf"({_A}){_W}\s*에서\s*({_A}){_W}\s*(?:으로|로|원으로)\s*(?:오르|올랐|내리|내렸|늘|줄|바뀌|바뀐|변하|증가|감소|떨어)[가-힣]*,?\s*(?:면 )?몇\s?(?:%|퍼센트|프로)[가-힣 ]*", t) \
         or _full(rf"(?:what (?:is )?(?:the )?(?:%|percent(?:age)?) (?:change|increase|decrease) (?:is )?)?from [₩$]?({_A}){_W} to [₩$]?({_A}){_W}(?: (?:in|as a) percent(?:age)?)?", t)
-    if m and (re.search(r"[가-힣]", t) or "percent" in t or "%" in t):
+    if m and (_re(r"[가-힣]").search(t) or "percent" in t or "%" in t):
         a, b = _amt(m.group(1)), _amt(m.group(2))
         change = (b - a) / a * 100
         return Answer(f"{_n(abs(change))}% {'올랐' if change >= 0 else '내렸'}습니다. {_n(a)}에서 {_n(b)}이 되면 차이는 {_n(abs(b - a))}입니다.",
@@ -161,7 +168,7 @@ def _average(t: str) -> Optional[Answer]:
         return None
     a, b = m.groups()
     kind, said = (a, b) if a in ("average", "mean", "sum", "total") else (b, a)
-    nums = [_amt(x.group()) for x in re.finditer(_A, re.sub(r"(?<=\d),(?=\s|\d{1,2}(?!\d)|\d{4})", " ; ", said))]
+    nums = [_amt(x.group()) for x in re.finditer(_A, _re(r"(?<=\d),(?=\s|\d{1,2}(?!\d)|\d{4})").sub(" ; ", said))]
     out = sum(nums) / (len(nums) if kind in ("평균", "average", "mean") else 1)
     return Answer(f"{i18n.josa(kind, '은/는')} {_n(out)}입니다.", f"The {kind} is {_n(out)}.")
 
@@ -172,9 +179,9 @@ def _rates(t: str) -> Optional[Answer]:
     if m:
         value = _amt(m.group(1)) * _amt(m.group(2))
         return Answer(f"{_n(value)}원입니다.", f"That is {_n(value)} won.")
-    if re.search(r"\broas\b|로아스|광고 ?수익률", t):
-        spent = re.search(rf"(?:광고비?|비용|집행|ad spend|spent|spend|spending|cost)\D{{0,12}}?({_A})", t) or re.search(rf"({_A}){_W} (?:on ads|in ads|ad spend)", t)
-        earned = re.search(rf"(?:매출|수익|벌|revenue|sales|earned|made)\D{{0,12}}?({_A})", t)
+    if _re(r"\broas\b|로아스|광고 ?수익률").search(t):
+        spent = _re(rf"(?:광고비?|비용|집행|ad spend|spent|spend|spending|cost)\D{{0,12}}?({_A})").search(t) or _re(rf"({_A}){_W} (?:on ads|in ads|ad spend)").search(t)
+        earned = _re(rf"(?:매출|수익|벌|revenue|sales|earned|made)\D{{0,12}}?({_A})").search(t)
         if spent and earned and len(re.findall(_A, t)) == 2:
             value = _amt(earned.group(1)) / _amt(spent.group(1)) * 100
             return Answer(f"ROAS는 {_n(value)}%입니다. 매출을 광고비로 나눈 값입니다.", f"The ROAS is {_n(value)}%: revenue over ad spend.")
@@ -188,15 +195,15 @@ _EN_MONEY = {"달러": "dollars", "유로": "euros", "엔": "yen", "위안": "yu
 
 
 def _exchange(t: str) -> Optional[Answer]:
-    rate = re.search(rf"(?:환율(?:은|이|을)?|(?:exchange )?rate(?: is| of)?|at)\s*(?:1\s?{_CUR}(?:에|당|는|=)?\s*)?[₩$]?({_A})\s?(?:원|won|krw)?(?:이면|일 ?때|으로|이야|로|per [a-z]+)?", t)
+    rate = _re(rf"(?:환율(?:은|이|을)?|(?:exchange )?rate(?: is| of)?|at)\s*(?:1\s?{_CUR}(?:에|당|는|=)?\s*)?[₩$]?({_A})\s?(?:원|won|krw)?(?:이면|일 ?때|으로|이야|로|per [a-z]+)?").search(t)
     left = (t[:rate.start()] + " " + t[rate.end():]).strip(" ,.?") if rate else t.strip(" ,.?")
     m = _full(rf"({_A})\s?{_CUR}(?:은|는|이|가|을|를)?\s*(?:한국 ?돈으로 ?|원화로 ?)?(?:몇|얼마|how many)?\s*{_CUR}?(?:이야|야|이지|지|인가요|예요|이에요|로|으로|얼마야|얼마)?(?:\s*(?:얼마야|바꾸면 ?얼마야|환산해 ?줘|이야))?", left) \
         or _full(rf"(?:how much is|what is|convert)\s*\$?({_A})\s?{_CUR}? (?:in|to|into) {_CUR}", left)
     if not m or not m.group(2) and "$" not in t:
         return None
-    a = _MONEY[re.sub(r"(?<=[a-z])s$", "", m.group(2))] if m.group(2) else "달러"
-    b = _MONEY[re.sub(r"(?<=[a-z])s$", "", m.group(3))] if m.group(3) else ""
-    if not b and (a == "원" or not re.search(r"얼마|환산|한국 ?돈|원화", t)):
+    a = _MONEY[_re(r"(?<=[a-z])s$").sub("", m.group(2))] if m.group(2) else "달러"
+    b = _MONEY[_re(r"(?<=[a-z])s$").sub("", m.group(3))] if m.group(3) else ""
+    if not b and (a == "원" or not _re(r"얼마|환산|한국 ?돈|원화").search(t)):
         return None
     b = b or "원"
     if a == b or "원" not in (a, b):
@@ -236,8 +243,8 @@ _U = "(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + ")"
 
 def _units(t: str) -> Optional[Answer]:
     m = _full(rf"(?:섭씨|화씨)?\s*(-?{_A})\s?(?:도|°|degrees?)?\s?(?:c|f|℃|℉|celsius|fahrenheit)?(?:는|은|를|을)?\s*(?:섭씨|화씨|in |to )?.{{0,24}}", t)
-    if m and re.search(r"섭씨|화씨|celsius|fahrenheit|℃|℉", t):
-        first = re.search(r"섭씨|celsius|℃|화씨|fahrenheit|℉", t)
+    if m and _re(r"섭씨|화씨|celsius|fahrenheit|℃|℉").search(t):
+        first = _re(r"섭씨|celsius|℃|화씨|fahrenheit|℉").search(t)
         x = _amt(m.group(1).lstrip("-")) * (-1 if m.group(1).startswith("-") else 1)
         if first and first.group() in ("섭씨", "celsius", "℃"):
             return Answer(f"화씨 {_n(x * 9 / 5 + 32)}도입니다.", f"That is {_n(x * 9 / 5 + 32)} °F.")
@@ -301,12 +308,12 @@ _ASKS = re.compile(r"[?？=]\s*$|얼마|몇|계산|구해|\b(?:what|how much|cal
 def _plain(t: str) -> Optional[Answer]:
     """"(3 + 4) * 12 계산해줘", "1000 나누기 8은?": one expression and nothing else."""
     asks = bool(_ASKS.search(t))
-    said = re.sub(rf"^(?:{_HEAD_EN})", "", t.rstrip("? "))
-    said = re.sub(r"^계산\s*(?:해\s*(?:줘|봐))?\s*:?\s*", "", said)
+    said = _re(rf"^(?:{_HEAD_EN})").sub("", t.rstrip("? "))
+    said = _re(r"^계산\s*(?:해\s*(?:줘|봐))?\s*:?\s*").sub("", said)
     said = re.sub(_TAIL_KO + r"$", "", said).strip(" =:")
-    if not said or not re.search(r"[-+*/×÷−xX]|곱하기|더하기|빼기|나누기|\b(?:times|plus|minus|divided|multiplied|over)\b", said):
+    if not said or not _re(r"[-+*/×÷−xX]|곱하기|더하기|빼기|나누기|\b(?:times|plus|minus|divided|multiplied|over)\b").search(said):
         return None
-    if not asks and re.search(r"[A-Za-z가-힣]", arith.spelled(said)):
+    if not asks and _re(r"[A-Za-z가-힣]").search(arith.spelled(said)):
         return None
     if re.fullmatch(r"[\d\s./-]+", said) and re.fullmatch(r"\d+(?:[-./]\d+)+", said) and not asks:
         return None  # "010-1234-5678", "2026/12/25"
@@ -336,10 +343,10 @@ _READERS: List[Callable[[str], Optional[Answer]]] = [_dates, _exchange, _units, 
 def answer(text: str, lang: str) -> Optional[str]:
     """The answer to a sum said in full, a sentence that says what is missing, or None when `text` is something else."""
     t = " ".join(text.lower().split()).strip().rstrip("?？.! ")
-    if not t or len(text) > MAX_CHARS or not re.search(r"\d|오늘|today", t):
+    if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|today").search(t):
         return None
     ko = i18n.template_lang(lang) == "ko"
-    asked = t + ("?" if re.search(r"[?？]", text) else "")
+    asked = t + ("?" if _re(r"[?？]").search(text) else "")
     for read in _READERS:
         try:
             got = read(asked if read is _plain else t)

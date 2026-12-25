@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from . import calculator, earlier, history, i18n, inquiry, log, negation, ownformula, settled, smalltalk, tables
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
+from .skills import TripSkill
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -40,7 +41,20 @@ def _known(a: "Agent") -> Dict[str, Tuple[str, Any]]:
             for name in names:
                 if name and len(name) > 1:
                     out.setdefault(name.lower(), (c.label or c.id, shown))
+            tail = c.id.rpartition(".")[2]
+            if c.id.startswith("trip.") and c.label.lower().endswith(" " + tail):  # "the city" is the trip city
+                out.setdefault(tail, (c.label, shown))
     return out
+
+
+def _would_change(a: "Agent", text: str) -> bool:
+    """Whether some work there is would read a new value out of `text` ("대구로 바꾸지 마" names a city). No model is asked:
+    the trip is read by its own offline reader."""
+    states = [a.repo.read_state(ref) for ref in [*(t.branch for t in a.open_tasks()), "main"]]
+    readers = [s for s in a.skills if not s.fallback]
+    if any(state.get(c.id) is not None for s in readers for state in states for c in s.interpret(text, "probe", state, 0)):
+        return True
+    return any(TripSkill(a.lang).interpret(text, "probe", state, 0) for state in states if state.get("trip.city") is not None)
 
 
 def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
@@ -59,8 +73,8 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     got = negation.read(text, names)
     if got.kind == negation.EDIT:
         said = " ".join(got.kept).lower()
-        if not offline or got.kept and not any(settled._at(n, said) for n in names) and not known:
-            return text, None  # a model reads the sentence itself
+        if (not offline or not known) and got.kept and not any(settled._at(n, said) for n in names) and not _would_change(a, said):
+            return text, None  # "refactor it but don't touch the tests": a condition of the work, not a value there is
         _log.info("read without what must stay: %r", got.text)
         return Message(got.text, whole(text), getattr(text, "redacted", False)), None
     if got.kind not in (negation.KEEP, negation.UNSURE):
@@ -72,7 +86,7 @@ def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
         if span is not None:
             hit.setdefault(known[name][0], known[name][1])
             t = t[:span[0]] + " " * (span[1] - span[0]) + t[span[1]:]
-    if not hit and not (offline and known):
+    if not hit and not (known and (offline or not a.open_tasks() or _would_change(a, text))):
         return text, None  # nothing there is that it could be about
     a.n += 1
     say = inquiry._Words(a.lang)
@@ -148,21 +162,27 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     title = p.job.skill.title_on("", main)
     change = bool(settled.CHANGE.search(t)) and not inquiry.supposes(t)
     if not p.job.ref:
-        if not change:
+        if not change and not any(x.skill.name == p.job.skill.name for x in a.open_tasks()):
             return None  # `inquiry` says how many there are
         if not p.text:
             return _tell(a, text, n, "which", say(f"{title}은 마지막 것만 고칠 수 있습니다. 바꾼 것은 없습니다. 순서를 빼고 말씀하시면 마지막 것을 바꿉니다.",
                                                   f"Only the last {title} can be changed, so nothing was. Leave out which one to change that."))
         return _tell(a, text, n, "which", say(f"{title} 작업은 {p.text}건이라 말씀하신 작업이 없습니다. 바꾼 것은 없습니다.",
-                                              f"There are {p.text} pieces of that work ({title}), so I can't find the one you mean. Nothing was changed."))
+                                              f"There are {p.text} pieces of that work ({title}), so I can't find the one you mean. Nothing was changed.") if change else say(
+            f"{title} 작업은 {p.text}건이라 말씀하신 작업이 없습니다.", f"There are {p.text} pieces of that work ({title}), so I can't find the one you mean."))
     left = Message(p.text, whole(text), getattr(text, "redacted", False))
     if not change:
-        if not (inquiry.supposes(t) or inquiry._WHY.search(t) or inquiry._COMPARE.search(t) or tables._TABLE.search(t) or tables._CSV.search(t) or tables._IMPACT.search(t)):
+        beside = any(x.skill.name == p.job.skill.name.partition("@")[0] for x in a.open_tasks())  # `inquiry` counts finished work only
+        if not (beside or inquiry.supposes(t) or inquiry._WHY.search(t) or inquiry._COMPARE.search(t) or tables._TABLE.search(t) or tables._CSV.search(t) or tables._IMPACT.search(t)):
             return None
         job = inquiry.Job(p.job.skill, p.job.state, p.job.ref)
         got = tables.answer(p.text, [job], [job.skill], a.lang) or inquiry.answer(p.text, [job], [job.skill], a.repo, a.lang)
         nth = i18n.ordinal(p.order, "ko" if say.ko else "en")
         lead = "" if "@" in job.skill.name else say(f"{nth} {title}: ", f"The {nth} {title}: ")
+        if got is None and beside:
+            value = earlier.asked(t, job)
+            got = value and inquiry.Reply("value", say(f"{value[0]} {_shown(value[1])}입니다. 작업이 끝나지 않아 지금 조건으로 계산한 값입니다.",
+                                                       f"{value[0]} {_shown(value[1])}, worked out from the conditions so far: the work is not done."), job.ref)
         return _tell(a, text, n, got.kind, lead + got.text, got.ref) if got else None
     task = next((x for x in a.open_tasks() if x.branch == p.job.ref), None)
     if task is not None:

@@ -29,7 +29,7 @@ _BARE_CHANGE = re.compile(r"^\W*(?:(?:make|set|change|turn) (?:it|that|them) (?:
 _CHANGES_IT = re.compile(r"바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|\b(?:change|update|correct|switch)\b")
 # One more piece of the same kind of work, not a change to the one there is ("별도로 새 견적서도 하나").
 _ANOTHER = r"별도(?:로|의)|따로|하나 ?더|또 ?하나|\banother\b|\bseparate(?:ly)?\b|\ba second\b"
-_NEW = r"(?:새|새로운|\bnew|\badditional)\s*(?:[^\s,.]+\s+)?"
+_NEW = r"(?:새|새로운|\bnew|\badditional)\s+"
 # Words that point back at the work in progress ("R1", "지금 하는 것").
 _REFERS = re.compile(REQUEST_ID + r"|(?:지금|현재) ?(?:하는|하던|진행하는|진행 ?중인)|하던 ?(?:거|것|일|작업)|진행 ?중인"
                      r"|현재 ?(?:요청|작업)|\b(?:current|open|ongoing|this) (?:one|request|task|work)\b|\bin progress\b")
@@ -66,7 +66,7 @@ def another(text: str, skill: Skill) -> bool:
     t = text.lower()
     if re.search(_ANOTHER, t):
         return True
-    return any(skill.owns(t[m.end():m.end() + 24]) for m in re.finditer(_NEW, t))
+    return any(skill.owns(" ".join(t[m.end():m.end() + 60].split()[:2])) for m in re.finditer(_NEW, t))
 
 
 def owners(skills: Iterable[Skill], text: str) -> List[Skill]:
