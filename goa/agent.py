@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from . import i18n, inquiry, log, oauth, recent, relative, settled, tuning, verify
+from . import dialog, i18n, inquiry, log, oauth, ownformula, recent, relative, settled, smalltalk, tuning, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .codegraph import ProjectAnalyzer, TraceabilityGraph
@@ -32,7 +32,7 @@ from .review import IndependentReviewer, PerfAnalyzer, compare_images
 from .runtime import ArtifactCache, CostTracker, ModelRouter, ParallelScheduler, UserModelPolicy
 from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancelled_context,
                      redact_claim_secrets, redact_secrets, scan_secrets)
-from . import gitstore
+from . import earlier as shelf, gitstore
 from .gitstore import Repo
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
@@ -157,6 +157,7 @@ class Agent:
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
         for s in self.skills:
             s.conversation = self.conversation
+        self._shelf = ownformula.Shelf(self.skills, self.lang)
         self.responder = Responder(self.llm, self.lang)
         self.tasks: List[Task] = []
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
@@ -206,6 +207,8 @@ class Agent:
         with self.repo.reading():
             self.repo.ensure_main(DEFAULT_POLICY)
             self.policy = _policy(self._read_policy())
+            self._relink([self.repo.read_state(b) for b in self.repo.branches("req/")
+                          if self.llm.offline and self.repo.merge_base("main", b) != self.repo.rev(b)])
             self._restore()
             answered = self._answers_log()
             main = self.repo.read_state("main")
@@ -658,7 +661,11 @@ class Agent:
             if self.pending:
                 aside = self._aside(text)
                 return aside if aside is not None else self._clarified(text)
-            clauses = self.split_intents(text)
+            self._relink()
+            text, kept = dialog.forbidden(self, text)
+            if kept is not None:
+                return kept
+            clauses = [text] if isinstance(text, Message) and str(text) not in text.whole else self.split_intents(text)
             if len(clauses) == 1:
                 return self._submit_one(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
@@ -674,14 +681,25 @@ class Agent:
         ko, out = i18n.template_lang(self.lang) == "ko", []
         if taken.redacted:
             _log.warning("a message held a key: it was masked before anything was stored")
-            out.append("메시지에 든 비밀키는 가리고 저장하지 않았습니다." if ko
-                       else "Your message held a secret key; I masked it and did not store it.")
+            out.append("메시지에 든 비밀키나 개인정보는 가리고 저장하지 않았습니다." if ko
+                       else "Your message held a secret key or a personal number; I masked it and did not store it.")
         if taken.cut and self.llm.offline:
             n = i18n.number(READ_CHARS)
             _log.info("a message of %d characters is read up to %s", len(whole(taken.text)), n)
             out.append(f"메시지가 길어 앞 {n}자까지만 읽고 처리했습니다. 원문은 모두 보관했습니다." if ko
                        else f"Your message is long, so I read only its first {n} characters. All of it is kept.")
         return out
+
+    def _relink(self, more: Sequence[State] = ()) -> None:
+        """Read the formulas this conversation made back from its states: a skill whose values they use computes them."""
+        if not self.llm.offline:
+            return
+        open_ = self.open_tasks()
+        self.skills = self._shelf.update([self.repo.read_state("main"), *(self.repo.read_state(t.branch) for t in open_), *more])
+        for t in open_:
+            now = next((s for s in self.skills if s.name == t.skill.name), None)
+            if now is not None and isinstance(now, SpecSkill):
+                t.skill = now
 
     def _jobs(self) -> List["inquiry.Job"]:
         """The work a question or a relative change can be about: open work first, then what main holds."""
@@ -715,15 +733,26 @@ class Agent:
         if last.branch == "main":
             return self._correct_main(settled.Reading(last.skill, back, []), text, n, bool(open_), last)
         task = next(t for t in open_ if t.branch == last.branch)
+        return self._correct_open(task, back, text, n, {"Undoes": last.request}, last)
+
+    def _correct_open(self, task: Task, back: List[Claim], text: str, n: int, trailers: Dict[str, str],
+                      undo: Optional["inquiry.Correction"] = None, relation: str = "k2") -> List[Answer]:
+        """Put `back` on the branch of an open request as a correction of its own (or a supplement, k1)."""
+        req = f"req.{n}"
         state = self.repo.read_state(task.branch)
         self.clock += 1
         state.put(Claim(req, REQUEST, whole(text), req, label=_short(text), at=self.clock))
         task.requests.append(req)
         claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in back]
+        for c in claims:  # a value given at last for an input that had none is added, not corrected
+            old = state.get(c.id)
+            if old is not None and old.status == IN_PROGRESS and old.value is None:
+                del state.claims[c.id]
+        state.claims.pop("progress.held", None)
         facts = self._commit_correction(task, state, claims, text, {
-            "Request": req, "Relation": "k2 correction", "Branch": task.branch, "Base": self.repo.short(task.base),
-            "Decision-Model": self.decision.name, "Undoes": last.request}, last)
-        return [self._say("interim", facts, task, req, "k2", 1.0)]
+            "Request": req, "Relation": f"{relation} {NAMES[relation]}", "Branch": task.branch, "Base": self.repo.short(task.base),
+            "Decision-Model": self.decision.name, **trailers}, undo)
+        return [self._say("interim", facts, task, req, relation, 1.0)]
 
     def _ask_apart(self, text: str, n: int) -> Optional[List[Answer]]:
         """Ask for one message per job when the values of two are told in one sentence; None when they are not."""
@@ -804,6 +833,9 @@ class Agent:
             if chosen is not None:
                 return chosen
         if self.llm.offline:
+            told = dialog.answer(self, text, n)
+            if told is not None:
+                return told
             if inquiry.undo_asked(text):
                 return self._undo(text, n)
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
@@ -854,6 +886,7 @@ class Agent:
     def _tick(self, recheck: bool) -> List[Answer]:
         with self.lock:
             self._progressed = False
+            self._relink()
             gen = self._gen
             open_ = self.open_tasks()
             if not open_:
@@ -1255,11 +1288,12 @@ class Agent:
         return [ask]
 
     def _correct_main(self, found: "settled.Reading", text: str, n: int, independent: bool,
-                      undo: Optional["inquiry.Correction"] = None) -> List[Answer]:
+                      undo: Optional["inquiry.Correction"] = None, state: Optional[State] = None,
+                      redoes: str = "") -> List[Answer]:
         """Correct inputs of work already on main: a new req/<n> takes them, invalidates only their `depends_on`
-        closure, and merges back once that is computed again."""
+        closure, and merges back once that is computed again. `state` is main with an earlier piece of work put on it."""
         skill, req = found.skill, f"req.{n}"
-        state = self.repo.read_state("main")
+        state = state if state is not None else self.repo.read_state("main")
         if undo is None and all(state.restated(c) for c in found.claims):  # nothing changes, so nothing is opened
             facts = {"kind": "correction", "changed": [], "refused": found.refused,
                      "unchanged": [(state.get(c.id).label or c.id, state.get(c.id).value) for c in found.claims]}
@@ -1276,7 +1310,7 @@ class Agent:
                 "Request": req, "Relation": "k3 independent" if independent else "k2 correction",
                 "Branch": task.branch, "Base": self.repo.short(base), "Decision-Model": self.decision.name,
                 "Corrects": ", ".join(c.id for c in claims) if undo is None else ", ".join(cid for cid, _ in undo.before),
-                "Skill": skill.name, "Undoes": undo.request if undo else ""}, undo)
+                "Skill": skill.name, "Undoes": undo.request if undo else "", "Redoes": redoes}, undo)
         except BaseException as e:
             _log.error("req.%d: correcting main failed, closing %s: %s", n, task.branch, e)
             self._fail(task, " ".join(str(e).split()) or type(e).__name__)
@@ -1315,6 +1349,7 @@ class Agent:
             still = [t.title for t in self.open_tasks()]
             if isinstance(skill, UnownedSkill):
                 _log.info("req.%d: no offline skill owns it", n)
+                self._notices.append(smalltalk.hint(text, self.skills, self.lang))
             start_facts = skill.start_facts(text)
             facts: Dict[str, Any] = {
                 "kind": "start",
@@ -1329,6 +1364,13 @@ class Agent:
             ack = self._say("interim", facts, task, task.req, "k3" if independent else "", 1.0)
             self._last_start_text = ack.text
             state = self.repo.read_state(task.branch)
+            if isinstance(skill, SpecSkill):  # another piece of that work: the one main holds stays there, under ids of its own
+                held = settled.jobs([skill], state)
+                before = shelf.current(skill, state, self.repo) if held else 0
+                kept = shelf.shelve(state, skill, before) if before else []
+                if kept and settled.another(text, skill):  # a new one starts from the defaults, not from the last one
+                    for cid in kept:
+                        del state.claims[cid]
             # asked again: the result an earlier request left on main is not this request's answer, so it is redone
             stale = [c.id for c in state if c.id in skill.produces and c.status != INVALID]
             for cid in stale:
@@ -1336,7 +1378,8 @@ class Agent:
             if stale:
                 _log.info("req.%d: redoing what an earlier request left: %s", n, stale)
             self.clock += 1
-            state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock))
+            state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock,
+                            source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else ""))
             for c in skill.interpret(text, task.req, state, self.clock):
                 state.put(c)
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
@@ -1887,6 +1930,9 @@ class Agent:
             if before is not None:
                 state.put(before.clone())
         invalid += [i for i in state.invalidate([cid for cid, _ in gone]) if i not in invalid] if gone else []
+        if gone:
+            dropped_own = ownformula.prune(state)
+            invalid = [i for i in invalid if i not in dropped_own]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
         fixed = [(c, old) for c, old in zip(claims, olds) if old is not None and not same_value(old.value, c.value)]
@@ -1957,6 +2003,11 @@ class Agent:
             base_state = self.repo.read_state(base)
             main_state = self.repo.read_state("main")
             branch_state = self.repo.read_state(task.branch)
+            began = branch_state.get(task.req)
+            base_state, main_state, branch_state, moved = shelf.apart(
+                began is not None and began.source_ref.startswith(shelf.STARTS), task.corrects, task.skill, base_state, main_state, branch_state, self.repo)
+            if moved:  # the piece it corrects went to the shelf meanwhile
+                task.skill = shelf.renumbered(task.skill, moved)
             threshold = self.policy["intent_change"]
             reqs = list(task.requests)
             wt_for_check = task.worktree
@@ -2266,15 +2317,21 @@ class Agent:
         own |= {c.id for t in roots if t.corrects for c in merged if c.id in t.skill.produces}
         involved = own | {c.id for t in roots for c in self.repo.read_state(t.branch) if c.from_ in t.requests}
         # a decision left in conflict shows both values; only the conflicts the others are built on are asked
-        plan = [(c.label or c.id, c.value if c.status != CONFLICT else " / ".join(str(shown(v)) for v in c.alternatives))
+        mixed = any(t.skill.name != ownformula.NAME for t in roots)  # "이익" beside the results of a quote needs its name
+        plan = [(c.label or c.id, (f"{c.label} {i18n.number(c.value)}" if mixed and c.id.startswith("own.") and type(c.value) in (int, float)
+                                   else c.value) if c.status != CONFLICT else " / ".join(str(shown(v)) for v in c.alternatives))
                 for c in merged if c.type == DECISION and (c.id in own and c.status == CONFIRMED
                                                            or c.id in involved and c.status == CONFLICT)]
         lookup = not plan  # a lookup ends in findings, not decisions ("what time is the meeting?")
         if lookup:
             plan = [(c.label or c.id, c.value) for c in merged
                     if c.id in own and c.type == FINDING and c.status == CONFIRMED]
+        if all(t.skill.name == ownformula.NAME for t in roots):  # results of the user's own formulas go by their names
+            plan = [("", ", ".join(f"{label} {i18n.number(v) if type(v) in (int, float) else v}" for label, v in plan))] if plan else []
         prov = []
         for c in merged:
+            if c.id.startswith("own.") and not c.corrects:  # a formula is said back when it is made
+                continue
             if c.status != INVALID and c.from_ in reqs and (
                     c.from_ not in first or c.from_ in fixing and c.type in (CONSTRAINT, ASSUMPTION)) and c.type in (CONSTRAINT, ASSUMPTION, DECISION, FINDING) \
                     and not c.same(base.get(c.id)):
@@ -2573,7 +2630,7 @@ class Agent:
                         synced_main_head=synced_main_head)
         fixes = open_trailers.get("Corrects", "")
         if fixes:  # a correction of work on main: its words alone do not say whose work it is
-            skill = next((s for s in self.skills if s.name == open_trailers.get("Skill")), None) \
+            skill = shelf.called(open_trailers.get("Skill", ""), self.skills) \
                 or self._redoer(text, state, [i.strip() for i in fixes.split(",")])
             return Task(n=n, text=text, skill=skill, base=base, independent=independent, status=status,
                         requests=requests, title=skill.title_on(text, state), corrects=True,

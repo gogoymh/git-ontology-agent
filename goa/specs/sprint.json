@@ -30,6 +30,7 @@
   },
   {
    "id": "sprint.weeks",
+   "convert": {"일": [1, 7], "days": [1, 7]},
    "type": "Constraint",
    "label": {
     "en": "sprint length",

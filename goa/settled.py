@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import log
+from . import log, numerals
 from .correction import REQUEST_ID
 from .ontology import PROGRESS, REQUEST, SUPERSEDED, Claim, State
 from .skills import _QUESTION, _TELL, Skill
@@ -17,12 +17,19 @@ _log = log.get("settled")
 
 # The message says it changes a value, so an unnamed or owned one is a correction and not a request of its own.
 CHANGE = re.compile(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아"
-                    r"|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bcut\b|\badd\b"
-                    r"|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b")
+                    r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bcut\b|\badd\b"
+                    r"|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
+                    r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
+# "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
+_ONLY_AMOUNT = re.compile(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|oh|ok|okay|no|sorry|actually|then)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
+                          r"(?:[가-힣]{1,3}?|%|[a-z]+)(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:할게요?|해 ?(?:줘|주세요)|부탁[가-힣]*|please))?\W*$")
+# "2박스로 바꿔줘", "make it 30": a change that says nothing but the new amount.
+_BARE_CHANGE = re.compile(r"^\W*(?:(?:make|set|change|turn) (?:it|that|them) (?:to )?(?:\d[\d,.]*|(?:" + numerals._EN_WORD + r")(?:[\s-](?:" + numerals._EN_WORD + r"))*)(?: [a-z]+)?(?: please)?"
+                          r"|\d[\d,.]*\s?[가-힣]{0,4}?(?:으로|로) ?(?:바꿔|변경|수정|고쳐|해) ?[가-힣 ]*)\W*$")
 _CHANGES_IT = re.compile(r"바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|\b(?:change|update|correct|switch)\b")
 # One more piece of the same kind of work, not a change to the one there is ("별도로 새 견적서도 하나").
 _ANOTHER = r"별도(?:로|의)|따로|하나 ?더|또 ?하나|\banother\b|\bseparate(?:ly)?\b|\ba second\b"
-_NEW = r"(?:새|새로운|\bnew|\badditional)\s*(?:[^\s,.]+\s+)?"
+_NEW = r"(?:새|새로운|\bnew|\badditional)\s+"
 # Words that point back at the work in progress ("R1", "지금 하는 것").
 _REFERS = re.compile(REQUEST_ID + r"|(?:지금|현재) ?(?:하는|하던|진행하는|진행 ?중인)|하던 ?(?:거|것|일|작업)|진행 ?중인"
                      r"|현재 ?(?:요청|작업)|\b(?:current|open|ongoing|this) (?:one|request|task|work)\b|\bin progress\b")
@@ -59,7 +66,7 @@ def another(text: str, skill: Skill) -> bool:
     t = text.lower()
     if re.search(_ANOTHER, t):
         return True
-    return any(skill.owns(t[m.end():m.end() + 24]) for m in re.finditer(_NEW, t))
+    return any(skill.owns(" ".join(t[m.end():m.end() + 60].split()[:2])) for m in re.finditer(_NEW, t))
 
 
 def owners(skills: Iterable[Skill], text: str) -> List[Skill]:
@@ -119,7 +126,7 @@ def asked_values(text: str, skills: Sequence[Skill], state: State) -> List[Tuple
     for name in sorted(by_name, key=lambda n: (-len(n), n)):
         span = _at(name, t)
         if span is not None:
-            out += [hit for hit in by_name[name] if hit not in out]
+            out += [hit for hit in by_name[name] if hit[1].id not in {c.id for _, c in out}]
             t = t[:span[0]] + " " + t[span[1]:]
     if not out:
         return []
@@ -158,7 +165,11 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
         there = {c.id for c in claims if state.get(c.id) is not None}
         # without a word of change, a value is a correction only when it is said with the name of an input main has;
         # with one, it is no correction when main never had that condition and nothing says it is one of this work
-        if not change and (_MAKES.search(t) or not said & there):
+        blamed = [i for i in getattr(s, "blamed", lambda _: [])(text) if state.get(i) is not None]
+        if refused and not claims and blamed and not own:
+            out.append(Reading(s, claims, refused))  # "할인을 0.15로 해줘": said of an input main has, to be asked about
+            continue
+        if not change and (_MAKES.search(t) or not said & there) and not (there and _ONLY_AMOUNT.match(t)):
             continue
         if claims and not (said or there or _CHANGES_IT.search(t)):
             continue
@@ -169,6 +180,8 @@ def corrections(text: str, skills: Sequence[Skill], state: State) -> List[Readin
                                      for n in r.skill.names(i["id"]))] or out
         said = {s.name for s in named(text, [r.skill for r in out], state)}
         out = [r for r in out if r.skill.name in said] or out
+    if not out and _BARE_CHANGE.match(t):
+        out = [Reading(s, [], asked) for s in held for asked in [getattr(s, "unplaced", lambda *_: [])(text, state)] if asked][-1:]
     return out
 
 

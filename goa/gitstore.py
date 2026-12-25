@@ -42,6 +42,10 @@ _ENV = {
     "GIT_COMMITTER_NAME": "Git Ontology Agent", "GIT_COMMITTER_EMAIL": "goa@localhost",
 }
 ANSWERS = "answers"
+FIRST_SUBJECT = "C0: empty conversation state"   # the first commit of every conversation GOA made
+LOCK_WAIT = 0.2       # seconds a ref lock someone has is waited for before it is looked at
+LOCK_STALE_S = 60     # a ref lock without GOA's mark is left alone until it is this old
+_LOCK_MODE = 0o600    # GOA's mark on a lock file it makes (git gives them 0644): put back once it is the ref
 _logged_dropped = False
 
 
@@ -96,7 +100,9 @@ class Repo:
         self.policy = ""
         self._logs_refs = False
         self._gitdir = self._plain_gitdir()
-        self._states: Dict[str, str] = {}  # commit sha -> its state.yaml text
+        self._states: Dict[str, str] = {}  # commit sha -> its state.yaml text (see _remember)
+        self._states_bytes = 0
+        self._clean_lines: set = set()  # lines of states with nothing to mask in them (see _holds_secret)
         self._commits: Dict[str, Tuple[str, Tuple[str, ...], int, str]] = {}  # sha -> tree, parents, time, message
         self._cat: Optional[subprocess.Popen] = None  # the `git cat-file --batch` shared inside reading()
         self._packs: Optional[Packs] = None  # packs mapped for a whole reading() block
@@ -316,7 +322,8 @@ class Repo:
         return sha[:7]
 
     def _tree(self, files: Dict[str, str]) -> str:
-        files = {name: redact(content) for name, content in files.items()}  # no key is ever written to git
+        # no key is ever written to git; the strings of state.yaml were masked one by one (see commit_state)
+        files = {name: content if name == STATE_FILE else redact(content) for name, content in files.items()}
         if self._gitdir:
             # git sorts tree entries by name; these are plain file names, so sorted() matches it
             entries_b = b"".join(b"100644 %s\0" % name.encode("utf-8") +
@@ -369,11 +376,11 @@ class Repo:
                 os.makedirs(ref_dir, exist_ok=True)
                 self._created_dirs.add(ref_dir)
             try:
-                fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                fd = self._take_lock(lock)
             except FileNotFoundError:
                 os.makedirs(ref_dir, exist_ok=True)
                 self._created_dirs.add(ref_dir)
-                fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                fd = self._take_lock(lock)
         except OSError as e:
             _log.debug("loose ref %s left to git: %s", ref, e)
             return False
@@ -388,12 +395,66 @@ class Repo:
             fd = -1
             self._log_ref(ref, current or "0" * 40, sha)
             os.replace(lock, path)
+            os.chmod(path, 0o644)  # the mark of a lock of ours is off once it is the ref
             return True
         finally:
             if fd >= 0:
                 os.close(fd)
             if os.path.exists(lock):
                 os.unlink(lock)
+
+    def _take_lock(self, lock: str) -> int:
+        """A new `<ref>.lock` or `packed-refs.lock`, open for writing. FileExistsError when somebody else has it.
+
+        A process killed between taking such a lock and renaming it leaves the file behind, and no ref it covers could
+        ever move again. So a lock is waited for a moment, and one that is the same file all that time is removed when
+        no living process can have it (see `_abandoned`)."""
+        first, until = None, time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                return os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _LOCK_MODE)
+            except FileExistsError:
+                if not self._holding:
+                    raise
+                seen = _lock_stamp(lock)
+                first = first or seen
+                if seen is None:
+                    continue  # it went just now
+                if time.monotonic() < until:
+                    time.sleep(0.02)
+                    continue
+                if seen != first or not self._abandoned(seen):
+                    raise
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(lock)
+                _log.warning("removed %s: the process that made it stopped before it was done",
+                             os.path.relpath(lock, self._gitdir))
+                first, until = None, time.monotonic() + LOCK_WAIT
+
+    def _abandoned(self, stamp: tuple) -> bool:
+        """Whether nobody alive can have the lock file `stamp` tells of. Asked with goa.lock held, so no other GOA
+        process writes this conversation: a lock with GOA's own mode is one a killed GOA left. One without it (made
+        before locks were marked, or by a git someone runs here) must also be older than LOCK_STALE_S. Only in a
+        repository GOA made: in any other one the locks are someone else's business."""
+        if not self._is_ours():
+            _log.debug("a ref lock in %s is left alone: GOA did not make this repository", self.path)
+            return False
+        _, _, mtime, _, mode = stamp
+        return mode == _LOCK_MODE or time.time() - mtime / 1e9 > LOCK_STALE_S
+
+    def _is_ours(self) -> bool:
+        """Whether GOA made this repository: main starts at the empty state, or nothing was committed or staged yet."""
+        head = self._read_ref("main", fresh=True)
+        try:
+            if head:
+                while True:
+                    _, parents, _, message = self._commit_info(head)
+                    if not parents:
+                        return message.startswith(FIRST_SUBJECT)
+                    head = parents[0]
+            return head is None and not _scan_heads(self._gitdir) and not os.path.exists(os.path.join(self._gitdir, "index"))
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     def _log_ref(self, ref: str, old: str, new: str) -> None:
         logs = os.path.join(self._gitdir, "logs", "refs", "heads", *ref.split("/"))
@@ -434,19 +495,39 @@ class Repo:
         return State.from_yaml(text)
 
     def _remember(self, sha: Optional[str], text: str) -> None:
-        if sha:
-            if len(self._states) >= 512:
-                self._states.clear()
-            self._states[sha] = text
+        """Keep a state's text, the latest STATE_CACHE_BYTES of them. A count alone is no limit: every correction leaves
+        two more claims in the state, so the texts of a long conversation grow to 100 KB and more each."""
+        if not sha:
+            return
+        if not self._states:
+            self._states_bytes = 0
+        old = self._states.pop(sha, None)
+        self._states_bytes += sys.getsizeof(text) - (sys.getsizeof(old) if old is not None else 0)
+        self._states[sha] = text
+        while self._states_bytes > STATE_CACHE_BYTES and len(self._states) > 1:
+            self._states_bytes -= sys.getsizeof(self._states.pop(next(iter(self._states))))
+
+    def _holds_secret(self, text: str) -> bool:
+        """Whether a line of `text` (a state: one claim a line) holds something to mask. A line looked at before is not
+        looked at again: a long conversation writes the same hundreds of lines with every commit."""
+        lines = text.split("\n")
+        new = [line for line in lines if line not in self._clean_lines]
+        if any(redact(line) != line for line in new):
+            return True
+        if len(self._clean_lines) + len(new) > CLEAN_LINES:
+            self._clean_lines = set(lines) if len(lines) <= CLEAN_LINES else set()
+        else:
+            self._clean_lines.update(new)
+        return False
 
     def commit_state(self, branch: str, state: State, subject: str, trailers: Dict[str, str],
                      extra_parent: Optional[str] = None) -> str:
         head = self.rev(branch)
         text = state.to_yaml()
-        if redact(text) != text:  # inside the claims first: quotes are escaped once they are written as JSON
+        if self._holds_secret(text):  # inside the claims first: quotes are escaped once they are written as JSON
             for c in state:
                 redact_claim_secrets(c)
-            text = redact(state.to_yaml())
+            text = redact(state.to_yaml(), json=True)
         files = {STATE_FILE: text}
         if self.policy:
             files["policy.yaml"] = self.policy
@@ -468,7 +549,7 @@ class Repo:
                 self.policy = policy
             return head
         self.policy = policy
-        sha = self.commit_state("main", State(), "C0: empty conversation state", {"Answer": "none"})
+        sha = self.commit_state("main", State(), FIRST_SUBJECT, {"Answer": "none"})
         if self._head() != "refs/heads/main":  # a repository GOA made has HEAD on main from the start
             self.git("symbolic-ref", "HEAD", "refs/heads/main")
         return sha
@@ -523,7 +604,7 @@ class Repo:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             for lock in (path + ".lock", packed + ".lock"):
-                os.close(os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+                os.close(self._take_lock(lock))
                 held.append(lock)
             if not _unpack(packed, full):
                 return False
@@ -972,8 +1053,19 @@ class Repo:
         return best[0] if len(best) == 1 else None
 
 
+STATE_CACHE_BYTES = 2 << 20        # state texts a Repo keeps; the oldest go first
+CLEAN_LINES = 4096                 # lines of states known to hold nothing to mask
 OBJECT_CACHE_BYTES = 8 << 20       # decoded object bytes a Repo keeps; cleared all at once when full
 OBJECT_CACHE_MAX_BYTES = 64 << 10  # larger objects are read again each time
+
+
+def _lock_stamp(path: str) -> Optional[tuple]:
+    """(inode, size, mtime, ctime, mode) of a lock file; None once it is gone."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode & 0o777
 
 
 def _refs_stamp(gitdir: str) -> Optional[tuple]:

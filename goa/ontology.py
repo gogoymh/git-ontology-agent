@@ -57,6 +57,12 @@ def same_value(a: object, b: object) -> bool:
     return a == b
 
 
+# A state is one claim a line, and most lines of a long conversation are the same in every commit: a line read before is
+# copied, not parsed again. Every state gets claims of its own.
+_READ: Dict[str, "Claim"] = {}
+_READ_MAX = 2048
+
+
 @dataclass
 class Claim:
     id: str
@@ -1018,47 +1024,56 @@ class State:
     @classmethod
     def from_yaml(cls, text: str, *, strict: bool = False) -> "State":
         state = cls()
+        if not strict:
+            claims = state.claims
+            for raw_line in text.split("\n"):
+                known = _READ.get(raw_line)
+                if known is None:
+                    line = raw_line.rstrip("\r").strip(" \t")
+                    if not line.startswith("- "):
+                        continue
+                    known = Claim.from_dict(json.loads(line[2:]))
+                    if len(_READ) >= _READ_MAX:
+                        _READ.clear()
+                    _READ[raw_line] = known
+                claims[known.id] = known.clone()
+            return state
         raw_lines = text.split("\n")
         if raw_lines and raw_lines[-1] == "":
             raw_lines.pop()
         for number, raw_line in enumerate(raw_lines, 1):
             line = raw_line.rstrip("\r").strip(" \t")
             if line.startswith("- "):
-                if strict:
-                    try:
-                        record = _STRICT_JSON.decode(line[2:])
-                    except ValueError as exc:
-                        raise ValueError(f"invalid JSON on line {number}: {exc}") from exc
-                else:
-                    record = json.loads(line[2:])
-                if strict:
-                    if not isinstance(record, dict):
-                        raise ValueError(f"expected a claim object on line {number}")
-                    if "from_" in record:
-                        raise ValueError(f"invalid claim field 'from_' on line {number}")
+                try:
+                    record = _STRICT_JSON.decode(line[2:])
+                except ValueError as exc:
+                    raise ValueError(f"invalid JSON on line {number}: {exc}") from exc
+                if not isinstance(record, dict):
+                    raise ValueError(f"expected a claim object on line {number}")
+                if "from_" in record:
+                    raise ValueError(f"invalid claim field 'from_' on line {number}")
                 claim = Claim.from_dict(record)
-                if strict:
-                    if not isinstance(claim.id, str) or not claim.id or claim.id in state.claims:
-                        raise ValueError(f"invalid or duplicate claim ID on line {number}")
-                    if not isinstance(claim.depends_on, list) or not all(
-                            isinstance(dep, str) and dep for dep in claim.depends_on):
-                        raise ValueError(f"invalid dependencies on line {number}")
-                    for key in ("from", "label", "corrects", "check", "evidence", "source_ref", "verified_at"):
-                        if key in record and not isinstance(record[key], str):
-                            raise ValueError(f"invalid {key} on line {number}")
-                    if claim.evidence not in ("", "inferred", "observed", "verified", "user"):
-                        raise ValueError(f"invalid evidence {claim.evidence!r} on line {number}")
-                    if (type(claim.at) is not int or claim.at < 0 or type(claim.noted) is not bool
-                            or type(claim.confidence) not in (int, float)
-                            or not math.isfinite(claim.confidence)
-                            or not (0.0 <= claim.confidence <= 1.0)):
-                        raise ValueError(f"invalid claim metadata on line {number}")
-                    if not isinstance(claim.alternatives, list):
-                        raise ValueError(f"invalid alternatives on line {number}")
+                if not isinstance(claim.id, str) or not claim.id or claim.id in state.claims:
+                    raise ValueError(f"invalid or duplicate claim ID on line {number}")
+                if not isinstance(claim.depends_on, list) or not all(
+                        isinstance(dep, str) and dep for dep in claim.depends_on):
+                    raise ValueError(f"invalid dependencies on line {number}")
+                for key in ("from", "label", "corrects", "check", "evidence", "source_ref", "verified_at"):
+                    if key in record and not isinstance(record[key], str):
+                        raise ValueError(f"invalid {key} on line {number}")
+                if claim.evidence not in ("", "inferred", "observed", "verified", "user"):
+                    raise ValueError(f"invalid evidence {claim.evidence!r} on line {number}")
+                if (type(claim.at) is not int or claim.at < 0 or type(claim.noted) is not bool
+                        or type(claim.confidence) not in (int, float)
+                        or not math.isfinite(claim.confidence)
+                        or not (0.0 <= claim.confidence <= 1.0)):
+                    raise ValueError(f"invalid claim metadata on line {number}")
+                if not isinstance(claim.alternatives, list):
+                    raise ValueError(f"invalid alternatives on line {number}")
                 state.put(claim)
-            elif strict and line and not line.startswith("#"):
+            elif line and not line.startswith("#"):
                 raise ValueError(f"invalid state record on line {number}")
-        if strict and not state and text.strip() != cls().to_yaml().strip():
+        if not state and text.strip() != cls().to_yaml().strip():
             raise ValueError("missing serialized state")
         return state
 

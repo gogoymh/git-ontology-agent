@@ -1,4 +1,4 @@
-"""What happens to a message before anything reads it: keys are taken out, and a very long one is read in part.
+"""What happens to a message before anything reads it: keys and personal numbers are taken out, and a very long one is read in part.
 
 Every message passes `take` once, in `Agent.submit`, so nothing after it (a branch, an answer, a log line, a prompt)
 ever holds the key; `Repo` runs `redact` again on everything it is about to write. A long message is kept whole in
@@ -27,20 +27,77 @@ SECRET_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("generic_secret_assign", re.compile(
         r"(?i)(?<![A-Za-z0-9_])(?:(?:[A-Z0-9]+_)*(?:API_KEY|SECRET_KEY|SECRET_ACCESS_KEY|ACCESS_TOKEN|PASSWORD))"
         r"\s*=\s*['\"]?([A-Za-z0-9_./+=-]{12,})['\"]?")),
+    ("jwt", re.compile(_L + r"eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,8000}(?:\.[A-Za-z0-9_-]{0,4000})?")),
+    ("stripe_key", re.compile(_L + r"(?:(?:sk|rk|pk)_(?:live|test)_|whsec_)[A-Za-z0-9]{16,}")),
+    ("gitlab_token", re.compile(_L + r"gl(?:pat|dt|rt|ptt|cbt|ft|soat)-[A-Za-z0-9_-]{16,}")),
+    ("npm_token", re.compile(_L + r"npm_[A-Za-z0-9]{30,}")),
+    ("huggingface_token", re.compile(_L + r"hf_[A-Za-z0-9]{30,}")),
+    ("authorization", re.compile(r"(?i)(?<![A-Za-z0-9])(?:bearer|authorization\s{0,3}:\s{0,3}(?:basic|token))\s{1,3}"
+                                 r"(?P<secret>(?=[A-Za-z_.~+/-]{0,200}\d)[A-Za-z0-9_.~+/-]{16,}={0,2})")),
+    ("url_password", re.compile(r"(?i)(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,20}://[^\s:/@\"'\\]{0,64}:"
+                                r"(?!\[REDACTED)(?P<secret>[^\s/\"'\\]{1,200})@")),
 )
+_VALUE = (r"(?!\[REDACTED)(?P<secret>\"[^\"\n]{1,128}\"|'[^'\n]{1,128}'|"
+          r"(?:(?=[^\s가-힣]{0,64}\d)|(?=[^\s가-힣]{6}))[^\s\"',;가-힣](?:[^\s,;가-힣]|[,;](?=[^\s가-힣])){3,127})")
+# These read words around them, so they are looked for in what a person wrote and in each value of a claim, never in
+# the JSON of state.yaml, where one could run past the end of a string or mask a plain number.
+TEXT_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("password", re.compile(r"(?i)(?:비밀번호|패스워드|(?<![가-힣])(?:비번|암호)|(?<![A-Za-z0-9])(?:[a-z0-9]{1,20}_){0,4}(?:password|passwd|pwd|passcode))"
+                            r"\s{0,3}[:=：]\s{0,3}" + _VALUE)),
+    ("password_said", re.compile(r"(?i)(?:(?:비밀번호|패스워드|(?<![가-힣])비번)\s?(?:은|는|이|가)?|(?<![A-Za-z0-9])password(?:\s+is)?)\s{1,3}"
+                                 r"(?!\[REDACTED)(?P<secret>(?=[A-Za-z!-/:-@]{0,63}\d)(?=[^A-Za-z\s가-힣]{0,63}[A-Za-z])"
+                                 r"[A-Za-z0-9!-+\--/:-@\[-`{-~]{6,64})")),
+)
+_RRN = re.compile(r"(?<![0-9A-Za-z_.,-])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(\s?[-–]\s?|)([1-8]\d{6})"
+                  r"(?![0-9A-Za-z_-]|\s?(?:개|원|명|건|won\b|units?\b))")
+_CARD = re.compile(r"(?<![0-9A-Za-z_.,-])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{4,5}|\d{14,16})"
+                   r"(?![0-9A-Za-z_-]|[.,]\d|\s?(?:개|원|명|건|won\b|units?\b))")
+_CARD_PREFIX = re.compile(r"4|5[0-8]|6(?:011|[2-9])|2(?:2[2-9]|[3-6]|7[0-2])|3[0-9]|9[0-9]{3}")
 # One quick look before the patterns run: nearly every text holds none of these.
-_HINT = re.compile(r"sk-|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[abprs]-|PRIVATE KEY|(?i:_KEY|_TOKEN|PASSWORD)\s*=")
+_HINT = re.compile(r"sk-|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[abprs]-|PRIVATE KEY|(?i:_KEY|_TOKEN|PASSWORD)\s*="
+                   r"|eyJ|[srp]k_(?:live|test)_|whsec_|gl[a-z]{2,4}-|npm_|hf_|(?i:bearer|authorization)|://[^\s/]{0,264}@")
+_TEXT_HINT = re.compile(r"(?i)비밀번호|패스워드|비번|암호|passw|pwd|passcode|\d{6}\s?[-–]?\s?\d{7}|\d{4}[ -]?\d{4}")
 
 
-def redact(text: str) -> str:
-    """`text` with every key in it masked."""
-    if not text or not _HINT.search(text):
+def _resident(m: "re.Match[str]") -> str:
+    """A resident registration number, by its check digit. One given out since October 2020 has none, so it is known by the
+    word for it right before."""
+    d = [int(c) for c in m.group(1) + m.group(3)]
+    odd = sum(a * b for a, b in zip(d, (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5))) % 11
+    good = d[12] in ((11 - odd) % 10, (13 - odd) % 10 if d[6] in (5, 6, 7, 8) else -1)
+    called = re.search(r"(?:주민|외국인)\s?(?:등록)?\s?번호\S{0,3}\s{0,3}$", m.string[max(0, m.start() - 24):m.start()])
+    return MASK if good or called and m.group(2) else m.group()
+
+
+def _card(m: "re.Match[str]") -> str:
+    """A payment card number: the first digits of a card network, and the Luhn check digit."""
+    digits = re.sub(r"\D", "", m.group())
+    if not 14 <= len(digits) <= 19 or not _CARD_PREFIX.match(digits):
+        return m.group()
+    total = sum(sum(divmod(int(c) * (2 if i % 2 else 1), 10)) for i, c in enumerate(reversed(digits)))
+    return MASK if total % 10 == 0 else m.group()
+
+
+def _hide(m: "re.Match[str]") -> str:
+    a, b = m.span("secret")
+    return m.group()[:a - m.start()] + MASK + m.group()[b - m.start():]
+
+
+def redact(text: str, json: bool = False) -> str:
+    """`text` with every key, password, resident registration number and card number in it masked. With `json`, `text`
+    is written JSON whose strings were masked one by one before: only what cannot break it is looked for."""
+    if not text:
         return text or ""
-    for kind, pat in SECRET_PATTERNS:
-        if kind == "generic_secret_assign":
-            text = pat.sub(lambda m: m.group(0).replace(m.group(1), "[REDACTED]"), text)
-        else:
-            text = pat.sub(MASK, text)
+    if not json and _TEXT_HINT.search(text):  # first: a password goes as a whole, not only the part that looks like a key
+        for _, pat in TEXT_PATTERNS:
+            text = pat.sub(_hide, text)
+        text = _CARD.sub(_card, _RRN.sub(_resident, text))
+    if _HINT.search(text):
+        for kind, pat in SECRET_PATTERNS:
+            if kind == "generic_secret_assign":
+                text = pat.sub(lambda m: m.group(0).replace(m.group(1), "[REDACTED]"), text)
+            else:
+                text = pat.sub(_hide if "secret" in pat.groupindex else MASK, text)
     return text
 
 

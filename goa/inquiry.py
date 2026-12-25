@@ -94,6 +94,8 @@ _SMALL_TALK = re.compile(
 
 def undo_asked(text: str) -> bool:
     t = text.lower()
+    if re.search(r"되돌린 ?(?:거|것|걸)", t):
+        return False
     return bool(_UNDO.search(t)) and not _NO_UNDO.search(t)
 
 
@@ -704,6 +706,14 @@ def _nth_piece(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
     t, skill = text.lower(), job.skill
     if not _NTH.search(t) or not _asks(t) or settled.CHANGE.search(t) or not skill.owns(text):
         return None
+    first = _NTH.search(t)
+    rest = t[first.end():].lstrip()
+    for name in sorted({skill.title_on("", job.state).lower(), *getattr(skill, "triggers", ())}, key=len, reverse=True):
+        if rest.startswith(name):  # the name of the work says no value of it: "페인트 작업" is no "작업 일수"
+            at = len(t) - len(rest)
+            size = len(name) + len(re.match(r"[가-힣]{0,3}(?=\s|$)|", rest[len(name):]).group())  # "견적서의"
+            t = t[:at] + " " * size + t[at + size:]
+            break
     said = _spoken(t, skill, job.state)
     m = _NTH.search(_bare(t, said, skill))
     if m is None:
@@ -718,6 +728,15 @@ def _nth_piece(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
         return say(f"끝난 {title} 작업은 {len(pieces)}건이라 말씀하신 작업이 없습니다.",
                    f"There are {len(pieces)} finished pieces of that work ({title}), so I can't find the one you mean.")
     piece = pieces[n - 1]
+    main = repo.read_state("main")
+    if n < len(pieces) and any(c.endswith(f"@{_num(piece.request)}") for c in main.claims):  # as it is now, corrections included
+        held = State()
+        for c in main:
+            if c.id.endswith(f"@{_num(piece.request)}"):
+                c = c.clone()
+                c.id = c.id.partition("@")[0]
+                held.put(c)
+        piece = Piece(piece.request, held)
     rows = [say.named(skill, piece.state, cid, piece.state.get(cid).value) for cid in dict.fromkeys(s.cid for s in said)
             if piece.state.get(cid) is not None]
     nth = i18n.ordinal(n, "ko" if say.ko else "en")
@@ -747,7 +766,7 @@ def answer(text: str, jobs: Sequence[Job], skills: Sequence[Skill], repo: Repo, 
         found = [(j, said) for j, said in ((j, read(j)) for j in among) if said]
         if found:
             _log.info("%s question about %s", kind, [j.skill.name for j, _ in found])
-            if len(found) == 1:
+            if len({said for _, said in found}) == 1:  # a formula built on two jobs is answered by both alike
                 return Reply(kind, found[0][1], found[0][0].ref)
             return Reply(kind, "\n".join(f"{j.skill.title_on('', j.state)}: {said}" for j, said in found[:MAX_JOBS]), found[0][0].ref)
     return None
