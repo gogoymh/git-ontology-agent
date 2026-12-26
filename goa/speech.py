@@ -93,6 +93,9 @@ _ADVICE = lazy(r"(?:좋|나|낫|될|되|할|바꿀|올릴|내릴|늘릴|줄일|�
 _WAVERS = lazy(r"[가-힣](?:까|지)\s?말(?:까|지)(?:도)?(?:\s|[?？.,!~]|$)|(?:해|바꿔|올려|내려|늘려|줄여|낮춰|높여|넣어|빼|깎아|가|써|맞춰|줘)야\s?(?:하나|할까|되나|할지|할는지|할런지)(?:요|\s|[?？.,!~]|$)|[가-힣]려나(?:요|\s|[?？.,!~]|$)"
                 r"|면\s?(?:어떡하|어떻게 ?하|어쩌)(?:지|나|죠)|(?:못|안)\s?정했|정하지\s?(?:못|않)|(?:할|될|갈|릴|꿀|일|출)지\s?(?:는\s?|도\s?|아직\s?|잘\s?)*(?:모르|고민|망설)|망설(?:여|이)|(?:까|을까)\s?(?:싶|생각 ?중|고민)"
                 r"|\bi wonder\b|\bnot (?:yet )?(?:sure|certain|decided)\b|\bunsure\b|\bundecided\b|\bmaybe\b.{1,60}\bmaybe not\b|\bon the fence\b|\bhaven['’]?t decided\b|\bcan['’]?t decide\b")
+# every alternative of _WAVERS holds one of these
+_WAVER_WORDS = ("말까", "말지", "야", "려나", "어떡", "어떻", "어쩌", "정했", "정하지", "모르", "고민", "망설", "싶", "생각",
+                "wonder", "not ", "unsure", "undecided", "maybe", "fence", "decide")
 # "do build and test at the same time" is an order, "do we have to ..." and "do planning and build overlap?" are questions
 _DO_IT = lazy(r"^\s*(?:please\s+)?do (?!i\b|we\b|you\b|they\b|it\b|the\b|any\b)[^?？]*$")
 _AMOUNT = lazy(r"\d|(?<![가-힣])[일이삼사오육칠팔구십백천만억 ]*[십백천만억] ?(?:원|개|명|건|시간|일|년|개월)|(?:두|세|네|다섯|열) ?(?:배|개|명|건|달|시간)|절반|\b(?:double|twice|half|triple|(?:" + numerals._EN_WORD + r"))\b")
@@ -119,6 +122,8 @@ def supposes(t: str) -> bool:
 
 def wavers(t: str) -> bool:
     """Whether `t` (lowercased) only turns a change over in mind and gives no order after that."""
+    if not any(w in t for w in _WAVER_WORDS):
+        return False   # most messages: the pattern is not even compiled
     last = None
     for last in _WAVERS.finditer(t):
         pass

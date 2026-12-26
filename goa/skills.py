@@ -17,7 +17,7 @@ from .execution import run_with_recovery
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State, same_value)
-from .patterns import later
+from .patterns import later, lazy
 
 _log = log.get("skills")
 admit, replies, window, worked = map(later, ("admit", "replies", "window", "worked"))   # only the model's work needs these
@@ -570,14 +570,14 @@ def _values(claim: Optional[Claim]) -> List[str]:
 
 
 # "숙소 B로 바꿔줘", "switch to hotel B": the hotel the user picks. In English the letter is a capital or ends what is said.
-_PICK = re.compile(r"(?:숙소|호텔|숙박)(?:은|는|을|를|도)?\s?([a-zA-Z])(?![a-zA-Z])(?!\s?(?:말고|빼고|아니|제외))|\b[Hh]otel (?:([B-Zb-z])\b|(A)\b|(a)(?=\W*$|\W+(?:please|instead)\b))")
-_NOT_PICKED = re.compile(r"\b(?:not|instead of|rather than|except)\s+(?:the\s+)?$", re.IGNORECASE)
-_CHEAPEST = re.compile(r"(?:제일|가장|젤)\s?(?:싼|저렴한|값싼)\s?(?:숙소|호텔|숙박|방|곳|데|걸|거)|(?:숙소|호텔)(?:은|는|를|을)?\s?(?:제일|가장|젤)\s?(?:싼|저렴한)|\bcheapest (?:hotel|one|place|option|stay)\b", re.IGNORECASE)
+_PICK = lazy(r"(?:숙소|호텔|숙박)(?:은|는|을|를|도)?\s?([a-zA-Z])(?![a-zA-Z])(?!\s?(?:말고|빼고|아니|제외))|\b[Hh]otel (?:([B-Zb-z])\b|(A)\b|(a)(?=\W*$|\W+(?:please|instead)\b))")
+_NOT_PICKED = lazy(r"\b(?:not|instead of|rather than|except)\s+(?:the\s+)?$", re.IGNORECASE)
+_CHEAPEST = lazy(r"(?:제일|가장|젤)\s?(?:싼|저렴한|값싼)\s?(?:숙소|호텔|숙박|방|곳|데|걸|거)|(?:숙소|호텔)(?:은|는|를|을)?\s?(?:제일|가장|젤)\s?(?:싼|저렴한)|\bcheapest (?:hotel|one|place|option|stay)\b", re.IGNORECASE)
 # "하루 더 묵을래", "stay one more night": nights beside the ones there are. "이틀" is two of them.
 _NIGHT_WORDS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "한": 1, "두": 2, "세": 3, "네": 4, "one": 1, "two": 2, "three": 3, "a": 1, "an": 1, "another": 1}
-_MORE_NIGHTS = re.compile(r"(?:(?P<day>하루|이틀|사흘|나흘)|(?P<n>\d{1,2}|한|두|세|네)\s?(?:박|밤))(?:만|을|를)?\s?(?P<how>더|덜|늘|줄|추가|빼)|\b(?:(?P<en>\d{1,2}|one|two|three|a|an) (?P<how_en>more|extra|additional|fewer|less) nights?|(?P<another>another) night)\b", re.IGNORECASE)
-_NIGHTS_SAID = re.compile(r"(?<![\d가-힣])(?P<n>한|두|세|네|다섯)\s?(?:밤|박)|\b(?P<en>one|two|three|four|five) nights?\b", re.IGNORECASE)
-_WITHOUT_FARE = re.compile(r"ktx|기차|열차|trains?", re.IGNORECASE)     # what the fare in CITIES is for; any other ride has none here
+_MORE_NIGHTS = lazy(r"(?:(?P<day>하루|이틀|사흘|나흘)|(?P<n>\d{1,2}|한|두|세|네)\s?(?:박|밤))(?:만|을|를)?\s?(?P<how>더|덜|늘|줄|추가|빼)|\b(?:(?P<en>\d{1,2}|one|two|three|a|an) (?P<how_en>more|extra|additional|fewer|less) nights?|(?P<another>another) night)\b", re.IGNORECASE)
+_NIGHTS_SAID = lazy(r"(?<![\d가-힣])(?P<n>한|두|세|네|다섯)\s?(?:밤|박)|\b(?P<en>one|two|three|four|five) nights?\b", re.IGNORECASE)
+_WITHOUT_FARE = lazy(r"ktx|기차|열차|trains?", re.IGNORECASE)     # what the fare in CITIES is for; any other ride has none here
 
 
 class TripSkill(Skill):
