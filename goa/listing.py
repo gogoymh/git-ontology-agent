@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("listing")
-comparing, listfollow, schedule = later("comparing"), later("listfollow"), later("schedule")
+comparing, listfollow, moves, schedule = later("comparing"), later("listfollow"), later("moves"), later("schedule")
 
 _ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
 _REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
@@ -58,6 +58,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if got is not None:
         return got
     got = comparing.answer(a, t, text, n, [j for j in _about(t, jobs) if j.skill.kind == listkinds.COMPARE]) if any(j.skill.kind == listkinds.COMPARE for j in jobs) else None
+    if got is not None:
+        return got
+    got = moves.answer(a, text, n, _about(t, jobs))   # before anything reads a number in it as a new value
     if got is not None:
         return got
     got = None if _others(a, t, text, jobs) else listfollow.answer(a, t, text, n, _about(t, jobs))
