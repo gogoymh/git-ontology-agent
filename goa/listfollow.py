@@ -277,17 +277,23 @@ def _new(a: "Agent", said: str, text: str, n: int, job: "inquiry.Job") -> Option
 
 # --- questions ----------------------------------------------------------------------------------------------------------------
 def _pays(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:
+    said = pays(t, job, say)
+    return _tell(a, text, n, said, job) if said else None
+
+
+def pays(t: str, job: "inquiry.Job", say: Any) -> str:
+    """Who sends how much to whom, for a question that asks for it; "" for any other."""
     if job.skill.kind != lists.SPLIT or not _WHO_PAYS.search(t) or settled.CHANGE.search(t):
-        return None
+        return ""
     state = inquiry.done(job)
     sent, share = (state.get(f"{job.skill.name}.{x}") for x in ("transfers", "share"))
     if sent is None or share is None:
-        return None
+        return ""
     moves = re.findall(r"([^,]+?) → (.+?) ([\d,]+\d|\d)원?(?=, |$)", str(sent.value))
     if not moves:
-        return _tell(a, text, n, f"{sent.value}.", job)
+        return f"{sent.value}."
     ko = ", ".join(f"{i18n.josa(x.strip(), '이/가')} {v}원을 {y}에게" for x, y, v in moves)
-    return _tell(a, text, n, say(f"{ko} 보내면 됩니다. 한 사람당 {i18n.number(share.value)}원씩 내는 셈입니다.", f"{', '.join(f'{x.strip()} sends {v} to {y}' for x, y, v in moves)}. That makes {i18n.number(share.value)} each."), job)
+    return say(f"{ko} 보내면 됩니다. 한 사람당 {i18n.number(share.value)}원씩 내는 셈입니다.", f"{', '.join(f'{x.strip()} sends {v} to {y}' for x, y, v in moves)}. That makes {i18n.number(share.value)} each.")
 
 
 def _remaining(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:

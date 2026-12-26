@@ -3,8 +3,9 @@
 The last piece keeps its ids (`invoice.total`). When a new one starts, the one main holds is shelved: its claims are copied
 to ids that name the request it was started by (`invoice.total@1`), dependencies included, so it stays on main as it was
 and `renumbered` gives the skill that reads and corrects it. Conversations made before this have no shelf; an earlier piece
-of theirs is read from the commits of main, and put on the shelf by its first correction. Only work of a spec has a shelf:
-two trips planned at once compete for one plan, and the user is asked which stands."""
+of theirs is read from the commits of main, and put on the shelf by its first correction. A trip the
+user asks for beside another one ("대구 출장도 짜줘") has ids of its own on main (`trip.city@2`, see goa.trips).
+Two trips asked for without such a word compete for one plan, and the user is asked which stands."""
 from __future__ import annotations
 
 import re
@@ -13,11 +14,12 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tu
 from . import i18n, inquiry, links, log, settled
 from .patterns import lazy
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State
-from .skills import Skill
+from .skills import Skill, TripSkill
 from .specskill import SpecSkill
 
 _log = log.get("earlier")
 
+BESIDE = "beside:trip"   # the same mark of a trip asked for beside another that is still open; it is numbered when it is done
 STARTS = "starts:"     # the `source_ref` of the Request claim that began a piece of work, with the name of its skill
 
 
@@ -158,6 +160,8 @@ def _renamed(e: Any, ids: Iterable[str], n: int) -> Any:
 
 def renumbered(skill: SpecSkill, n: int, order: int = 0) -> SpecSkill:
     """`skill` for the piece request `n` began. `order` is which one it is, for its title."""
+    if isinstance(skill, TripSkill):
+        return skill.numbered(n)   # type: ignore[return-value]
     spec = skill.spec if not hasattr(skill, "base") else skill.base.spec
     ids = {i["id"] for i in spec["inputs"]} | {c["id"] for c in spec["claims"]}
     new = _renamed({"inputs": spec["inputs"], "claims": spec["claims"]}, ids, n)
@@ -174,7 +178,7 @@ def called(name: str, skills: Sequence[Skill]) -> Optional[Skill]:
     """The skill a `Skill` trailer names, one of an earlier piece ("invoice@1") included."""
     base, at, n = name.partition("@")
     skill = next((s for s in skills if s.name == base), None)
-    return renumbered(skill, int(n)) if isinstance(skill, SpecSkill) and at and n.isdigit() else skill
+    return renumbered(skill, int(n)) if isinstance(skill, (SpecSkill, TripSkill)) and at and n.isdigit() else skill
 
 
 # --- which piece a message means -------------------------------------------------------------------------------------------

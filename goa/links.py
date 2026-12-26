@@ -151,7 +151,7 @@ def followers(skill: Any, state: State) -> List[Any]:
     while todo and links:
         s = todo.pop(0)
         for cid, source in links.items():
-            if source in s.work or source in s._items:
+            if source in s.work or source in getattr(s, "_items", ()):   # a trip has a total and no inputs of this kind
                 t = _owner(cid, skill.peers())
                 if t is not None and t.name != skill.name and all(t.name != x.name for x in out):
                     out.append(t)

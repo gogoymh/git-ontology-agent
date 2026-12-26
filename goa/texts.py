@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 _log = log.get("texts")
 finished = later("finished")
+spoken, todo = later("spoken"), later("todo")
 
 HEAD, TAIL = 300, 120   # characters: what is asked stands before or after the text it is about
 _GIVE = r"(?:\s?(?:좀|한번|하나))?\s?(?:줘|주세요|줄래|주실래|주라|봐|주시|부탁|드려|달라)"
@@ -59,7 +60,7 @@ def reads(text: str, skills: Sequence[Any] = ()) -> bool:
 
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """The answer to a request for a text; None when it is none, or when it is made of work that is done."""
-    if a.pending or not reads(text, a.skills) or not re.search(r"\d", text) and a._jobs() and finished._WRITE.search(text.lower()) and finished._held(a, text):
+    if a.pending or not reads(text, a.skills) or todo.lists(text) or a.n and spoken.reads(a, text) or not re.search(r"\d", text) and a._jobs() and finished._WRITE.search(text.lower()) and finished._held(a, text):
         return None
     if not a.llm.offline:
         _log.info("a text is asked for: the model gets the message as it is")

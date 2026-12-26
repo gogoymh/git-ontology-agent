@@ -17,7 +17,7 @@ from .execution import run_with_recovery
 from .llm import LLM
 from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State, same_value)
-from .patterns import later
+from .patterns import later, lazy
 
 _log = log.get("skills")
 admit, replies, window, worked = map(later, ("admit", "replies", "window", "worked"))   # only the model's work needs these
@@ -569,10 +569,31 @@ def _values(claim: Optional[Claim]) -> List[str]:
     return [str(v) for v in (claim.value if isinstance(claim.value, list) else [claim.value])]
 
 
+# "숙소 B로 바꿔줘", "switch to hotel B": the hotel the user picks. In English the letter is a capital or ends what is said.
+_PICK = lazy(r"(?:숙소|호텔|숙박)(?:은|는|을|를|도)?\s?([a-zA-Z])(?![a-zA-Z])(?!\s?(?:말고|빼고|아니|제외))|\b[Hh]otel (?:([B-Zb-z])\b|(A)\b|(a)(?=\W*$|\W+(?:please|instead)\b))")
+_NOT_PICKED = lazy(r"\b(?:not|instead of|rather than|except)\s+(?:the\s+)?$", re.IGNORECASE)
+_CHEAPEST = lazy(r"(?:제일|가장|젤)\s?(?:싼|저렴한|값싼)\s?(?:숙소|호텔|숙박|방|곳|데|걸|거)|(?:숙소|호텔)(?:은|는|를|을)?\s?(?:제일|가장|젤)\s?(?:싼|저렴한)|\bcheapest (?:hotel|one|place|option|stay)\b", re.IGNORECASE)
+# "하루 더 묵을래", "stay one more night": nights beside the ones there are. "이틀" is two of them.
+_NIGHT_WORDS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "한": 1, "두": 2, "세": 3, "네": 4, "one": 1, "two": 2, "three": 3, "a": 1, "an": 1, "another": 1}
+_MORE_NIGHTS = lazy(r"(?:(?P<day>하루|이틀|사흘|나흘)|(?P<n>\d{1,2}|한|두|세|네)\s?(?:박|밤))(?:만|을|를)?\s?(?P<how>더|덜|늘|줄|추가|빼)|\b(?:(?P<en>\d{1,2}|one|two|three|a|an) (?P<how_en>more|extra|additional|fewer|less) nights?|(?P<another>another) night)\b", re.IGNORECASE)
+_NIGHTS_SAID = lazy(r"(?<![\d가-힣])(?P<n>한|두|세|네|다섯)\s?(?:밤|박)|\b(?P<en>one|two|three|four|five) nights?\b", re.IGNORECASE)
+_WITHOUT_FARE = lazy(r"ktx|기차|열차|trains?", re.IGNORECASE)     # what the fare in CITIES is for; any other ride has none here
+
+
 class TripSkill(Skill):
     name = "trip"
     settled = True
     PIPELINE = produces = ("plan.train", "hotel.candidates", "plan.hotel", "plan.total")
+    COST = "trip.cost"       # the total as a number, on main only while other work leans on it (goa.trips)
+    work: Dict[str, Any] = {"trip.cost": {}}
+    of = 0                   # the request that began it, for a trip kept beside another one (see `numbered`)
+
+    def peers(self) -> Sequence[Any]:
+        return ()
+
+    def numbered(self, n: int) -> "TripSkill":
+        """This skill for the trip request `n` began beside another one: its claims are `trip.city@n`, `plan.total@n`."""
+        return _TripBeside(self, n)
 
     def owns(self, text):
         t = re.sub(r"\btravel times?\b", " ", text.lower())
@@ -630,12 +651,13 @@ class TripSkill(Skill):
                "hotel.candidates": "hotel candidates", "plan.hotel": "hotel", "plan.total": "total",
                "constraint.transport": "transport", "constraint.lodging": "hotel area", "constraint.meal": "meals",
                "constraint.depart": "departure", "constraint.return": "return",
-               "constraint.duration": "trip length", "constraint.party": "travel party"},
+               "constraint.duration": "trip length", "constraint.party": "travel party",
+               "constraint.hotel": "chosen hotel", "trip.cost": "trip total"},
         "ko": {"trip.city": "출장지", "constraint.budget": "예산", "plan.train": "KTX",
                "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계",
                "constraint.transport": "교통편", "constraint.lodging": "숙소 위치", "constraint.meal": "식사",
                "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간",
-               "constraint.party": "동행"}}
+               "constraint.party": "동행", "constraint.hotel": "고른 숙소", "trip.cost": "출장 합계"}}
 
     def label(self, cid: str) -> str:
         return self._LABELS["ko" if self.lang == "ko" else "en"].get(cid, cid)
@@ -657,7 +679,36 @@ class TripSkill(Skill):
         if budget:
             out.append(Claim("constraint.budget", CONSTRAINT, i18n.money(budget, self.lang), req,
                              label=self.label("constraint.budget"), at=at))
-        out += self._preferences(text, req, at)
+        out += self._stay(text, req, state, at, city or "")
+        held = {c.id for c in out}
+        for c in self._preferences(text, req, at):
+            if c.id not in held and not ("constraint.hotel" in held and c.id == "constraint.lodging" and not re.search(_PLACE, str(c.value).lower())):
+                out.append(c)
+        return out
+
+    def _stay(self, text: str, req: str, state: State, at: int, city: str) -> List[Claim]:
+        """The hotel a request picks by its letter or as the cheapest one, and the nights it counts from the ones there are."""
+        out: List[Claim] = []
+        state = State() if state is None else state   # a first message is read before there is any
+        hotels = CITIES[city]["hotels"] if city else self._city_of(state)["hotels"]
+        m = _PICK.search(text)
+        letter = next((g for g in m.groups() if g), "").upper() if m and not _NOT_PICKED.search(text[:m.start()]) else ""
+        if not letter and _CHEAPEST.search(text):
+            letter = min(hotels, key=lambda h: h[1])[0]
+        if letter in {h[0] for h in hotels}:
+            out.append(Claim("constraint.hotel", CONSTRAINT, self._hotel_name(letter), req, CONFIRMED, [], self.label("constraint.hotel"), at))
+        nights, m = 0, _MORE_NIGHTS.search(text)
+        if m:
+            g = m.groupdict()
+            word = (g["day"] or g["n"] or g["en"] or g["another"]).lower()
+            k = int(word) if word.isdigit() else _NIGHT_WORDS[word]
+            less = (g["how"] or "") in ("덜", "줄", "빼") or (g["how_en"] or "").lower() in ("fewer", "less")
+            nights = max(1, self._nights(state) + (-k if less else k))
+        elif _NIGHTS_SAID.search(text):
+            m = _NIGHTS_SAID.search(text)
+            nights = {**_NIGHT_WORDS, "다섯": 5, "four": 4, "five": 5}[(m.group("n") or m.group("en")).lower()]   # type: ignore[union-attr]
+        if nights:
+            out.append(Claim("constraint.duration", CONSTRAINT, _t(self.lang, f"{nights} night{'s' if nights > 1 else ''}", f"{nights}박"), req, CONFIRMED, [], self.label("constraint.duration"), at))
         return out
 
     def _preferences(self, text: str, req: str, at: int) -> List[Claim]:
@@ -698,14 +749,36 @@ class TripSkill(Skill):
         nights = [n for n in (_nights(v) for v in _values(state.get("constraint.duration"))) if n]
         return max(1, min(nights)) if nights else 2
 
-    def _hotels(self, state: State):
-        city, budget, nights = self._city_of(state), self._budget(state), self._nights(state)
+    def _all_hotels(self, state: State) -> List[Tuple[str, int, float]]:
+        """Every hotel of the city with its price for the nights there are, the best rated first."""
+        nights = self._nights(state)
         # the demo prices are for two nights
-        hotels = sorted(((h[0], h[1] * nights // 2, h[2]) for h in city["hotels"]), key=lambda h: -h[2])
+        return sorted(((h[0], h[1] * nights // 2, h[2]) for h in self._city_of(state)["hotels"]), key=lambda h: -h[2])
+
+    def _hotels(self, state: State):
+        """The hotels the plan may use: the one the user picked, whatever it costs, else the ones the budget leaves room for."""
+        city, budget, hotels = self._city_of(state), self._budget(state), self._all_hotels(state)
+        picked = [h for h in hotels if self._hotel_name(h[0]) in _values(state.get("constraint.hotel"))]
+        if picked:
+            return picked[:1]
         if budget:
-            room = budget - city["train"] - city["extras"]
+            room = budget - (city["train"] if self.fare(state) else 0) - city["extras"]
             hotels = [h for h in hotels if h[1] <= room]
         return hotels[:3]
+
+    def fare(self, state: State) -> bool:
+        """Whether there is a fare for the ride asked for: the demo data knows what the KTX costs and nothing else."""
+        modes = _values(state.get("constraint.transport"))
+        return not modes or bool(_WITHOUT_FARE.fullmatch(modes[0].strip()))
+
+    def costs(self, state: State) -> Dict[str, Any]:
+        """What the plan costs, by part: `train` is None without a fare, `hotel` None while none fits."""
+        city, hotels = self._city_of(state), self._hotels(state)
+        train = city["train"] if self.fare(state) else None
+        cheapest = min(self._all_hotels(state), key=lambda h: h[1])
+        return {"train": train, "extras": city["extras"], "hotel": hotels[0] if hotels else None, "nights": self._nights(state), "budget": self._budget(state),
+                "total": (train + city["extras"] + hotels[0][1]) if hotels and train is not None else None,
+                "cheapest": (cheapest[0], (train or 0) + city["extras"] + cheapest[1])}
 
     def _hotel_name(self, letter: str) -> str:
         return _t(self.lang, f"Hotel {letter}", f"숙소 {letter}")
@@ -724,9 +797,14 @@ class TripSkill(Skill):
         return label, _t(lang, f"{day} {city['depart']} {mode} ({frm}→{to})", f"{day} {city['depart']} {mode}({frm}→{to})")
 
     def next_step(self, state, req, at):
+        from . import links
+        return self._step(state, req, at) or (links.follow(self, state, req, at) if links.live(state) else None)
+
+    def _step(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        """The next claim of this trip itself, without the work that leans on it."""
         todo = [cid for cid in self.PIPELINE if state.get(cid) is None or state.get(cid).status == INVALID]
         if not todo:
-            return None
+            return self._cost(state, req, at)
         cid, city, lang = todo[0], self._city_of(state), self.lang
         mk = lambda typ, value, deps: Claim(cid, typ, value, req, CONFIRMED, deps, self.label(cid), at)  # noqa: E731
         # what each step is built on: the ride on the city, the day and the transport; the hotel on the city, the
@@ -749,11 +827,11 @@ class TripSkill(Skill):
                        f"{self._hotel_name(h[0])}({nights}박 {i18n.money(h[1], lang)})")
             else:
                 v = _t(lang, "no hotel fits", "맞는 숙소 없음")
-            claim = mk(DECISION, v, ["hotel.candidates"] + stay)
+            claim = mk(DECISION, v, ["hotel.candidates", "constraint.hotel"] + stay)
+        elif self.costs(state)["total"] is None:   # a part of it is not known: what the rest comes to is no total
+            claim = mk(DECISION, self._no_total(state), ["plan.train", "plan.hotel", "constraint.budget"])
         else:
-            hotels = self._hotels(state)
-            total = city["train"] + city["extras"] + (hotels[0][1] if hotels else 0)
-            budget = self._budget(state)
+            total, budget = self.costs(state)["total"], self._budget(state)
             v = _t(lang, "total ", "합계 ") + i18n.money(total, lang)
             if budget:
                 ok = total <= budget
@@ -763,9 +841,92 @@ class TripSkill(Skill):
         _log.info("trip step %s -> %s", cid, claim.value)
         return [claim]
 
+    def _no_total(self, state: State) -> str:
+        x, money = self.costs(state), lambda v: i18n.money(v, self.lang)
+        name, least = x["cheapest"]
+        if x["train"] is None:
+            ride = _values(state.get("constraint.transport"))[0]
+            rest = x["extras"] + x["hotel"][1] if x["hotel"] else least
+            return _t(self.lang, f"no total (no fare data for {ride}; {money(rest)} without it)", f"합계 미정({ride} 요금 자료 없음, 교통비를 빼면 {money(rest)})")
+        return _t(self.lang, f"no total (over the {money(x['budget'])} budget; the cheapest, with {self._hotel_name(name)}, is {money(least)})",
+                  f"합계 미정(예산 {money(x['budget'])} 초과, 가장 싼 {self._hotel_name(name)} 구성이 {money(least)})")
+
+    def _cost(self, state: State, req: str, at: int) -> Optional[List[Claim]]:
+        """The total as a number again, for the work that leans on it."""
+        c, total = state.get(self.COST), self.costs(state)["total"]
+        if c is None or c.status != INVALID or total is None:
+            return None
+        return [Claim(self.COST, FINDING, total, req, CONFIRMED, ["plan.total"], self.label(self.COST), at)]
+
     def pending(self, state):
         return [self.label(c) for c in self.PIPELINE
                 if state.get(c) is None or state.get(c).status == INVALID]
+
+
+class _TripBeside(TripSkill):
+    """A trip planned beside another one. It keeps its claims under ids that name the request that began it, so no value
+    of one trip can meet one of the other, on an open branch or in a merge."""
+
+    def __init__(self, base: TripSkill, n: int) -> None:
+        super().__init__(base.lang)
+        self.of, self.name, self.conversation, self.peers = n, f"trip@{n}", base.conversation, base.peers   # type: ignore[method-assign]
+        self.produces = tuple(f"{cid}@{n}" for cid in TripSkill.produces)
+        self.work = {f"{TripSkill.COST}@{n}": {}}
+
+    def _in(self, state: State) -> State:
+        """`state` as the trip skill reads it: this trip's claims under their plain ids, and no other trip's."""
+        out, mark = State(), f"@{self.of}"
+        for c in state:
+            head, at, tail = c.id.partition("#")
+            if head.endswith(mark):
+                c = c.clone()
+                c.id, c.depends_on = head[:-len(mark)] + at + tail, [d[:-len(mark)] if d.endswith(mark) else d for d in c.depends_on]
+            elif TripSkill.names(self, head.partition("@")[0]):
+                continue
+            out.put(c)
+        return out
+
+    def taken(self, state: State) -> State:
+        """`state` of a branch that holds this trip alone under the plain ids, with the ids of this one."""
+        out, mark = State(), f"@{self.of}"
+        plain = lambda cid: TripSkill.names(self, cid.partition("#")[0])  # noqa: E731
+        for c in state:
+            c = c.clone()
+            if plain(c.id):
+                head, at, tail = c.id.partition("#")
+                c.id = head + mark + at + tail
+            c.depends_on = [d + mark if plain(d) else d for d in c.depends_on]
+            out.put(c)
+        return out
+
+    def _out(self, claims: Optional[List[Claim]]) -> Optional[List[Claim]]:
+        for c in claims or ():
+            if TripSkill.names(self, c.id):
+                c.id = f"{c.id}@{self.of}"
+            c.depends_on = [f"{d}@{self.of}" if TripSkill.names(self, d) else d for d in c.depends_on]
+        return claims
+
+    def names(self, cid):
+        head, at, n = cid.partition("@")
+        return super().names(head) if at and n == str(self.of) else []
+
+    def label(self, cid: str) -> str:
+        return super().label(cid.partition("@")[0])
+
+    def title_on(self, text, state):
+        return super().title_on(text, self._in(state))
+
+    def interpret(self, text, req, state, at):
+        return self._out(super().interpret(text, req, self._in(state), at)) or []
+
+    def _step(self, state, req, at):
+        return self._out(super()._step(self._in(state), req, at))
+
+    def pending(self, state):
+        return super().pending(self._in(state))
+
+    def costs(self, state):
+        return super().costs(self._in(state) if any(c.id.endswith(f"@{self.of}") for c in state) else state)
 
 
 # --- Calendar (offline demo data) ---------------------------------------------

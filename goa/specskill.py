@@ -850,6 +850,8 @@ def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[i
     hits = []
     for cid, words in keywords:
         for w in words:
+            if w not in t:
+                continue   # most words are not there: none of them needs a pattern
             if re.search(r"[a-z0-9]", w):
                 pat = rf"(?<![a-z]){re.escape(w)}(?![a-z])"
             else:

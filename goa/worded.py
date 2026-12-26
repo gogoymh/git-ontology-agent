@@ -21,12 +21,19 @@ JOB, ITEM, FIELD, RESULT, NUM, TIMES = "[\ue000-\ue03f]", "[\ue040-\ue0ff]", "[\
 _FROM = {JOB: 0xE000, ITEM: 0xE040, FIELD: 0xE100, RESULT: 0xE200, NUM: 0xE280, TIMES: 0xE400}
 _UNIT = lazy(r"\s?(?:(?P<won>원(?!래|가)|won\b|krw\b)|(?P<pct>%p?|퍼센트|프로(?![가-힣]{2})|percent\b)|(?P<time>개월|시간|주일|일간?(?!정)|년|달(?!러)|months?\b|hours?\b|days?\b|weeks?\b|years?\b)"
              r"|(?P<cnt>개|대(?!신)|명|장|권|병|잔|박스|상자|세트|벌|켤레|자루|통|팩|봉지|건|units?\b|pcs\b|pieces?\b|boxes\b|sets?\b|people\b))")
-_FACTOR = lazy(r"(?P<n>\d{1,4}(?:\.\d{1,2})?|한|두|세|네|다섯|열)\s?배(?=로|까지|만큼|\s|$|가|를)|(?P<half>절반|반값|(?<![가-힣])반(?=으로)|\bhalf(?: of)?\b)|(?P<two>\b(?:twice|double)\b)|(?P<three>\btriple\b)|\b(?P<en>\d{1,3}|two|three|four|five) times\b")
+_FACTOR = lazy(r"(?P<n>\d{1,4}(?:\.\d{1,2})?|한|두|세|네|다섯|열)\s?배(?=로|까지|만큼|\s|$|가|를)|(?P<half>절반|반값|(?<![가-힣])반(?=으로)|\bhalf(?: of)?\b)|(?P<den>\d{1,3})\s?분의\s?(?P<num>\d{1,3})(?=으로|로|만|을|를|\s|$)|(?P<part>\b(?:(?:a|one)[ -](?:third|quarter|half)|(?:two|three)[ -](?:thirds|quarters))\b)|(?P<two>\b(?:twice|double)\b)|(?P<three>\btriple\b)|\b(?P<en>\d{1,3}|two|three|four|five) times\b")
 _KO_N = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "열": 10, "two": 2, "three": 3, "four": 4, "five": 5}
+_PART_WORDS = {"third": 3, "quarter": 4, "half": 2}
+# "두 번째 항목", "제일 비싼 거", "the second one": an item called by its place or its price
+_BY_PLACE = lazy(r"(?:(?P<ko>첫|두|세|네|다섯|여섯) ?번째|(?P<last>마지막))\s?(?:항목|거|것|품목|물건|상품|줄)(?![가-힣]{3})|\b(?:the )?(?P<en>first|second|third|fourth|fifth|last) (?:one|item|line|product)\b")
+_BY_PRICE = lazy(r"(?:제일|가장)\s*(?P<ko>비싼|싼|저렴한)\s?(?:항목|거|것|품목|물건|상품)(?![가-힣]{3})|\b(?:the )?(?P<en>most expensive|priciest|cheapest) (?:one|item|line|product)\b")
+_PLACES = {"첫": 0, "두": 1, "세": 2, "네": 3, "다섯": 4, "여섯": 5, "first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
 _DAY_WORDS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "닷새": 5, "엿새": 6, "일주일": 7, "보름": 15}
 _DAY = lazy(r"(?<![가-힣])(?:하루|이틀|사흘|나흘|닷새|엿새|일주일|보름)")
 # names a value goes by beside its label and keywords
 _MORE_NAMES = {"total": ("총액", "총 금액", "총금액", "합계 금액", "합계", "총합", "총합계", "grand total", "total"), "net": ()}
+_SAVED_NET = ("총액", "총 금액", "만기액", "만기 금액", "받는 돈")
+_MONTHLY = lazy(r"(?<![가-힣\d])월(?=\s?\d[\d,.]*\s?(?:천|백|십)?만?\s?원)")     # "월 70만원으로"
 _PAY_NET = ("실수령액", "실수령", "세후 금액", "세후", "net pay", "take-home pay")
 _NO_NAME = frozenset(("each", "per unit", "% off", "base", "tax", "over"))
 _FIELDS = {"q": ("수량", "개수", "갯수", "number of", "quantity of", "quantity", "qty", "count", "number"), "u": ("단가", "가격", "개당 가격", "unit price", "price"),
@@ -103,9 +110,27 @@ def _vocabulary(jobs: List[Any]) -> Dict[str, List[Tuple[str, Name]]]:
         for cid in skill.work:
             if listed and re.search(r"\.[a-z]\d+$", cid):
                 continue
-            for w in {*skill.names(cid), *(_MORE_NAMES["total"] if cid.endswith(".total") else ()), *(_PAY_NET if cid == "payroll.net" else ())}:
+            for w in {*skill.names(cid), *(_MORE_NAMES["total"] if cid.endswith(".total") else ()), *(_PAY_NET if cid == "payroll.net" else ()), *(_SAVED_NET if cid == "deposits.net" else ())}:
                 put(RESULT, w, Name(job, cid))
     return out
+
+
+def _pointed(m: "re.Match[str]", jobs: List[Any]) -> Optional[Name]:
+    """The item "두 번째 항목" or "the most expensive item" points at, in the only list there is."""
+    held = [j for j in jobs if isinstance(j.skill, lists.ListSkill)]
+    if len(held) != 1:
+        return None
+    job, g = held[0], m.groupdict()
+    if "last" in g:
+        k = -1 if g["last"] else _PLACES[g["ko"] or g["en"]]
+        return Name(job, "", job.skill.items[k][0]) if k < len(job.skill.items) else None
+    p = job.skill.name + "."
+    price = {i: next((c.value for f in "ua" for c in [job.state.get(f"{p}{f}{i}")] if c is not None), None) for i, _ in job.skill.items}
+    if any(type(v) not in (int, float) for v in price.values()):
+        return None
+    best = (min if (g["ko"] or g["en"]) in ("싼", "저렴한", "cheapest") else max)(price.values())
+    at = [i for i, v in price.items() if v == best]
+    return Name(job, "", at[0]) if len(at) == 1 else None
 
 
 def read(a: "Agent", message: str) -> Optional[Said]:
@@ -129,8 +154,15 @@ def mark(message: str, jobs: List[Any]) -> Said:
     free = lambda x, y: all(y <= p or q <= x for p, q, _, _ in spots)  # noqa: E731
     for m in _FACTOR.finditer(t):
         g = m.groupdict()
-        n = 0.5 if g["half"] else 2 if g["two"] else 3 if g["three"] else _KO_N.get(g["n"] or g["en"]) or float(g["n"] or g["en"])
+        if g["den"] and not int(g["den"]):
+            continue
+        said = re.split(r"[ -]", g["part"]) if g["part"] else []
+        n = {"a": 1, "one": 1, "two": 2, "three": 3}[said[0]] / _PART_WORDS[said[1].rstrip("s")] if said else int(g["num"]) / int(g["den"]) if g["den"] else 0.5 if g["half"] else 2 if g["two"] else 3 if g["three"] else _KO_N.get(g["n"] or g["en"]) or float(g["n"] or g["en"])
         spots.append((m.start(), m.end(), TIMES, n))
+    for m in [*_BY_PLACE.finditer(t), *_BY_PRICE.finditer(t)]:
+        hit = _pointed(m, jobs)
+        if hit is not None and free(*m.span()):
+            spots.append((*m.span(), ITEM, [hit]))
     words = _vocabulary(jobs)
     for w in sorted((w for w in words if w in t), key=lambda w: (-len(w), w)):
         for m in re.finditer(_named(w), t):
@@ -140,6 +172,10 @@ def mark(message: str, jobs: List[Any]) -> Said:
                 if kind != JOB and JOB in kinds:   # "월급" begins a payslip and is an input of severance pay
                     kind = FIELD if FIELD in kinds else kind
                 spots.append((*m.span(), kind, [n for k, n in words[w] if k == kind]))
+    monthly = [Name(j, x["id"]) for j in jobs for x in j.skill.inputs if "매월" in x.get("keywords", ())]
+    for m in _MONTHLY.finditer(t) if monthly else ():
+        if free(*m.span()):
+            spots.append((*m.span(), FIELD, monthly))
     blank = list(t)
     for x, y, _, _ in spots:
         blank[x:y] = "·" * (y - x)

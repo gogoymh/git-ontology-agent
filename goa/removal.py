@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Set, Tu
 
 from . import earlier, i18n, inquiry, limits, links, lists, log, notes, settled
 from .ontology import CONFIRMED, DECISION, FINDING, INVALID, PROGRESS, REQUEST, Claim, State
-from .patterns import lazy
+from .patterns import later, lazy
 from .skills import CalendarSkill, TripSkill
 from .specskill import SpecSkill
 
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("removal")
+trips = later("trips")
 
 GONE = "deleted:"     # the `source_ref` of the Request claim that began deleted work
 _DELETE = lazy(r"(?:삭제|제거|폐기)(?:를|을)?\s?(?:해|하자|부탁)[가-힣 ]*[.!~]*$|(?:지워|없애|비워|날려)(?:\s?(?:줘|주세요|버려|줄래|요|봐))*[.!~]*$|(?:지우|없애|비우)자[.!]*$|(?:삭제|제거|폐기)[.!]*$"
@@ -44,6 +45,9 @@ def _pieces(a: "Agent", main: State) -> List[Target]:
     for s in settled.jobs(a.skills, main) + [s for s in a.skills if isinstance(s, CalendarSkill) and any(c.id.startswith("meeting.") for c in main)]:
         if s.name == "own" or any(x.base.name == s.name for x in out):
             continue
+        if isinstance(s, TripSkill):
+            out += [Target(x.skill, x.skill, x.n, x.skill.title_on("", main)) for x in trips.trips(a) if x.task is None]
+            continue
         if isinstance(s, lists.ListSkill) or not isinstance(s, SpecSkill):
             out.append(Target(s, s, 0, s.title_on("", main)))
             continue
@@ -62,7 +66,7 @@ def _ids(t: Target, main: State) -> List[str]:
     if isinstance(t.base, lists.ListSkill):
         return [cid for cid in live if cid.startswith(t.base.name + ".")]
     if isinstance(t.base, TripSkill):
-        return [cid for cid in live if cid.startswith(("trip.", "plan.", "hotel."))]
+        return [cid for cid in live if t.skill.names(cid)]   # its conditions too: no budget is left beside a trip that is gone
     if not isinstance(t.base, SpecSkill):
         return [cid for cid in live if cid.startswith("meeting.")]
     at = t.skill.name.partition("@")[2]

@@ -179,6 +179,25 @@ def three(cid, typ, base, ours, theirs, **kw):
     return mk(base, "req.1", 1), mk(ours, "req.2", 2), mk(theirs, "req.3", 3)
 
 
+class Text(unittest.TestCase):
+    def test_states_of_one_text_share_nothing(self):
+        text = State([Claim("trip.city", ASSUMPTION, "Busan", "req.1"), Claim("plan.total", DECISION, ["A", 3], "req.1", depends_on=["trip.city"])]).to_yaml()
+        first = State.from_yaml(text)
+        first.get("trip.city").value = "Daegu"
+        first.get("plan.total").value.append(4)
+        first.get("plan.total").depends_on.append("x")
+        again = State.from_yaml(text)
+        self.assertEqual((again.get("trip.city").value, again.get("plan.total").value, again.get("plan.total").depends_on), ("Busan", ["A", 3], ["trip.city"]))
+
+    def test_a_claim_written_before_is_written_as_it_is_now(self):
+        c = Claim("a.b", FINDING, 1, "req.1")
+        for value, written in ((1, '"value": 1,'), (True, '"value": true,'), (1, '"value": 1,'), ("1", '"value": "1",')):
+            c.value = value
+            self.assertIn(written, State([c]).to_yaml())
+        c.depends_on.append("a.c")
+        self.assertIn('"depends_on": ["a.c"]', State([c]).to_yaml())
+
+
 class MergeRules(unittest.TestCase):
     def test_one_side_change_wins_without_rules(self):
         b, _, t = three("x.v", DECISION, "a", "a", "b")
