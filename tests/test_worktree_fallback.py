@@ -61,7 +61,8 @@ class RefusedWorktree(unittest.TestCase):
         warned = [l for l in err.splitlines() if "git worktree add refused for req/1" in l]
         self.assertEqual(len(warned), 1, err)
         self.assertIn("WARNING goa.worktree", warned[0])
-        self.assertIn("reference-transaction hook", warned[0])
+        # git's own words for the refusal differ by version: 2.50 says "ref updates aborted by hook"
+        self.assertRegex(warned[0], r"reference-transaction hook|ref updates aborted by hook")
         branches = self.git("for-each-ref", "--format=%(refname)").stdout.split()
         self.assertEqual(branches, ["refs/heads/trunk"])
         self.assertEqual(len(self.git("worktree", "list", "--porcelain").stdout.split("worktree ")) - 1, 1)

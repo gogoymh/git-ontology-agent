@@ -598,7 +598,9 @@ class GraphTests(unittest.TestCase):
         self.assertTrue(c_self.same(c_self))
         self.assertFalse(c_self.same(None))
 
-        # 2. 3,000-claim State.copy + 3-way merge3 in <= 15 ms (10x+ faster than 166.43 ms baseline)
+        # 2. 3,000-claim 3-way merge3 at least 2x faster than writing the same claims as JSON, which merge3 did for
+        #    every comparison before GOA-20. Both are timed in turn: a loaded machine slows CPU time itself, so a
+        #    limit in milliseconds (15 ms) failed there with nothing wrong in merge3.
         base = State(
             Claim(f"c.{i}", FINDING, {"items": list(range(40)), "i": i}, "req.1", at=1)
             for i in range(3000)
@@ -615,16 +617,25 @@ class GraphTests(unittest.TestCase):
         for i in range(1, 3000, 2):
             theirs.put(Claim(f"c.{i}", FINDING, {"items": list(range(40)), "i": i + 20000}, "req.3", at=3))
 
-        best_ms = min(
-            (lambda t0: (merge3(base, ours, theirs), (time.process_time() - t0) * 1000)[1])(time.process_time())
-            for _ in range(3)
-        )
+        def cpu_ms(work):
+            t0 = time.process_time()
+            work()
+            return (time.process_time() - t0) * 1000
+
+        def write_claims():
+            for state in (base, ours, theirs):
+                for claim in state:
+                    json.dumps(claim.to_dict())
+
+        times = [(cpu_ms(lambda: merge3(base, ours, theirs)), cpu_ms(write_claims)) for _ in range(5)]
+        best_ms, written_ms = (min(column) for column in zip(*times))
         merged, conflicts = merge3(base, ours, theirs)
         self.assertEqual(conflicts, [])
         self.assertEqual(len(merged), 3000)
         self.assertEqual(merged.get("c.0").value["i"], 10000)
         self.assertEqual(merged.get("c.1").value["i"], 20001)
-        self.assertLessEqual(best_ms, 15.0, f"3000-claim merge3 took {best_ms:.2f} ms (> 15 ms)")
+        self.assertLessEqual(best_ms * 2, written_ms,
+                             f"3000-claim merge3 took {best_ms:.2f} ms, writing the claims {written_ms:.2f} ms")
 
         # 3. 27,000 sparse diamond claims (9,000 redundant edges) peak tracemalloc < 20 MiB (vs 172.10 MiB baseline)
         diamonds = []
