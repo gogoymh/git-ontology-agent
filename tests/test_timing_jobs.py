@@ -41,6 +41,22 @@ class JobsTest(unittest.TestCase):
         code, err = self.run_with('{"tests.test_busy": 1, "tests.test_idle": 1}', busy=burn, idle="pass")
         self.assertEqual(code, 1)
         self.assertIn("1 module(s) over their cpu budget: tests.test_busy", err)
+        self.assertEqual(err.count("tests.test_busy measured again alone"), 1)
+
+    # The module is imported by discovery, then by each worker: the count of imports says which run this is.
+    COUNTED = ("import os, time, unittest\nseen = __file__ + '.seen'\nopen(seen, 'a').write('x')\nrun = os.path.getsize(seen) - 1\n"
+               "class T(unittest.TestCase):\n    def test_it(self):\n        t = time.process_time()\n"
+               "        while run == 1 and time.process_time() - t < 1.3: pass\n        %s\n")
+
+    def test_over_budget_only_among_others_is_measured_again_and_passes(self):
+        code, err = self.run_with('{"tests.test_busy": 1, "tests.test_idle": 1}', busy=self.COUNTED % "pass", idle="pass")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(err, r"tests\.test_busy measured again alone: cpu 1\.\d+s, then 0\.\d+s \(budget 1s\)")
+
+    def test_a_failure_is_not_run_again(self):
+        code, err = self.run_with('{"tests.test_busy": 1, "tests.test_idle": 1}', busy=self.COUNTED % "self.assertEqual(run, 2)", idle="pass")
+        self.assertEqual(code, 1)
+        self.assertNotIn("measured again", err)
 
 
 if __name__ == "__main__":

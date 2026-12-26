@@ -18,7 +18,8 @@ Two limits apply to each module:
     python scripts/test_timing.py --limit 1000 --record-budgets
 
 With --jobs N, each module runs in a process of its own, N at a time, the one with the largest budget first.
-The limits stay per module: each process measures its own wall clock and CPU time, its children included.
+The limits stay per module: each process measures its own wall clock and CPU time, its children included. A module
+that passes but is over its CPU budget is measured once more, alone, after the others; it fails when it is over again.
 
 Exit status: 0 when every test passes and every module is under both limits, 1 otherwise.
 """
@@ -102,8 +103,10 @@ def run_modules(groups):
             not result.wasSuccessful())
 
 
-def run_parallel(groups, jobs, top, budgets):
-    """The same as `run_modules`, each module in a process of its own and `jobs` of them at a time."""
+def run_parallel(groups, jobs, top, budgets, limit=DEFAULT_LIMIT):
+    """The same as `run_modules`, each module in a process of its own and `jobs` of them at a time. A module whose tests
+    passed but took more CPU than its budget is measured once more when nothing else runs, and that measure counts: a busy
+    machine makes the same work cost more CPU. One that failed, or that is over the wall-clock limit too, is not run again."""
     def one(mod):
         with tempfile.TemporaryDirectory(prefix="test-timing-") as tmp:
             report = os.path.join(tmp, "report.json")
@@ -120,15 +123,28 @@ def run_parallel(groups, jobs, top, budgets):
             return ran, timings, failures, errors, failed, text
 
     order = sorted(groups, key=lambda m: -(budgets or {}).get(m, 0))  # the long ones first, so none is left at the end
-    ran, timings, failures, errors, failed = 0, [], [], [], False
+    ran, timings, failures, errors, failed, again = 0, [], [], [], False, []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for n, times, fails, errs, bad, text in pool.map(one, order):
             ran, failed = ran + n, failed or bad
-            timings += [tuple(t) for t in times]
+            for t in map(tuple, times):
+                over = not bad and t[1] in (budgets or {}) and t[3] > budgets[t[1]] and t[0] <= limit
+                (again if over else timings).append(t)
             failures += fails
             errors += errs
             if bad:
                 print(text, file=sys.stderr)
+    for first in again:
+        mod = first[1]
+        _, times, fails, errs, bad, text = one(mod)
+        second = next((tuple(t) for t in times if t[1] == mod), first)
+        print("test_timing: %s measured again alone: cpu %.2fs, then %.2fs (budget %.0fs)" % (mod, first[3], second[3], budgets[mod]), file=sys.stderr)
+        timings.append(second)
+        failures += fails
+        errors += errs
+        if bad:
+            failed = True
+            print(text, file=sys.stderr)
     return ran, timings, failures, errors, failed
 
 
@@ -190,7 +206,7 @@ def main(argv=None):
 
     t_all = time.perf_counter()
     if args.jobs > 1:
-        ran, timings, failures, errors, failed = run_parallel(groups, args.jobs, top, budgets)
+        ran, timings, failures, errors, failed = run_parallel(groups, args.jobs, top, budgets, args.limit)
     else:
         ran, timings, failures, errors, failed = run_modules(groups)
     total = time.perf_counter() - t_all
