@@ -122,6 +122,43 @@ class Applying(Folder):
         self.assertEqual(git(self.ws, "show", "HEAD:a.txt"), "x")
         self.assertEqual(git(self.ws, "show", "main:b.txt"), "bee")
 
+    def test_uncommitted_edits_are_seen_and_never_committed(self):
+        self.write("a.txt", LINES.replace("l1\n", "USER\n"))
+        self.write("draft.md", "mine\n")
+        git(self.ws, "add", "draft.md")
+        before = git(self.ws, "status", "--porcelain")
+        wt = self.m.create(1)
+        with open(os.path.join(wt.workdir, "a.txt")) as f:
+            seen = f.read()
+        self.assertIn("USER", seen)
+        self.write("a.txt", seen.replace("l9", "GOA"), wt.workdir)
+        self.write("b.txt", "GOA\n", wt.workdir)
+        got = self.m.merge(wt)
+        self.assertEqual(sorted(got.changes), [("M", "a.txt", True), ("M", "b.txt", False)])
+        self.assertEqual(self.read("a.txt"), LINES.replace("l1\n", "USER\n").replace("l9", "GOA"))
+        self.assertEqual(git(self.ws, "status", "--porcelain"), before)
+        self.assertNotIn("USER", git(self.ws, "log", "-p", "HEAD"))
+
+    def test_an_edit_of_the_same_length_in_the_same_second_is_seen(self):
+        for i in range(6):   # git tells such a file by the time of its index, which a copy has to keep
+            self.assertEqual(self.m.merge(self.edit(i + 1, a=self.read("a.txt").replace(f"l{i}\n", f"G{i}\n"))).status, "clean")
+            self.write("a.txt", self.read("a.txt").replace("l10\n" if i % 2 == 0 else "u10\n", "u10\n" if i % 2 == 0 else "l10\n"))
+        self.assertEqual(self.read("a.txt").split()[:7], ["G0", "G1", "G2", "G3", "G4", "G5", "l6"])
+        self.assertIn("l10\n", self.read("a.txt"))
+
+    def test_a_file_that_changes_while_it_is_applied(self):
+        wt, real, times = self.edit(a=LINES.replace("l3", "GOA")), landing.Place._journal, []
+
+        def journal(place, what):
+            real(place, what)
+            if not times:
+                times.append(1)
+                self.write("a.txt", LINES.replace("l9", "typed meanwhile"))
+        with mock.patch.object(landing.Place, "_journal", journal):
+            got = self.m.merge(wt)
+        self.assertEqual((got.status, got.changes), ("clean", [("M", "a.txt", True)]))
+        self.assertEqual(self.read("a.txt"), LINES.replace("l3", "GOA").replace("l9", "typed meanwhile"))
+
     def test_a_hook_sees_the_commit_and_may_format_it(self):
         self.write(".git/hooks/pre-commit", "#!/bin/sh\ngrep -q bad a.txt && { echo 'no bad words' >&2; exit 1; }\necho formatted >> a.txt\ngit add a.txt\n")
         os.chmod(os.path.join(self.ws, ".git/hooks/pre-commit"), 0o755)
