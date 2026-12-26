@@ -180,6 +180,10 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
         a.n += 1
         a._incoming = (f"req.{a.n}", text)
         return notes.tell(a, text, a.n, "trip", say("정해진 변경이 아니라서 일정은 그대로 두었습니다. 바꾸려면 ‘대구로 바꿔줘’처럼 말씀해 주세요.", "That is no decided change, so the trip stays as it is. To change it, say it like “change it to Daegu”."))
+    from . import together
+    what = _PRICED.search(t)
+    if what and len(together.parts(text)) < 2 and not all_[0].skill._city(t) and not re.search(rf"{_TRIP}|{_TRIP_MONEY}", what.group(1) or what.group(2)):
+        return None   # the price of something no trip has: "환율 얼마야?"
     if not named and not (_THAT_CITY.match(t) and all_[0].skill._city(t)) and not (_ABOUT.search(t) if works or others else _ABOUT.search(t) or _TOTAL.search(t) or _SHOWN.match(t) or parse_money(t) or not speech.asks(t) and _only_party(all_[0], text)):
         return None
     if others and not named and not re.search(_TRIP, t) or works and not named and not _THAT_CITY.match(t) and not re.search(rf"{_TRIP}|숙소|호텔|기차|ktx|교통|묵|\d\s?박|밤|\b(?:hotel|train|nights?)\b", t):
@@ -508,6 +512,11 @@ _OWN = lazy(r"^(?:내|제|우리|나|저|예산|경비|돈|i|we)$")
 
 
 _OTHERS_MONEY = lazy(rf"^\W*(?:만약\s*|혹시\s*)?([가-힣]{{2,8}}?)(?:이|가|은|는)?\s+(?:{arith.AMOUNT})\s?원?이?면")
+
+
+_PRICED = lazy(r"([가-힣]{2,12}?)(?:은|는|이|가)?\s*얼마|\bhow much (?:is|are) (?:the |a |an |my |our )?([a-z]{3,}(?: [a-z]{3,})?)")
+_TRIP_MONEY = (rf"{_BUDGET}|합계|총|전부|전체|모두|비용|경비|금액|한도|숙소|호텔|숙박|방값|교통|기차|열차|ktx|버스|식비|기타|그거|이거|그럼|그러면|지금|혹시|대략|일정|계획|[서면고씩당에게도]$|^(?:다|합|돈|총액|그건|이건|이게|그게|전부|결국|도합)$"
+               r"|\b(?:it|this|that|all|everything|total|cost|hotel|train|ktx|transport|fare|room|stay|food|extras?|whole|budget|left)\b")
 
 
 def _is_new(word: str, x: Trip) -> bool:

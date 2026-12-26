@@ -752,8 +752,13 @@ def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
     if not said or not _only_about(t, said, skill, job.state):
         return None
     rows = [job.state.get(cid) for cid in dict.fromkeys(s.cid for s in said)]
-    return " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.exact(skill, c.id, c.value)}입니다.",
-                        f"The {c.label or c.id} is {say.exact(skill, c.id, c.value)}.") for c in rows)
+    out = " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.exact(skill, c.id, c.value)}입니다.",
+                       f"The {c.label or c.id} is {say.exact(skill, c.id, c.value)}.") for c in rows)
+    early = getattr(job.state, "early", set())
+    left = [job.state.get(cid).label or cid for cid in skill.produces if cid in early]
+    if left and not early.intersection(c.id for c in rows) and any(c.type in (FINDING, DECISION) for c in rows):   # settled, and the rest is not
+        out += say(f" {i18n.josa(', '.join(left[:3]), '은/는')} 아직 진행 중입니다.", f" The {i18n.join(left[:3], 'en')} {'is' if len(left) == 1 else 'are'} still in progress.")
+    return out
 
 
 # --- the past ---------------------------------------------------------------------------------------------------------------

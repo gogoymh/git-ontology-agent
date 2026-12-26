@@ -113,6 +113,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             until = say(" 유효 기간은 말씀하신 적이 없어 정해져 있지 않습니다.", " No expiry date was ever given for it.") if re.search(r"유효|valid", t) else ""
             out.append(f"{title}: {verdict}{until}\n" + say("조건: ", "Conditions: ") + ", ".join(given) + "\n" + say("결과: ", "Results: ") + ", ".join(got))
         else:
+            if job.ref != "main":   # before the text, not in it: the text is copied as it is
+                out.append(say(*inquiry._OPEN_NOW))
             out.append(say(f"{title} 문구입니다. 그대로 복사해 쓰세요.\n\n안녕하세요.\n요청하신 {title} 내용을 보내 드립니다.\n\n", f"Here is the text for the {title}, ready to copy.\n\nHello,\n\nHere is the {title} you asked for.\n\n")
                        + "\n".join(f"- {x}" for x in [*given, *got]) + say("\n\n확인하시고 궁금한 점은 회신해 주세요.\n감사합니다.", "\n\nPlease reply if you have any questions.\n\nBest regards,"))
     return notes.tell(a, text, n, kind, "\n\n".join(out), jobs[0].ref)

@@ -60,7 +60,7 @@ def reads(text: str, skills: Sequence[Any] = ()) -> bool:
 
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """The answer to a request for a text; None when it is none, or when it is made of work that is done."""
-    if a.pending or not reads(text, a.skills) or todo.lists(text) or a.n and spoken.reads(a, text) or not re.search(r"\d", text) and a._jobs() and finished._WRITE.search(text.lower()) and finished._held(a, text):
+    if a.pending or not reads(text, a.skills) or todo.lists(text) or a.n and spoken.reads(a, text) or not re.search(r"\d", text) and a._jobs() and finished._WRITE.search(text.lower()) and finished._held(a, text, True):
         return None
     if not a.llm.offline:
         _log.info("a text is asked for: the model gets the message as it is")
