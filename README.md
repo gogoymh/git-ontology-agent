@@ -299,6 +299,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "What if the quantity were 30?" | the results with 30 next to the ones now; nothing is stored |
 | "What if the unit price goes up 10%?", "What if the quantity doubled?" | the ratio worked out on the value there is: ₩363,000 |
 | "What if the quantity were 30?", then "OK, go with that" | the value on offer becomes one ordinary correction, from the request that accepts it; if the work changed in between, it asks first |
+| "What if the quantity were 30?", "and with a 10% discount on top?", then "do both" | the second stands on the first: ₩445,500; both values go in as one correction |
+| "What if the rent is 600,000 won?" | a quote has no rent: it names the word, works nothing out, and there is nothing to accept afterwards; with a model connected, the model takes it |
 | "Compare 10, 20 and 30 units", then "The third one" | sets 30 |
 | "Compare 10 and 20 units", "What is the total for 10, 20 and 30 units?" | each value with its result: ₩165,000, ₩330,000, ₩495,000 |
 | "Our competitor charges 12,000 won", "Should I raise the price to 18,000 won?" | noted as hearsay, or answered as a what-if; no value changes until you say so |
@@ -345,6 +347,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "20% off 5 of the 20 units", "Add an installation fee of 50,000 won" | only those 5 are discounted: ₩313,500; the fee is added without VAT, and it says so |
 | "Should I maybe raise the price to 20,000? not sure" | shown as a what-if; a doubt changes nothing |
 | "Split it between 5 people", "What if I pay it over 4 months?", "How much more is it if I order 12?" | worked out from the stored total; nothing is stored |
+| "Run it again without VAT", "recalculate at 18,000 won" | the change is made; the request to show the result is never read as an item or a value |
 | "Double check that" | everything is worked out again from its inputs, with each formula |
 | "Change the quantity to 30 once the client approves", then "the client approved" | kept as waiting, nothing changes; the second message makes the change |
 | "Change the quantity to 30 zorp" | it could not read "zorp", so the quantity stays; "yes" makes the change |
