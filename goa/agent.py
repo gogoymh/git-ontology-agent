@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-codegraph, listfollow, phrased, shortly, steering = map(later, ("codegraph", "listfollow", "phrased", "shortly", "steering"))
+apart, codegraph, listfollow, phrased, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "shortly", "steering"))
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -748,6 +748,10 @@ class Agent:
             open_ = self.open_tasks()
             if not open_ and self._held("main")[1].held():
                 return [raw]
+        if self.offline:
+            pieces = apart.split(raw, self.skills)
+            if len(pieces) > 1 or pieces[0] != raw:
+                return pieces
         if self.offline and listing.begins(raw, self.skills):
             return [raw]
         if self.offline:
@@ -1119,6 +1123,9 @@ class Agent:
                 return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
                                   source_ref="main")]
             return self._begin(text, n, independent=self._busy_elsewhere())
+        if isinstance(text, apart.Piece):   # cut from one message: beside the pieces before it, never more of one
+            _log.info("%s is a piece of work of its own beside %s", req, [t.branch for t in open_])
+            return self._begin(text, n, independent=True)
         target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
         if self._side == "goa" and self._not_ours(text, open_, rel, probed):
             raise taking.Pass()
@@ -1742,7 +1749,7 @@ class Agent:
                     state.put(c)
                     if not c.depends_on:  # a value of the new work itself follows nothing
                         state.claims.pop(link_id(c.id), None)
-            name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not made else ""
+            name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not hasattr(skill, "items") else ""
             if name:
                 state.put(Claim(shelf.name_id(n), CONSTRAINT, name, task.req, label="작업 이름" if i18n.template_lang(self.lang) == "ko" else "work name", at=self.clock))
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say

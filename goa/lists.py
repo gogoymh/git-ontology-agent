@@ -294,6 +294,9 @@ class ListSkill(SpecSkill):
         if self.kind == listkinds.RECIPE:
             inputs.append({"id": p + "serves", "type": ASSUMPTION, "label": _t("servings", "인분"), "parse": "number", "keywords": ["servings", "serves", "인분"], "min": 0.5, "max": 10000})
             values["serves"] = [p + "serves"]
+        if self.kind == listkinds.PAY:
+            inputs.append({"id": p + "tax", "type": ASSUMPTION, "label": _t("income tax rate (%)", "소득세율(%)"), "parse": "number", "unit": "%", "keywords": ["tax", "세율"], "min": 0, "max": 100})
+            values["tax"] = [p + "tax"]
         self.criteria = []
         crit = state.get(p + "crit")
         if crit is not None:
@@ -812,6 +815,9 @@ def _read_kind(head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     return next((r for r in (_of_kind_read(k, head, body, known) for k in kinds[:3]) if r is not None), None)
 
 
+_PART_OF_PAY = lazy(r"수당|기본급|상여|보너스|공제|세금|식대|연장|야근|시급|주휴|퇴직|월급|급여|연봉|근속|성과급|교통비|\b(?:pay|bonus|tax|overtime|allowance|hours?|hourly|deduction|base|gross|net|rate)\b", re.IGNORECASE)
+
+
 def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     parts = [p.strip() for p in _PART.split(body) if p and p.strip()]
     if kind == listkinds.CARD:
@@ -835,6 +841,8 @@ def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Opti
         return None  # minutes and kilometres make no sum; a list with prices is one of what was spent
     if len(items) < KINDS[kind].least or len(unread) >= len(items) or any(x.name.lower() == k.lower() for x in items for k in known):
         return None
+    if kind == listkinds.PAY and any(x.a is None or x.a < 100000 or _PART_OF_PAY.search(x.name) for x in items):
+        return None  # hours, a rate or an allowance: one payslip
     if kind == listkinds.LEDGER and not any(listkinds.income(x.name) for x in items):
         return None  # a list of what was spent
     return Read(kind, items, {}, unread, base=listkinds.serves(head) if kind == listkinds.RECIPE else None)
@@ -860,6 +868,8 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
     if r.kind == listkinds.RECIPE:
         out.append(Claim(name + ".base", CONSTRAINT, r.base or 1, req, label="기준 인분" if ko else "servings it is written for"))
         out.append(Claim(name + ".serves", ASSUMPTION, r.base or 1, req, label="인분" if ko else "servings", source_ref="" if r.base else "default"))
+    if r.kind == listkinds.PAY:
+        out.append(Claim(name + ".tax", ASSUMPTION, 3, req, label="소득세율(%)" if ko else "income tax rate (%)", source_ref="default"))
     if r.kind == QUOTE:
         for key, default, label in (("discount", 0, _t("discount", "할인율")), ("vat", 10, _t("VAT", "부가세율"))):
             out.append(Claim(f"{name}.{key}", ASSUMPTION, r.options.get(key, default), req, label=label["ko" if ko else "en"], source_ref="" if key in r.options else "default"))

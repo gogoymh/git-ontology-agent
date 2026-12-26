@@ -12,7 +12,7 @@ from . import calculator, derive, earlier, facts, finished, heard, history, i18n
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
-from .patterns import later
+from .patterns import later, lazy
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -217,20 +217,27 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     return facts.answer(a, text, n) or removal.missing(a, text, n)
 
 
+_TO = lazy(r"\d\s?(?:천만|백만|십만|만|천|억)?\s?[가-힣%]{0,3}?(?:으로|로)(?: ?(?:해|부탁)[가-힣 ]*)?\W*$")   # "B사 견적 수량을 50개로"
+
+
+def _changes(t: str) -> bool:
+    return bool(settled.CHANGE.search(t) or _TO.search(t) and "?" not in t)
+
+
 def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List["Answer"]]:
     """A question about, or a correction of, one of several pieces of the same kind of work."""
     p = earlier.pick(text, a.skills, a.repo, main, _open_pieces(a))
     if p is None:
         return None
     named = earlier.named_pieces(text, a.skills, a.repo, main, _open_pieces(a))
-    if named and p.job.ref and not (settled.CHANGE.search(text.lower()) and not speech.supposes(text.lower())):
+    if named and p.job.ref and not (_changes(text.lower()) and not speech.supposes(text.lower())):
         got = _of_named(a, text, n, p, named[-1][3])
         if got is not None:
             return got
     t = (p.text if p.job.ref else text).lower()  # without a piece to point at, `text` only says how many there are
     say = inquiry._Words(a.lang)
     title = p.job.skill.title_on("", main)
-    change = bool(settled.CHANGE.search(t)) and not speech.supposes(t)
+    change = _changes(t) and not speech.supposes(t)
     if not p.job.ref:
         if not change and not any(x.skill.name == p.job.skill.name for x in a.open_tasks()):
             return None  # `inquiry` says how many there are

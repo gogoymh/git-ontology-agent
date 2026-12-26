@@ -795,7 +795,7 @@ def _pieces(repo: Repo, skill: Skill) -> List[Piece]:
             continue
         request = opened[1].get("Request", "")
         c = repo.read_state(sha).get(request)
-        if c is not None and skill.owns(reading(str(c.value or ""))):
+        if c is not None and (c.source_ref == "starts:" + skill.name if c.source_ref.startswith("starts:") else skill.owns(reading(str(c.value or "")))):
             starts.append((request, parent or sha))
     ends = [parent for _, parent in starts[1:]] + ["main"]
     gone = {c.id for c in repo.read_state("main").of(REQUEST) if c.source_ref.startswith("deleted:")}   # see goa.removal
