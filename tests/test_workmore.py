@@ -55,6 +55,17 @@ class Asked(unittest.TestCase):
                 self.assertEqual(len(after), len(before) + 1)
 
 
+    def test_one_who_owes_less(self):
+        """45,000 in all, 22,500 each: with 5,000 less Juno's share is 17,500, so Juno sends 2,500 and not 7,500."""
+        for said in ("준호는 5천원 빼줘", "준호는 5000원만 덜 내게 해줘", "준호는 늦게 왔으니까 5000원 빼줘"):
+            with self.subTest(said=said):
+                talk = Talk(self, "정산: 지수가 저녁 3만원, 준호가 커피 만5천원 냈어")
+                before = talk.values()
+                text = talk.say(said)
+                self.assertIn("준호 2,500 보냄", text)
+                self.assertEqual({k: talk.values().get(k) for k in before}, before)
+
+
 class Changed(unittest.TestCase):
     def value(self, first, said, key, value):
         with self.subTest(said=said):

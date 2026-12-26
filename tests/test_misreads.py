@@ -49,7 +49,8 @@ class LongMessages(unittest.TestCase):
 
     PIECES = {"blank": " ", "tab": "\t", "line": "\n", "comma": ",", "digit": "3", "sentence": "수량을 12개로 바꿔줘 ", "date": "2027-01-04 ", "step": "거기서 3만원 빼면 ", "point": "두 번째 요청 때로 ",
               "both": "수량은 3개로 하고 ", "check": "총액이 3만원 맞아 ", "span": "10부터 50까지 ", "paid": "내가 3만원 냈고 ", "with": "민지랑 ",
-              "asks": "총액이 3만원 넘는지 알려주고 ", "part": "12개 중 3개만 ", "fee": "설치비 3만원 넣고 ", "city": "대구 출장도 ", "slip": "제작이 2일 밀리면 ", "did": "빨래랑 "}
+              "asks": "총액이 3만원 넘는지 알려주고 ", "part": "12개 중 3개만 ", "fee": "설치비 3만원 넣고 ", "city": "대구 출장도 ", "slip": "제작이 2일 밀리면 ", "did": "빨래랑 ",
+              "waits": "고객이 승인하면 ", "but": "의자 빼고 ", "tier": "50개 이상이면 5%, ", "sold": "컵 9개 팔았는데 "}
     FRAMES = ("수량을{}12개로 바꿔줘", "만약{}수량이 12개면?", "1부터{}60까지 더하면?")
 
     def longest(self, size, opening):
