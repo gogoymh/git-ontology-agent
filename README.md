@@ -241,7 +241,7 @@ A branch is not merged while any of its claims is still `invalid` (it waits for 
 
 ## Commit convention
 
-Each commit records what changed, because of which request, and by what judgment. Commits are made with git plumbing only (no checkout, no working tree), so they are safe alongside other work.
+Each commit records what changed, because of which request, and by what judgment. Commits are made with git plumbing only (no checkout, no working tree), so they are safe alongside other work. Older versions of the state are packed as deltas: a conversation of 200 corrections takes under 3 MB, every commit still reads with `git show`, and `git fsck --strict` passes.
 
 ```text
 constraint.budget: add (₩500,000)
@@ -340,6 +340,10 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "We might change the quantity to 30 later", "My payroll was late this month" | no value is stored and no work is made up for something only mentioned |
 | "BMI 92 kg 188 cm", "Travel time: 150 miles at 60 mph" | values are read by their unit; a number no input clearly takes is asked about, and nothing is confirmed on a default in its place |
 | "Change the quantity to 12, the price to 20,000, and tell me the total" | both changes in one correction commit, then the total |
+| "Change the quantity to 30 and tell me whether the total is over 500,000 won" | the quantity changes, the 500,000 is not stored, and the answer uses the new total: no, 495,000 |
+| "Change the quantity to 30, and if the total is over 400,000 won give a 10% discount" | judged once, on the new total: ₩445,500 |
+| "20% off 5 of the 20 units", "Add an installation fee of 50,000 won" | only those 5 are discounted: ₩313,500; the fee is added without VAT, and it says so |
+| "Should I maybe raise the price to 20,000? not sure" | shown as a what-if; a doubt changes nothing |
 | "Split it between 5 people", "What if I pay it over 4 months?", "How much more is it if I order 12?" | worked out from the stored total; nothing is stored |
 | "Double check that" | everything is worked out again from its inputs, with each formula |
 | "Quote: 20 units at $15 each" | stays in dollars, $330 with VAT; currencies are mixed only at a rate you give |
@@ -358,6 +362,15 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Show the quote in Korean", "Write it up as a message to the client" | the stored values in the other language, or as text to copy; no model is needed |
 | "Our budget is 5 million won", "We spent 1.2 million", then "How much is left?" | 3,800,000 won, with the facts it was worked out from |
 | "Translate this into Korean: the quote is 20 units at 15000 won each" | goes to the model; without one it says so, and no number in the text becomes a value |
+
+**Trips** · after `Plan my Busan business trip next week`, with the demo's own timetable and hotels
+
+| You say | What happens |
+| --- | --- |
+| "How much is the trip?" | ₩700,000, with the fare, the hotel and the extras |
+| "Switch to hotel B" | the hotel you pick is a condition of its own: ₩540,000 |
+| "Set the budget to 300,000 won" | no hotel fits, so no total is settled; it names the cheapest plan, ₩460,000 |
+| "Also plan a trip to Daegu", then "Set the budget to 500,000 won" | both trips stay on `main`; it asks which one the budget is for |
 
 **Lists of named items** · each item has claims of its own, so changing one recomputes that item and the totals only
 
