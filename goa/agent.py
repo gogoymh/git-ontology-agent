@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, spoken, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -851,7 +851,7 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
-                changed = edits.answer(self, text) if self.n else None
+                changed = spoken.answer(self, text) or edits.answer(self, text) if self.n else None
                 if changed is None and self.n:
                     changed = confirm.answer(self, text)
                 if changed is not None:

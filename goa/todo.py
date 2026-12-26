@@ -157,6 +157,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if m and not re.search(r"[?？]\s*$", text):
         g = m.groupdict()
         said = g["items"] or g.get("en") or ""
+        if re.match(r"\s*1[.)]\s*\D", said) and re.search(r"\s2[.)]\s*\D", said):   # "1. 세금 신고 2. 메일"
+            said = re.sub(r"\s+(?=\d{1,2}[.)]\s*\D)", "\n", said)
         names = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", x).strip(" .") for x in re.split(r"[,;\n·]|\s그리고\s", said)]
         have = {str(c.value).lower() for c in _items(state) if _done(state, c) is None}
         names = [x for x in dict.fromkeys(names) if x and x.lower() not in have]

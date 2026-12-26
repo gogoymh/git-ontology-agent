@@ -279,7 +279,7 @@ KINDS: Dict[str, Kind] = {
                _t(" points", "점"), 0, _card, ranked=True, each=True),
     SCORE: Kind(_t("scores", "점수"), ["점수", "성적", "scores"], lazy(r"점수|성적|\bscores?\b"), "a", {"a": _t("score", "점수")}, _t("", "점"), 0, _scores, ranked=True),
     VOTE: Kind(_t("vote", "투표"), ["투표", "득표", "votes"], lazy(r"투표|득표|\bvotes?\b|\bpoll\b"), "a", {"a": _t("votes", "표")}, _t(" votes", "표"), 0, _votes, moves=True, ranked=True),
-    STOCK: Kind(_t("stock", "재고"), ["재고", "stock"], lazy(r"^\W*(?:\w+ )?(?:재고|\bstock|\binventory)(?: ?(?:표|목록|현황|list|table|count))?\W*$"), "a", {"a": _t("stock", "재고")}, _NONE, 0, _stock, moves=True),
+    STOCK: Kind(_t("stock", "재고"), ["재고", "stock"], lazy(r"^\W*(?:\w+ )?(?:재고|\bstock|\binventory)(?: ?(?:표|목록|현황|정리|파악|조사|list|table|count))?\W*$"), "a", {"a": _t("stock", "재고")}, _NONE, 0, _stock, moves=True),
     LEDGER: Kind(_t("household ledger", "가계부"), ["가계부", "지출", "수입", "budget"], lazy(r"가계부|살림|생활비|예산|수입.{0,5}지출|\bbudget\b|\bhousehold\b|\bincome and\b"), "a", {"a": _t("amount", "금액")}, _NONE, 0, _ledger),
     FLOW: Kind(_t("cash flow", "현금흐름"), ["현금흐름", "현금 흐름", "cash flow"], lazy(r"현금 ?흐름|\bcash ?flow\b"), "a", {"a": _t("amount", "금액")}, _NONE, None, _flow),
     RECIPE: Kind(_t("recipe", "레시피"), ["레시피", "recipe"], lazy(r"레시피|\brecipe\b|재료 ?목록"), "a", {"a": _t("amount", "기준량"), "y": _t("unit", "단위")}, _NONE, 0, _recipe, each=True),

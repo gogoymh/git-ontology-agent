@@ -25,7 +25,7 @@ from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVA
 from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
-compare, terms = later("compare"), later("terms")
+compare, spoken, terms = later("compare"), later("spoken"), later("terms")
 
 QUOTE, SPENT, SPLIT, PLAN, TABLE = "quote", "spent", "split", "plan", "table"
 MAX_ITEMS = 40
@@ -39,15 +39,16 @@ _ISO = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 # --- what the results are computed with ---------------------------------------------------------------------------------------
 def _transfers(val: Any, lang: str) -> str:
     """[[name, what each paid], ...] -> who sends whom how much, so that all have paid the same."""
-    ko, share = lang == "ko", sum(p for _, p in val) / len(val)
-    left = [[name, paid - share] for name, paid in val]
+    code = str(val[0][2]) if len(val[0]) > 2 else ""   # another currency than won, whose cents count
+    ko, share = lang == "ko", sum(x[1] for x in val) / len(val)
+    left = [[x[0], x[1] - share] for x in val]
     out: List[str] = []
     while True:
         owes, gets = min(left, key=lambda x: x[1]), max(left, key=lambda x: x[1])
-        amount = round(min(-owes[1], gets[1]))
-        if amount < 1 or len(out) > len(val):
+        amount = round(min(-owes[1], gets[1]), 2 if code and code not in ("JPY", "KRW") else None)
+        if amount < (0.01 if code else 1) or len(out) > len(val):
             break
-        out.append(f"{owes[0]} → {gets[0]} {amount:,}" + ("원" if ko else ""))
+        out.append(f"{owes[0]} → {gets[0]} " + (f"{i18n.number(amount)} {code}" if code else f"{amount:,}" + ("원" if ko else "")))
         owes[1] += amount
         gets[1] -= amount
     return ", ".join(out) or ("보낼 돈이 없습니다" if ko else "nobody owes anything")
@@ -227,10 +228,14 @@ class ListSkill(SpecSkill):
         said, bare = self._terms(state, inputs, make, parts_of) if self._has_terms(state) else ([], [])
         whole = {"sum": [_ref(x) for x in parts_of]}
         if kind == SPLIT:
+            if state.get(p + "currency") is not None:
+                code = [p + "currency"]
+                inputs.append({"id": code[0], "type": CONSTRAINT, "label": _t("currency", "통화"), "parse": "choice", "options": ["USD", "EUR", "JPY", "CNY", "GBP", "KRW"]})
             total = make("total", _t("total", "합계"), parts_of, whole)
-            share = make("share", _t("share per person", "1인당 금액"), [total], {"round": {"div": [_ref(total), len(self.items)]}})
-            sent = make("transfers", _t("transfers", "보낼 돈"), parts_of, {"transfers": [[name, _ref(x)] for (_, name), x in zip(self.items, parts_of)]})
-            make("summary", _t("who pays whom", "정산 결과"), [share, sent], {"format": _t("₩{share} each: {sent}", "1인당 ₩{share}, {sent}"), "args": {"share": _ref(share), "sent": _ref(sent)}}, DECISION)
+            share = make("share", _t("share per person", "1인당 금액"), [total, *code], {"cash": [{"div": [_ref(total), len(self.items)]}, _ref(code[0])]} if code else {"round": {"div": [_ref(total), len(self.items)]}})
+            sent = make("transfers", _t("transfers", "보낼 돈"), [*parts_of, *code], {"transfers": [[name, _ref(x), *([_ref(code[0])] if code else [])] for (_, name), x in zip(self.items, parts_of)]})
+            make("summary", _t("who pays whom", "정산 결과"), [share, sent, *code], {"format": _t("{share} each: {sent}", "1인당 {share}, {sent}") if code else _t("₩{share} each: {sent}", "1인당 ₩{share}, {sent}"),
+                 "args": {"share": {"money": [_ref(share), _ref(code[0])]} if code else _ref(share), "sent": _ref(sent)}}, DECISION)
             _log.debug("split among %d, share %s", len(self.items), share)
         elif kind == QUOTE:
             inputs.append({"id": p + "discount", "type": ASSUMPTION, "label": _t("discount", "할인율"), "parse": "number", "unit": "%", "keywords": ["discount", "할인율", "할인", "%"], "min": 0, "max": 100})
@@ -595,7 +600,7 @@ _KO_ITEM = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?P<q>\d[\d,]*(?:\.\d+)?)\s?{_COUNT
 _KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?<!\d)(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
 _EN_ITEM = lazy(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _AMOUNT = lazy(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
-_STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
+_STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주(?:일|간)?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
 _FINISH = lazy(r"종료|마감|까지|끝|완료|역산|거꾸로|납기|\b(?:end|finish|done|due|by|deadline|backwards?)\b")
 _START = lazy(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")
 _WEEKDAYS = lazy(r"평일|영업일|주말(?:은|을)? ?(?:제외|빼)|\b(?:weekdays|working days|business days)\b", re.IGNORECASE)
@@ -768,9 +773,15 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     its own inputs: "견적서: 수량 20개, 단가 15000원" is a quote of one item, which that spec makes."""
     if len(text) > 4000:
         return None
+    said = spoken.first(text)
+    if said is not None:
+        return said
     head, body = _body(text)
-    if not re.search(r"\d", text) and not (head and KINDS[listkinds.ROSTER].head.search(head)):
+    if not re.search(r"\d", text) and not (head and (KINDS[listkinds.ROSTER].head.search(head) or KINDS[listkinds.SHOPPING].head.search(head) and "," in body and ":" in text)):
         return None
+    if re.search(r"일정|스케줄|\bschedule\b", head) and re.search(r"일주일|한 ?주|두 ?주|하루|이틀|사흘|나흘|닷새|열흘", body):
+        for word, n in (("일주일", 7), ("한 ?주", 7), ("두 ?주", 14), ("하루", 1), ("이틀", 2), ("사흘", 3), ("나흘", 4), ("닷새", 5), ("열흘", 10)):
+            body = re.sub(rf"(?<![가-힣])(?:{word})(?![가-힣])", f"{n // 7}주" if n % 7 == 0 else f"{n}일", body)
     got = _read_kind(head, body, known)
     if got is not None:
         return got
@@ -919,6 +930,8 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
             out.append(Claim(name + ".less", CONSTRAINT, r.options["less"], req, label="금액 할인" if ko else "money discount"))
         if "currency" in r.options:
             out.append(Claim(name + ".currency", CONSTRAINT, r.options["currency"], req, label="통화" if ko else "currency"))
+    if r.kind == SPLIT and "currency" in r.options:
+        out.append(Claim(name + ".currency", CONSTRAINT, r.options["currency"], req, label="통화" if ko else "currency"))
     if r.kind == PLAN:
         if r.options.get("finish") and not r.options.get("start"):
             out.append(Claim(name + ".finish", CONSTRAINT, r.options["finish"], req, label="맞출 종료일" if ko else "finish by"))
