@@ -310,7 +310,7 @@ class _Q:
         out = say(f"{i18n.josa(self.label(x, cid), '을/를')} 바꿨을 때의 {self.label(x)}입니다.\n{lines}\n", f"The {self.label(x)} for each {self.label(x, cid)}:\n{lines}\n")
         if better and len({got for _, got in rows}) > 1:
             low, high = min(rows, key=lambda r: r[1]), max(rows, key=lambda r: r[1])
-            out += say(f"내는 쪽은 {i18n.number(low[0])}{unit}가, 받는 쪽은 {i18n.number(high[0])}{unit}가 유리하고 차이는 {self.show(x, high[1] - low[1])}입니다. ", f"{i18n.number(low[0])}{unit} is better for who pays, {i18n.number(high[0])}{unit} for who is paid; they are {self.show(x, high[1] - low[1])} apart. ")
+            out += say(f"내는 쪽은 {i18n.josa(i18n.number(low[0]) + unit, '이/가')}, 받는 쪽은 {i18n.josa(i18n.number(high[0]) + unit, '이/가')} 유리하고 차이는 {self.show(x, high[1] - low[1])}입니다. ", f"{i18n.number(low[0])}{unit} is better for who pays, {i18n.number(high[0])}{unit} for who is paid; they are {self.show(x, high[1] - low[1])} apart. ")
         return out + say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
 
     def parts(self, m: "re.Match[str]") -> Optional[str]:

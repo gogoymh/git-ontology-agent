@@ -561,6 +561,14 @@ def _kept(say: Any) -> str:
     return say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
 
 
+def _result(skill: SpecSkill, base: State, cid: str) -> str:
+    """The result to tell when none was named: the last decision that is a number, of those the input `cid` moves."""
+    ends = [c for c in skill.produces if base.get(c) is not None and inquiry._number(base.get(c).value)]
+    moved = set(base.dependents([cid]))
+    ends = [c for c in ends if c in moved] or ends
+    return ([c for c in ends if base.get(c).type == DECISION] or ends or [""])[-1]
+
+
 def _if(a: "Agent", text: str, f: Frame, say: Any) -> Got:
     pair = _pair(f)
     if pair is None:
@@ -596,6 +604,70 @@ def _if(a: "Agent", text: str, f: Frame, say: Any) -> Got:
     return " ".join([lead, what, *more, _kept(say), *([say.unfinished(job)] if say.unfinished(job) else [])]), job.ref
 
 
-_HOW = {"if": _if}
+def _rows(job: Any, cid: str, out: str, values: Sequence[Any]) -> List[Tuple[Any, Any]]:
+    """(value of the input, the result with it); None for a value there is no result with."""
+    got = []
+    for v, trial in several.trials(job.skill, inquiry.done(job), cid, values):
+        c = trial.get(out)
+        got.append((v, c.value if c is not None and c.status == CONFIRMED and inquiry._number(c.value) else None))
+    return got
+
+
+def _many(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    pair = _pair(f)
+    if pair is None or pair[1] is None and not f.table:   # no result named: every one that differs is told by goa.confirm
+        return None
+    ref, asked = pair
+    job, skill, base = ref.job, ref.job.skill, inquiry.done(ref.job)
+    out = asked.cid if asked is not None else _result(skill, base, ref.cid)
+    claims = [_value(ref, n) for n in f.values]
+    if not out or not inquiry._number(getattr(base.get(out), "value", None)):
+        return None
+    why = [r[0] for c, r in claims if c is None and r][:2]
+    if any(c is None and not r for c, r in claims):
+        return None
+    if why and len(why) == len(claims):
+        return " ".join([*why, _kept(say)]), job.ref
+    values = list(dict.fromkeys(c.value for c, _ in claims if c is not None))
+    for v in values[:offers.MAX_SETS]:
+        offers.put(skill.name, job.ref, [(ref.cid, v)])
+    told = _listed(job, ref.cid, out, _rows(job, ref.cid, out, values), f.table, say)
+    return "\n".join([told, *why]), job.ref
+
+
+def _listed(job: Any, cid: str, out: str, rows: Sequence[Tuple[Any, Any]], table: bool, say: Any) -> str:
+    skill, state = job.skill, inquiry.done(job)
+    label, name, now = _called(skill, cid), _called(skill, out), getattr(state.get(cid), "value", None)
+    shown = lambda r: say.exact(skill, out, r) if r is not None else say("계산할 수 없음", "no value")  # noqa: E731
+    found = [r for _, r in rows if r is not None]
+    if len(found) > 1 and all(same_value(r, found[0]) for r in found):
+        lead = say(f"{label}에 따라 {i18n.josa(name, '은/는')} 달라지지 않습니다. 모두 {shown(found[0])}입니다.", f"The {name} does not change with the {label}: it is {shown(found[0])} for all of these.")
+    elif len(rows) == 2 and len(found) == 2:
+        gap = specskill._tidy(abs(rows[1][1] - rows[0][1]))
+        lead = say(f"{name} 차이는 {say.exact(skill, out, gap)}입니다.", f"The {name} differs by {say.exact(skill, out, gap)}.")
+    else:
+        lead = say(f"{label}에 따른 {name}입니다.", f"The {name} for each {label}:")
+    if table:
+        body = tables._grid([label, name], [[_shown(say, skill, cid, v), shown(r)] for v, r in rows], (True, True))
+    else:
+        body = "\n".join(f"- {label} {_shown(say, skill, cid, v)}{say('(지금)', ' (now)') if now is not None and same_value(v, now) else ''}: {shown(r)}" for v, r in rows)
+    return "\n".join([lead, body, " ".join(filter(None, [_kept(say), say.unfinished(job)]))])
+
+
+def _goal(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    pair = _pair(f)
+    if pair is None or pair[1] is None:
+        return None
+    ref, out = pair
+    base = inquiry.done(ref.job)
+    if base.get(ref.cid) is None or not inquiry._number(getattr(base.get(out.cid), "value", None)):
+        return None
+    try:
+        return inquiry._exactly(ref.job.skill, base, ref.cid, out.cid, f.values[0].value, say), ref.job.ref
+    except seek.TooMany:
+        return None
+
+
+_HOW = {"if": _if, "many": _many, "goal": _goal}
 
 __all__ = ["Frame", "answer", "frame", "mark"]
