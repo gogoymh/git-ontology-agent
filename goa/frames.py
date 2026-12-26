@@ -514,6 +514,18 @@ def _tell(a: "Agent", text: str, kind: str, said: str, ref: str) -> List["Answer
         a._now.weighed = False
 
 
+def reads(a: "Agent", text: str) -> bool:
+    """Whether `answer` would take `text` (see goa.taking)."""
+    m = _read(a, text)
+    if m is None:
+        return False
+    change = _change(m)
+    if change is not None:
+        return _target(m, change) is not None
+    f = frame(m)
+    return f is not None and f.kind in _HOW and (f.kind in ("mine", "key") or f.kind in ("who", "value") and bool(f.names or f.asked) or _pair(f) is not None)
+
+
 def _target(m: Marked, change: Change) -> Optional[Ref]:
     return _one(change.name, [j for js in m.works.values() for j in js], True)
 
@@ -803,4 +815,4 @@ def _leave(a: "Agent", text: str, f: Frame, say: Any) -> Got:
 
 _HOW = {"leave": _leave, "wrong": _leave, "if": _if, "many": _many, "goal": _goal, "along": _along, "mine": _mine, "key": _key, "who": _who, "value": _held}
 
-__all__ = ["Frame", "answer", "around", "frame", "mark"]
+__all__ = ["Frame", "answer", "around", "frame", "mark", "reads"]
