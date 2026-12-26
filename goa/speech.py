@@ -194,4 +194,15 @@ def clauses(text: str) -> List[str]:
     return [c for c in _CLAUSE.split(text) if c and c.strip()] if len(text) <= 1000 else [text]
 
 
-__all__ = ["ALLOWED", "CALLED_OFF", "LATER", "MAYBE", "MISTAKEN", "UNDECIDED", "believed", "undecided", "HEARD", "IF_EN", "IF_KO", "OPINION", "ORDER", "PLAIN", "SUPPOSED", "Said", "asks", "clauses", "judge", "supposes", "wavers"]
+# --- politeness ------------------------------------------------------------------------------------------------------------------
+_POLITE = lazy(r"^\s*(?:(?:아|어|저기요?|자|음|앗|아이고|정말|매번|자꾸|계속|여러 ?번|바쁘신데)[\s,]+)*(?:(?:미안|죄송)(?:한데요?|하지만|합니다만?|해요|해|하네요|스럽지만)|번거로?(?:우시|롭)겠지만|바쁘(?:시|신)겠?지만|실례지만|실례합니다만?|수고 ?많으십니다|귀찮(?:으시)?겠지만|괜찮(?:으시)?다면|괜찮(?:으시)?면|가능하(?:시)?(?:다)?면)[\s,.]+(?=\S)"
+                r"|^\s*(?:(?:oh|ah|um|uh)[\s,]+)*(?:(?:so |really |very )?sorry(?: about (?:this|that)| to (?:bother|ask)(?: you)?(?: again)?| again)?|(?:my )?apologies|excuse me|pardon me|if you don['’]?t mind|if it['’]?s (?:ok|okay|not too much trouble)|when you have a (?:moment|minute|sec(?:ond)?))[\s,.]+(?:but[\s,]+)?(?=\S)", re.IGNORECASE)
+
+
+def without_courtesy(text: str) -> str:
+    """`text` without the apology or polite opening before what it asks for."""
+    m = _POLITE.match(text) if len(text) < 600 else None
+    return text[m.end():] if m else text
+
+
+__all__ = ["without_courtesy", "ALLOWED", "CALLED_OFF", "LATER", "MAYBE", "MISTAKEN", "UNDECIDED", "believed", "undecided", "HEARD", "IF_EN", "IF_KO", "OPINION", "ORDER", "PLAIN", "SUPPOSED", "Said", "asks", "clauses", "judge", "supposes", "wavers"]

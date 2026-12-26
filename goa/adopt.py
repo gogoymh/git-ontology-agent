@@ -10,7 +10,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional
 
-from . import earlier, i18n, inquiry, log, notes, settled, timeline
+from . import earlier, i18n, inquiry, log, notes, settled, timeline, unread
 from .ontology import ASSUMPTION, CONSTRAINT, Claim, same_value
 from .patterns import lazy
 
@@ -69,8 +69,18 @@ def _offered(a: "Agent") -> Optional[Dict[str, Any]]:
     return None
 
 
+def take_up(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """The one set of values the last answer offered, put in; None when it offered none, or several."""
+    last = notes.last(a)
+    got = _offered(a) if last.get("Offers") else None
+    return _put(a, text, n, got, got["sets"][0], inquiry._Words(a.lang)) if got is not None and len(got["sets"]) == 1 else None
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """The offer `text` accepts, put in as a correction; a question when it can't be; None for any other message."""
+    held = unread.accepted(a, text, n)
+    if held is not None:
+        return held
     wish = read(text)
     if wish is None:
         return _may(a, text, n)
@@ -184,4 +194,4 @@ def _order(job: "inquiry.Job", row: Dict[str, Any], say: Any) -> str:
     return "change " + " and ".join(f"the {job.skill.label(cid)} to {say.value(job.skill, cid, v)}" for cid, v in row["values"])
 
 
-__all__ = ["Wish", "answer", "read"]
+__all__ = ["Wish", "answer", "read", "take_up"]

@@ -153,6 +153,7 @@
   "tests.test_undo_and_plans": 5.0,
   "tests.test_unlabelled_supplement": 2.0,
   "tests.test_unowned_offline": 4.0,
+  "tests.test_unread_words": 3.0,
   "tests.test_users_repository": 9.0,
   "tests.test_what_can_be_said_next": 4.0,
   "tests.test_what_was_never_said": 3.0,

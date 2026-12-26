@@ -8,7 +8,7 @@ import datetime
 import re
 from typing import TYPE_CHECKING, List, Optional
 
-from . import i18n, inquiry, lists as listed, log, notes, settled
+from . import i18n, inquiry, lists as listed, log, notes, settled, unread
 from .patterns import lazy
 from .ontology import ASSUMPTION, CONSTRAINT, FINDING, Claim, State
 
@@ -119,6 +119,12 @@ def _find(state: State, said: str) -> List[Claim]:
     return exact or near
 
 
+def _spoken_of(state: State, c: Claim) -> List[str]:
+    """What the item `c` may be called: its words, each verb of it by its stem ("보고서 쓰기": "썼", "답장하기": "답장")."""
+    words = str(c.value).lower().split()
+    return [str(c.value).lower(), *words, *(re.sub(r"(?:하기|하고|보내기|쓰기|사기|기|ing|s)$", "", w) for w in words), *(w[:2] for w in words if len(w) > 2)]
+
+
 def _listed(state: State, say: "inquiry._Words", every: bool = False) -> str:
     items = _items(state)
     left = [c for c in items if _done(state, c) is None]
@@ -206,6 +212,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             return notes.keep(a, text, n, "to-dos", _listed(state, say), drop=[mark.id])
         if mark is not None:
             return notes.tell(a, text, n, "todo", say(f"‘{c.value}’ 일은 이미 끝낸 것으로 되어 있습니다. ", f"“{c.value}” is done already. ") + _listed(state, say))
+        strange = [] if getattr(a._now, "all_read", False) else unread.left(text, _spoken_of(state, c))
+        if strange:
+            return unread.hold(a, text, n, strange, say(f"‘{c.value}’ 일을 끝냈다면", f"If “{c.value}” is done,"), say(f"{c.value} 끝냈어", f"finished {c.value}"))
         made = Claim(c.id + ".done", FINDING, True, depends_on=[c.id], label=say("완료", "done"))
         state.put(made)
         return notes.keep(a, text, n, "to-dos", say(f"‘{c.value}’ 일을 끝낸 것으로 표시했습니다. ", f"Marked “{c.value}” as done. ") + _listed(state, say), [made])

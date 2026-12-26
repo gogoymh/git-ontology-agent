@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, spoken, tables, texts, tuning, typos, unplaced, verify
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -917,7 +917,7 @@ class Agent:
 
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
-        got = self.in_digits(text)
+        got = self.in_digits(speech.without_courtesy(text))
         put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
         self._notices += got.notices + typed
         if put == text:
@@ -1033,7 +1033,7 @@ class Agent:
         """Put `back` on the branch of an open request as a correction of its own (or a supplement, k1)."""
         req = f"req.{n}"
         state = self.repo.read_state(task.branch)
-        held = limits.guard(self, task.skill, state, back, text, n, task.branch, undo)
+        held = unread.guard(self, task.skill, state, back, text, n, task.branch, undo) or limits.guard(self, task.skill, state, back, text, n, task.branch, undo)
         if held is not None:
             return held
         self.clock += 1
@@ -1694,7 +1694,7 @@ class Agent:
             facts = {"kind": "correction", "changed": [], "refused": found.refused,
                      "unchanged": [(state.get(c.id).label or c.id, state.get(c.id).value) for c in found.claims]}
             return [self._say("interim", facts, None, req, "k2", 1.0, source_ref="main")]
-        held = limits.guard(self, skill, state, found.claims, text, n, "main", undo)
+        held = unread.guard(self, skill, state, found.claims, text, n, "main", undo) or limits.guard(self, skill, state, found.claims, text, n, "main", undo)
         if held is not None:
             return held
         base = self.repo.rev("main")
@@ -2311,7 +2311,7 @@ class Agent:
             claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in probed]
         else:
             claims = target.skill.interpret(text, req, state, self.clock)
-        held = limits.guard(self, target.skill, state, claims, text, n, target.branch) if claims else None
+        held = (unread.guard(self, target.skill, state, claims, text, n, target.branch) or limits.guard(self, target.skill, state, claims, text, n, target.branch)) if claims else None
         if held is not None:
             return held
         target.requests.append(req)
@@ -2337,8 +2337,8 @@ class Agent:
             _log.info("supplement on %s restated with the same value, not added: %s", target.branch, sorted(kept))
         subject = "; ".join(f"{c.id}: add ({_short(c.value)})" for c in added) if added else f"{req}: note"
         # no claim read from the request: the state keeps it as noted, so the final answer can still say so
-        unread = not added and not same
-        if unread:
+        missed = not added and not same
+        if missed:
             state.get(req).noted = True
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
@@ -2346,7 +2346,7 @@ class Agent:
         if added:
             self._cancel_inflight(target.branch, f"{req} supplement")
         # its own words go under `noted`, and the reply only quotes them
-        facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread and not refused else [])
+        facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if missed and not refused else [])
         facts["refused"] = refused
         return [self._say("interim", facts, target, req, rel, conf)]
 
