@@ -687,6 +687,39 @@ def _goal(a: "Agent", text: str, f: Frame, say: Any) -> Got:
         return None
 
 
+def around(skill: SpecSkill, base: State, cid: str) -> List[Any]:
+    """Five values of an input about the one it has, in round steps, within what it can take."""
+    item, now = skill._items[cid], base.get(cid).value
+    whole = float(now).is_integer() and cid not in skill._percents
+    size = abs(now) * 0.1 or 1
+    unit = 10.0 ** (len(str(int(size))) - 1) if size >= 1 else 0.1 if size >= 0.1 else 0.01
+    step = max((k * unit for k in (1, 2, 5) if k * unit <= size * 1.0001), default=unit)
+    step = max(1.0, step) if whole or step >= 1 else step
+    low, high = item.get("min", 0), item.get("max", specskill._MAX_NUMBER)
+    fits = [v for k in range(-6, 7) for v in [specskill._tidy(round(now + k * step, 4))] if low <= v <= high and (v or not now)]
+    at = min(range(len(fits)), key=lambda i: abs(fits[i] - now))
+    first = max(0, min(at - 2, len(fits) - 5))
+    return fits[first:first + 5]
+
+
+def _along(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    pair = _pair(f)
+    if pair is None:
+        return None
+    ref, asked = pair
+    job, skill, base = ref.job, ref.job.skill, inquiry.done(ref.job)
+    out, now = asked.cid if asked is not None else _result(skill, base, ref.cid), base.get(ref.cid)
+    if not out or now is None or not inquiry._number(now.value) or not inquiry._number(getattr(base.get(out), "value", None)):
+        return None
+    rows = [r for r in _rows(job, ref.cid, out, around(skill, base, ref.cid)) if r[1] is not None]
+    if out in base.dependents([ref.cid]) and rows and all(same_value(r, rows[0][1]) for _, r in rows):   # it moves in larger steps
+        wide = [specskill._tidy(now.value * k) for k in (0.5, 1, 1.5, 2, 3)]
+        wide = [int(v) if isinstance(now.value, int) else v for v in wide if not skill._outside(ref.cid, v)]
+        more = [r for r in _rows(job, ref.cid, out, list(dict.fromkeys(wide))) if r[1] is not None]
+        rows = more if len(more) >= 3 else rows
+    return (_listed(job, ref.cid, out, rows, False, say), job.ref) if len(rows) > 1 else None
+
+
 def _works(a: "Agent", f: Frame) -> List[Any]:
     jobs = [j for j in a._jobs() if _readable(j)]
     called = {j.skill.name for j in f.jobs}
@@ -720,6 +753,6 @@ def _mine(a: "Agent", text: str, f: Frame, say: Any) -> Got:
     return ("\n\n".join(out), jobs[0].ref) if out else None
 
 
-_HOW = {"if": _if, "many": _many, "goal": _goal, "mine": _mine}
+_HOW = {"if": _if, "many": _many, "goal": _goal, "along": _along, "mine": _mine}
 
-__all__ = ["Frame", "answer", "frame", "mark"]
+__all__ = ["Frame", "answer", "around", "frame", "mark"]
