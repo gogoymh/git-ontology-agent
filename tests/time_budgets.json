@@ -140,6 +140,7 @@
   "tests.test_stage7_eval": 11.0,
   "tests.test_state_audit": 12.0,
   "tests.test_steering": 5.0,
+  "tests.test_sums": 6.0,
   "tests.test_supplement_split": 2.0,
   "tests.test_tbench_adapter": 6.0,
   "tests.test_tell_request": 10.0,
