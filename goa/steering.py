@@ -418,25 +418,6 @@ def _rather(a: "Agent", text: str, open_: List["Task"]) -> Optional[List["Answer
     return a._apply("k2", 1.0, said, _begin(a, text), task, probed=got) if got else None
 
 
-_BESIDE = lazy(r"(?<=[가-힣])도(?![가-힣])|따로|별도로|하나\s?더|또\s|추가로|\b(?:also|another|as well|too|separate(?:ly)?|second)\b")
-
-
-def _beside(a: "Agent", text: str, open_: List["Task"], states: Dict[str, State]) -> Optional[List["Answer"]]:
-    """"대구 출장도 계획해줘" beside a trip to Busan: a trip of its own."""
-    t = text.lower()
-    trips = [x for x in open_ if isinstance(x.skill, TripSkill)]
-    if not trips or not _BESIDE.search(t) or not trips[0].skill.owns(text) or not re.search(r"출장|여행|\btrip\b|\btravel\b", t):
-        return None
-    if settled._MAKES.search(t) is None and not re.search(r"(?:계획|준비|잡아|짜|만들|세워)|\bplan\b", t) or re.search(r"바꿔|변경|말고|대신|instead|change", t):
-        return None
-    city = trips[0].skill._city(t)
-    if city is None or any(states[x.branch].get("trip.city") is not None and states[x.branch].get("trip.city").value in (CITIES[city]["ko"], CITIES[city]["en"]) for x in trips):
-        return None
-    n = _begin(a, text)
-    _log.info("req.%d asks for another trip beside %s", n, [x.branch for x in trips])
-    return a._start(text, n, True, trips[0].skill)[1]
-
-
 # --- all of it -----------------------------------------------------------------------------------------------------------------
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """What `text` does to the work there is; None when it is about something else."""
@@ -451,7 +432,7 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     if open_:
         states = {t.branch: a.repo.read_state(t.branch) for t in open_}
         works = _works(open_, states)
-        got = _stop(a, text, open_, works) or _far(a, text, open_, works, states) or _rather(a, text, open_) or _beside(a, text, open_, states) or _correct(a, text, open_, works, states)
+        got = _stop(a, text, open_, works) or _far(a, text, open_, works, states) or _rather(a, text, open_) or _correct(a, text, open_, works, states)
         if got is not None:
             return got
     return _back(a, text) or _value_back(a, text)

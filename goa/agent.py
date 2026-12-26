@@ -41,7 +41,7 @@ from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FI
                        REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, link_id, merge3, same_value,
                        stale_after_merge)
 from .respond import Responder, shown
-from .skills import (CITIES, _LEFT, Skill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
+from .skills import (CITIES, _LEFT, Skill, TripSkill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      LLMSkill, default_skills, goa_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
                      workspace)
 from .specskill import DEFAULT, SpecSkill
@@ -50,6 +50,7 @@ from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
 apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
+together, trips = later("together"), later("trips")   # nothing to read before there is a conversation
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -166,6 +167,8 @@ class Agent:
         self._own_skills = skills
         self._read_states: Dict[str, Tuple[str, State]] = {}   # what the last look at the work read (see _held)
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
+        self._link_states: Dict[str, Tuple[str, State]] = {}   # what _relink read, by ref with its commit; never changed
+        self._answered_to: Tuple[str, int] = ("", 0)   # an `answers` commit and the highest request answered up to it
         self.set_skills()
         self.tasks: List[Task] = []
         self._unopened: List[Tuple[int, str]] = []   # req/<n> branches a start left without a commit of their own
@@ -852,7 +855,7 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
-                changed = spoken.answer(self, text) or edits.answer(self, text) if self.n else None
+                changed = trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None
                 if changed is None and self.n:
                     changed = confirm.answer(self, text)
                 if changed is not None:
@@ -966,7 +969,11 @@ class Agent:
                 if isinstance(now, SpecSkill):
                     t.skill = now
             return
-        self.skills = self._shelf.update([self.repo.read_state("main"), *(self.repo.read_state(t.branch) for t in open_), *more])
+        kept, self._link_states = self._link_states, {}
+        for ref in ("main", *(t.branch for t in open_)):   # most steps leave main as it was: its state is not read again
+            sha, was = self.repo.rev(ref) or "", kept.get(ref)
+            self._link_states[ref] = was if was is not None and sha and was[0] == sha else (sha, self.repo.read_state(ref, shared=True))
+        self.skills = self._shelf.update([*(state for _, state in self._link_states.values()), *more])
         for t in open_:
             now = next((s for s in self.skills if s.name == t.skill.name), None)
             if now is not None and isinstance(now, SpecSkill):
@@ -980,7 +987,7 @@ class Agent:
         except RuntimeError:
             return "", State()
         was = self._read_states.get(ref)
-        return was if was is not None and sha and was[0] == sha else (sha or "", self.repo.read_state(ref))
+        return was if was is not None and sha and was[0] == sha else (sha or "", self.repo.read_state(ref, shared=True))
 
     def _jobs(self) -> List["inquiry.Job"]:
         """The work a question or a relative change can be about: open work first, then what main holds."""
@@ -1529,7 +1536,7 @@ class Agent:
                 return []
             if not commits:
                 return []
-            max_n = self._max_answered(f"{commits[0][0]}^")
+            max_n = self._max_answered(f"{commits[0][0]}^", not before)
             specs = [f"{sha}:{name}" for sha, _ in commits for name in ("answer.txt", "user.txt")]
             blobs = self.repo.read_blobs(specs)
             states: Dict[str, State] = {}
@@ -1778,7 +1785,7 @@ class Agent:
                 _log.info("req.%d: redoing what an earlier request left: %s", n, stale)
             self.clock += 1
             state.put(Claim(task.req, REQUEST, whole(text), task.req, label=task.title, at=self.clock,
-                            source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else ""))
+                            source_ref=shelf.STARTS + skill.name if isinstance(skill, SpecSkill) else shelf.BESIDE if made and isinstance(skill, TripSkill) else ""))
             first = [Claim.from_dict({**c.to_dict(), "from": task.req, "at": self.clock}) for c in claims] or skill.interpret(text, task.req, state, self.clock)
             if isinstance(skill, LLMSkill):   # what main holds is corrected, with its history, and only what follows it is redone
                 stale += self._reread(state, first, text, task.req)
@@ -2450,6 +2457,8 @@ class Agent:
             if self._awaits_selection(task) or (self.pending and self.pending["target"] is task):
                 _log.debug("holding merge of %s while clarification is pending", task.branch)
                 return []
+            if type(task.skill) is TripSkill:
+                trips.number(self, task)
             main_head = self.repo.rev("main")
             branch_head = self.repo.rev(task.branch)
             if not recheck and task.check_blocked == (main_head, branch_head):
@@ -3145,6 +3154,8 @@ class Agent:
                         requests=requests, title=skill.title_on(text, state), corrects=True,
                         synced_main_head=synced_main_head)
         skill = self._skill_called(open_trailers.get("Skill", "")) or self._route(text)
+        if type(skill) is TripSkill and state.get(f"trip.city@{n}") is not None:   # it was numbered, and not merged yet
+            skill = skill.numbered(n)
         title = skill.title(text)
         for _, body in reversed(commits[:-1]):
             subj = body.splitlines()[0] if body else ""
@@ -3228,13 +3239,25 @@ class Agent:
             later = max(later, n)
         return None
 
-    def _max_answered(self, rev: str) -> int:
-        """The highest request number answered up to `rev`, from the Request trailers of its commits."""
+    def _max_answered(self, rev: str, newest: bool = False) -> int:
+        """The highest request number answered up to `rev`, from the Request trailers of its commits. `newest`: the
+        next call asks for the same commit or a later one, so only the commits since this one are read then."""
         try:
-            commits = self.repo.log(rev, n=1 << 30)
+            sha = self.repo.resolve(rev) if newest else ""
+            known, high = self._answered_to
+            if sha and known:
+                if sha == known:
+                    return high
+                since = self.repo.log(f"{known}..{sha}", n=1 << 30)
+                if since and self.repo.resolve(f"{since[-1][0]}^") == known:
+                    self._answered_to = (sha, max(high, _max_req(since)))
+                    return self._answered_to[1]
+            high = _max_req(self.repo.log(rev, n=1 << 30))
         except RuntimeError:  # no such commit: nothing answered
             return 0
-        return _max_req(commits)
+        if sha:
+            self._answered_to = (sha, high)
+        return high
 
     def _legacy_request_text(self, rid: str, source: str, states: Dict[str, State]) -> str:
         """Text of a request whose answer has no user.txt (written before every request kept one).
