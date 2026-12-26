@@ -33,6 +33,11 @@ _WRITE = lazy(rf"{_NOUN}(?:을|를|도|은|는)?\s?(?:[가-힣]{{1,6}}\s){{0,2}}
 _NOT = lazy(r"(?:번역|요약|교정)\s?(?:비|료|단가|견적|비용|건)|(?:쓰|작성하|만드)는\s?(?:법|방법)|어떻게\s?(?:쓰|작성|만들)|\bhow (?:do|to|can|should) (?:i|we)? ?(?:write|draft)\b", re.IGNORECASE)
 
 
+# one of these is in every such request: a message without any costs no pattern
+_CUES = ("써", "적어", "작성", "만들", "추천", "지어", "뽑아", "다듬", "생각해", "제안", "준비", "고쳐", "바꿔", "풀어", "번역", "통역", "요약", "교정", "교열", "첨삭", "윤문", "퇴고", "의역", "직역", "맞춤법", "띄어쓰기", "오타", "비문",
+         "로 ", "로는", "write", "draft", "compose", "come up", "translat", "summar", "sum up", "proof", "phrase", "reword", "spell", "polish", "shorten", "edit", "grammar", "typo", "how do", "how would", "how can")
+
+
 def _around(text: str) -> str:
     return text if len(text) <= HEAD + TAIL else text[:HEAD] + " \n " + text[-TAIL:]
 
@@ -40,14 +45,14 @@ def _around(text: str) -> str:
 def reads(text: str, skills: Sequence[Any] = ()) -> bool:
     """Whether `text` asks for a text to be written or worked over. `skills`: work whose own name is a text's ("월 경비 보고서")."""
     t = _around(text)
-    if _NOT.search(t):
+    low = t.lower()
+    if not any(w in low for w in _CUES) or _NOT.search(t):
         return False
     if _SAY.search(t) or _TURN.search(t) and _BODY.search(t):
         return True
     m = _WRITE.search(t)
     if m is None:
         return False
-    low = t.lower()
     noun = re.search(_NOUN, m.group())
     return not (noun and any(len(w) > 2 and noun.group()[:2] in w and re.search(rf"{re.escape(w)}(?:서|표)?(?:를|을)?\s?(?:좀\s?)?(?:작성|만들|써)", low) for s in skills for w in getattr(s, "triggers", ())))
 

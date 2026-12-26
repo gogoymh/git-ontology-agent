@@ -183,7 +183,7 @@ def _several(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words")
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     state, t = a.repo.read_state("main"), text.lower()
     say = inquiry._Words(a.lang)
-    got = tally.answer(a, text, n, state, say)
+    got = tally.answer(a, text, n, state, say) if notes.kept(state, PREFIX) else None
     if got is not None:
         return got
     got = _changes(a, text, n, state, say)

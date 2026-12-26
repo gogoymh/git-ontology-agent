@@ -805,7 +805,7 @@ class Agent:
             text, shown = pasted.read(self, text)
             if shown is not None:  # a pasted text asks for nothing, and answers no question either
                 return shown
-            steered = steering.answer(self, text)
+            steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") else None
             if steered is not None:
                 return steered
             if not self.shares:
@@ -841,7 +841,8 @@ class Agent:
                 return aside if aside is not None else self._clarified(text)
             self._relink()
             if self.offline:
-                text = shortly.full(self, self._prepared(text))
+                text = self._prepared(text)
+                text = shortly.full(self, text) if self.n else text   # nothing is done before the first message
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
                 return kept

@@ -43,7 +43,7 @@ def begins(text: str, skills: Sequence[Any]) -> bool:
 
 def _read(text: str, known: Sequence[str]) -> Any:
     """The list `text` is, with its own heading or the one goa.unnamed finds for it."""
-    return lists.read(text, known) or (unnamed.read(text) if len(text) <= unnamed.MAX_CHARS else None)
+    return lists.read(text, known) or (unnamed.read(text) if not known and len(text) <= unnamed.MAX_CHARS else None)
 
 
 def _unnamed(a: "Agent", text: str) -> Any:
@@ -67,7 +67,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         got = _priced(a, text, text, n, known)
         if got is not None:
             return got
-    r = lists.read(text, known) or (_unnamed(a, text) if len(text) <= unnamed.MAX_CHARS else None)
+    r = lists.read(text, known) or (_unnamed(a, text) if not known and len(text) <= unnamed.MAX_CHARS else None)
     if r is not None:
         return _begin(a, r, text, text, n)
     jobs = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill)]

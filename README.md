@@ -338,6 +338,14 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Quote: 20 units at $15 each" | stays in dollars, $330 with VAT; currencies are mixed only at a rate you give |
 | "Which is cheaper, 3 kg for 12000 or 5 kg for 18000?" | the price per unit of each, answered on the spot |
 | "What is the margin if I buy at 3000 and sell at 10000?", "Solve 2x + 5 = 17", "What time is it in London when it is 9 am in Seoul on 2026-07-01?" | 70%; x = 6; 1:00 AM, summer time included |
+| "Quote: 20 units at 15,000 won each", "Payslip: base pay 3,000,000", then "Make it 25 units and set the base pay to 2,000,000" | each value goes to the work it belongs to |
+| "Cancel everything except the quote", then "Bring the payslip back" | the payslip moves to `cancelled/req/2`, then carries on where it stopped |
+| "How far along are you?" with two jobs open | one line for each: steps done and what is next |
+| "What is the difference between the net pay and the grand total?" | 2,910,000 − 330,000 = 2,580,000; nothing is stored |
+| "How much less is it with a 20% discount than with 10%?" | 33,000, with both totals; nothing is stored |
+| "Show the quote in Korean", "Write it up as a message to the client" | the stored values in the other language, or as text to copy; no model is needed |
+| "Our budget is 5 million won", "We spent 1.2 million", then "How much is left?" | 3,800,000 won, with the facts it was worked out from |
+| "Translate this into Korean: the quote is 20 units at 15000 won each" | goes to the model; without one it says so, and no number in the text becomes a value |
 
 **Lists of named items** · each item has claims of its own, so changing one recomputes that item and the totals only
 
@@ -345,6 +353,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | --- | --- |
 | "Quote: 4 chairs at 120,000 won each, 2 desks at 300,000 won each" | ₩1,080,000 before VAT, ₩1,188,000 with VAT; "Add 3 lamps at 20,000 won each" and "Remove the desks" follow |
 | "Quote: 3 laptops 1,500,000 won" | asks whether that is for each one or in total |
+| "Quote: 4 chairs and 2 desks", then "chairs are 120,000 won and desks 300,000 won" | the prices left out are asked for, then worked out: ₩1,188,000 with VAT |
+| "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
 | "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
 | "What share is lunch?", "What is the total without taxi?", "Which items are over 5000?", "Sort by amount" | 48%; 16,500; lunch and taxi; largest first. The list stays as it is |
 | "Add the quote total to the expenses", then "Change the quantity to 30" | one job follows another: only that expense and the totals are worked out again |
@@ -352,7 +362,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Schedule: planning 3 days, build 2 weeks, test 5 days, start Jan 4, 2027, weekdays" | dates per stage, each starting after the one before; public holidays are not considered, and it says so |
 | "Delay build by 2 days", "Do build and test at the same time", "It must be finished by 2027-01-27" | moves what comes after; overlaps the two; holds back a change that would end later |
 | "When do we have to start to finish by 2027-01-29?", "What are we doing on January 8?" | the latest first day; the stage of that day |
-| "Scores: Kim 80, Lee 90, Park 70", "Stock: apples 10, pears 5", "Budget: income 3000000, rent 500000, food 400000" | "Who is first?" answers Lee; "Sold 3 apples" leaves 7; ₩2,100,000 left. Votes, grades, weighted averages, cash flow and vendor scorecards work the same way |
+| "Scores: Kim 80, Lee 90, Park 70", "Stock: apples 10, pears 5", "Budget: income 3000000, rent 500000, food 400000" | "Who is first?" answers Lee; "Sold 3 apples and received 2 pears" leaves 7 of each; ₩2,100,000 left. Votes, grades, weighted averages, cash flow and vendor scorecards work the same way |
 | "Recipe for 4: flour 200 g, sugar 100 g, eggs 2", then "Make it for 6" | 300 g, 150 g and 3 eggs |
 | "Expenses: lunch 12000, taxi 8500", then "The budget is 30000" | 9,500 left, worked out again with every change |
 | "Agenda: budget 20 minutes, hiring 30 minutes", "Subscriptions: Netflix 17000, YouTube 14900", "Portfolio: stocks 6000000, bonds 3000000, cash 1000000" | "If we start at 10 am, when does it end?" answers 10:50; ₩382,800 a year; 60%, 30% and 10%. Risks, rosters, goals, cost sheets, unit prices and checklists work the same way |
