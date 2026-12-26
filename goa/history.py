@@ -27,7 +27,7 @@ _COUNT_KO = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "
 _COUNT_EN = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "once": 1, "twice": 2}
 _N_KO, _N_EN = rf"(?:{'|'.join(_COUNT_KO)}|\d{{1,4}})", rf"(?:{'|'.join(_COUNT_EN)}|\d{{1,4}})"
 _BACK = r"(?:되돌|돌아가|돌려|복구|취소|물러|물려|없던|원래대로)"
-_TIMES = lazy(rf"(?<![가-힣\d])(?P<a>{_N_KO})\s?(?:번|단계|회)\s?(?:전|이전|앞)(?![가-힣]*\s*(?:값|에는?)\b).*{_BACK}|(?:마지막|최근|직전|방금|지난)(?:에|으로)?\s?(?:바꾼|고친|변경한|수정한)?\s?(?:거|것)?\s?(?P<b>{_N_KO})\s?(?:번|개|건|회|가지|단계)(?!째).*{_BACK}"
+_TIMES = lazy(rf"(?<![가-힣\d])(?P<a>{_N_KO})\s?(?:번|단계|회)\s?(?:전|이전|앞)(?![가-힣]*\s*(?:값|에는?)\b).*{_BACK}|(?<![가-힣])(?:정정|변경|수정)(?:을|를|한 ?(?:거|것))?\s(?P<f>{_N_KO})\s?(?:개|건|가지)(?!째).*{_BACK}|(?:마지막|최근|직전|방금|지난)(?:에|으로)?\s?(?:바꾼|고친|변경한|수정한|정정한|한)?\s?(?:거|것|정정|변경|수정)?(?:을|를)?\s?(?P<b>{_N_KO})\s?(?:번|개|건|회|가지|단계)(?!째).*{_BACK}"
                     rf"|(?<![가-힣\d])(?P<c>{_N_KO})\s?(?:번|단계)(?!째)\s?(?:만큼\s?)?(?:더\s?)?(?:되돌|취소|물러)"
                     rf"|\b(?:undo|revert|take back|cancel|roll back)\b.*\b(?P<d>{_N_EN})\b(?: \w+)? ?(?:changes?|corrections?|edits?|steps?|times|things?)\b|\b(?:undo|go back|step back|roll back|revert)(?: it| that| by)? (?P<e>twice|{_N_EN})(?: (?:steps?|changes?|times|corrections?|edits?))?\W*$")
 
