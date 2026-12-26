@@ -164,13 +164,16 @@ _SURE = ((NEARLY, _NEARLY), (BOOKED, _BOOKED), (CALLED_OFF, _DROPPED), (NOT_FINA
 _LIKELY = lazy(rf"{_L} ?(?:것|거|듯)(?:도|만)? ?(?:같|하|싶)|{_L} ?(?:수도 ?있|지도 ?(?:모르|몰)|지 ?모르|듯(?:해|하))|\b(?:is|are) (?:likely|probably going) to\b|\b(?:will|['’]ll) (?:probably|likely)\b|\b(?:probably|likely) (?:will|going to)\b")
 
 
+_DAYS_OFF = lazy(r"휴일|휴무|연휴|휴가|쉬(?:어|는|고|니|기로)|쉰다|\b(?:holidays?|days? off|off work|closed)\b")   # dates a schedule passes over
+
+
 def open_still(t: str) -> Said:
     """What of UNDECIDED `t` (lowercased) says so plainly that no verb beside it makes it an order for now."""
     if len(t) > 400 or not _AMOUNT.search(t):
         return Said(PLAIN, "")
     for kind, pat in _SURE:
         m = pat.search(t)
-        if m and not (kind in (ANOTHER, BOOKED) and (ORDER.search(t) or _ACT.search(t) or asks(t))) and not (kind == LATER and asks(t) and not ORDER.search(t)):
+        if m and not (kind in (ANOTHER, BOOKED) and (ORDER.search(t) or _ACT.search(t) or asks(t))) and not (kind == LATER and (asks(t) and not ORDER.search(t) or _DAYS_OFF.search(t))):
             return Said(kind, next((g for g in m.groupdict().values() if g), "") if kind == LATER else "")
     if not asks(t) and _LIKELY.search(t) and not _WISH.search(t) and not ORDER.search(t):
         return Said(MAYBE, "")

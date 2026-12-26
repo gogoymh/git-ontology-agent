@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import butone, calculator, confirm, listask, listing, log, opening, ownformula, reworded, settled, spoken, texts, todo
+from . import butone, calculator, confirm, listask, listing, log, opening, ownformula, reworded, settled, spoken, texts, todo, workmore
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -100,6 +100,8 @@ def takes(a: "Agent", text: str) -> bool:
     if text and a.n and reworded.reads(a, text):   # "의자랑 책상 둘 다 하나씩 추가"
         return True
     if text and a.n and butone.reads(a, text):   # "회의 준비 빼고 다 했어"
+        return True
+    if text and a.n and workmore.reads(a, text):   # "택시는 환불받았어" about the list there is
         return True
     if text and a.n and spoken.reads(a, text):   # "보고서 쓰기 끝" names what was to be done, and asks for no text
         return True

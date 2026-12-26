@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import butone, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, reworded, truth, unread, verify, waiting
+from . import butone, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, reworded, truth, unread, verify, waiting, workmore
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -859,6 +859,7 @@ class Agent:
                 waited = waiting.answer(self, text)
                 waited = waited if waited is not None else reworded.answer(self, text)
                 waited = waited if waited is not None else butone.answer(self, text)
+                waited = waited if waited is not None else workmore.answer(self, text)
                 waited = waited if waited is not None else truth.answer(self, text)
                 if waited is not None:
                     return waited
