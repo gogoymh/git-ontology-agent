@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("chain")
-daily, everyday, household, instant, plainsums, stats = later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats")
+daily, everyday, household, instant, plainsums, stats, sums = later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats"), later("sums")
 MAX_CHARS = 60
 MAX_ASKED = 300
 
@@ -298,7 +298,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return tell(a, text, n, say(f"{said}입니다.{f' {how} = {_n(end)}' if how else ''}", f"That is {said}.{f' {how} = {_n(end)}' if how else ''}"), asks=f"{end.numerator if end.denominator == 1 else _n(end)}{unit if unit in ('원', '달러', '%') else ''}", value=kept)
     _log.info("req.%d asks the last question again as %r", n, got.asks)
     if not got.work:
-        for reader in (daily.answer, household.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer, plainsums.answer):
+        for reader in (daily.answer, household.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer, sums.answer, plainsums.answer):
             said = reader(got.asks, a.lang)
             if said:
                 return tell(a, text, n, said, asks=got.asks)

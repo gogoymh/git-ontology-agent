@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, adopt, beside, chain, daily, everyday, handover, household, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
-    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "household", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
+across, adopt, beside, chain, daily, everyday, handover, household, instant, loans, onward, plainsums, rewind, several, stats, sums = map(later, (
+    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "household", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats", "sums"))
 
 
 _tell = notes.tell
@@ -222,7 +222,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     found = tables.answer(text, jobs, a.skills, a.lang) or several.answer(text, jobs, a.skills, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
-    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang) or (
+    said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang) or sums.answer(text, a.lang) or (
         None if ":" in text and settled.owners(a.skills, text) else plainsums.answer(text, a.lang))   # "견적서: ..." begins work
     if said is not None:
         return chain.tell(a, text, n, said)

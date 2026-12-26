@@ -7,6 +7,7 @@ import unittest
 from goa import Agent
 from goa.llm import Offline
 from goa.respond import Responder
+from tests.test_city_question import KO_SAMPLE, SAMPLE
 
 
 EN = ("Plan my Busan business trip next week", "keep it quiet", "yes, apply it")
@@ -133,13 +134,13 @@ class FinalAnswer(unittest.TestCase):
         text, facts = self.finish(self.noted("en", *EN))
         self.assertEqual(facts["noted"], ["keep it quiet"])
         self.assertEqual(text, "Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C (2 nights, ₩420,000) → "
-                               "total ₩700,000. I noted “keep it quiet” but could not apply it.")
+                               "total ₩700,000. I noted “keep it quiet” but could not apply it." + SAMPLE)
 
     def test_korean_final(self):
         text, facts = self.finish(self.noted("ko", *KO))
         self.assertEqual(facts["noted"], ["조용한 곳으로"])
         self.assertEqual(text, "일정입니다. 화 08:00 KTX(서울→부산) → 숙소 C(2박 42만원) → 합계 70만원. "
-                               "말씀하신 ‘조용한 곳으로’ 요청은 메모만 해 두었고 반영하지 못했습니다.")
+                               "말씀하신 ‘조용한 곳으로’ 요청은 메모만 해 두었고 반영하지 못했습니다." + KO_SAMPLE)
 
     def test_noted_survives_restart(self):
         self.noted("en", *EN)

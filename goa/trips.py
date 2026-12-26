@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
-from . import earlier, heard, i18n, inquiry, log, negation, notes, orders, settled, speech
+from . import earlier, heard, i18n, inquiry, log, negation, notes, orders, settled, speech, tripmore
 from .history import Correction
 from .ontology import CONFIRMED, CONFLICT, FINDING, Claim, State
 from .patterns import lazy
@@ -168,6 +168,9 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     others = [s for s in settled.owners(a.skills, text) if not isinstance(s, TripSkill)]
     works = [j for j in a._jobs() if not isinstance(j.skill, TripSkill)]
     named = _meant(t, all_)
+    got = tripmore.answer(a, text, t, named, all_)
+    if got is not None:
+        return got
     if _JUST_THAT.match(t) and not a.open_tasks():   # nothing is open to be stopped: the last change is what goes
         a.n += 1
         a._incoming = (f"req.{a.n}", text)
@@ -353,7 +356,7 @@ def _apply(a: "Agent", x: Trip, change: Change, text: str, state: State, say: An
     if costs["hotel"] is not None and costs["budget"] and costs["total"] and costs["total"] > costs["budget"] and ids & {"constraint.hotel", "constraint.budget", "constraint.duration"}:
         a._notices.append(say(f"합계 {_money(x, costs['total'])}은 예산 {_money(x, costs['budget'])}보다 {_money(x, costs['total'] - costs['budget'])} 많습니다.",
                               f"The total of {_money(x, costs['total'])} is {_money(x, costs['total'] - costs['budget'])} over the budget of {_money(x, costs['budget'])}."))
-    if costs["hotel"] is None:
+    if costs["hotel"] is None and costs["bed"] and costs["budget"]:
         name, least = costs["cheapest"]
         a._notices.append(say(f"예산 {_money(x, costs['budget'])} 안에 드는 숙소가 없어 합계를 정하지 않습니다. 가장 싼 {x.skill._hotel_name(name)} 구성이 {_money(x, least)}입니다.",
                               f"No hotel fits the budget of {_money(x, costs['budget'])}, so there is no total. The cheapest plan, with {x.skill._hotel_name(name)}, is {_money(x, least)}."))
@@ -447,6 +450,8 @@ def _total(x: Trip, state: State, say: Any) -> str:
         first = f"{none.value}, " if c["hotel"] is None and none is not None and isinstance(none.value, str) else ""
         return first + x.skill._no_total(state) + say("입니다.", ".")
     h = c["hotel"]
+    if h is None:   # no hotel is wanted
+        return say(f"합계 {_money(x, c['total'])}입니다. KTX {_money(x, c['train'])}, 숙소 없음, 기타 비용 {_money(x, c['extras'])}입니다.", f"The total is {_money(x, c['total'])}: KTX {_money(x, c['train'])}, no hotel, extras {_money(x, c['extras'])}.")
     budget = "" if not c["budget"] else say(f" 예산 {_money(x, c['budget'])} {'안입니다' if c['total'] <= c['budget'] else '을 넘습니다'}.".replace(" 을 넘", "을 넘"), f" That is {'within' if c['total'] <= c['budget'] else 'over'} the budget of {_money(x, c['budget'])}.")
     return say(f"합계 {_money(x, c['total'])}입니다. KTX {_money(x, c['train'])}, {x.skill._hotel_name(h[0])} {c['nights']}박 {_money(x, h[1])}, 기타 비용 {_money(x, c['extras'])}입니다.{budget}",
                f"The total is {_money(x, c['total'])}: KTX {_money(x, c['train'])}, {x.skill._hotel_name(h[0])} for {c['nights']} night{'s' if c['nights'] > 1 else ''} {_money(x, h[1])}, extras {_money(x, c['extras'])}.{budget}")

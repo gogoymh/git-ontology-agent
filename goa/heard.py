@@ -114,6 +114,10 @@ _NOT_YET = {
     speech.MISTAKEN: ("잘못 알고 계셨던 값이라 쓰지 않았습니다.", "That was a mistaken value, so I did not use it."),
     speech.MAYBE: ("아직 정하신 값이 아니라서 바꾸지 않았습니다.", "That is only a possibility, so I changed no value."),
     speech.LATER: ("나중 값으로 기억해 두고 지금 값은 바꾸지 않았습니다.", "I noted that as a later value and left today's value as it is."),
+    speech.NEARLY: ("실제로 일어난 일이 아니라서 값은 바꾸지 않았습니다.", "It did not happen, so I changed no value."),
+    speech.BOOKED: ("예약된 것은 아직 나가지 않아서 값은 바꾸지 않았습니다.", "What is reserved has not left yet, so I changed no value."),
+    speech.NOT_FINAL: ("아직 확정된 값이 아니라서 바꾸지 않았습니다.", "That value is not final yet, so I changed nothing."),
+    speech.ANOTHER: ("이 일의 값이 아니라 다른 것의 값으로 이해해서 바꾸지 않았습니다.", "I took that as a value of something else and changed nothing."),
     speech.ALLOWED: ("괜찮은 범위로 이해했고 값은 바꾸지 않았습니다.", "I took that as what would be fine and changed no value."),
 }
 

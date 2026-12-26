@@ -13,12 +13,14 @@ from goa.agent import Agent
 from tests.agent_template import fresh_agent
 from goa.ontology import ASSUMPTION, CONFIRMED, CONFLICT, DECISION, INVALID, Claim, State, merge3
 from goa.skills import TripSkill
+from tests.test_city_question import KO_SAMPLE, SAMPLE
 
 ROOT = Path(__file__).resolve().parent.parent
 TRIP = "Plan my Busan business trip next week"
 KO_TRIP = "다음 주 부산 출장 일정 짜줘"
-PLAN = "Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C (2 nights, ₩420,000) → total ₩700,000."
-KO_PLAN = "일정입니다. 화 08:00 KTX(서울→부산) → 숙소 C(2박 42만원) → 합계 70만원."
+PLAN = "Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C (2 nights, ₩420,000) → total ₩700,000." + SAMPLE
+KO_PLAN = "일정입니다. 화 08:00 KTX(서울→부산) → 숙소 C(2박 42만원) → 합계 70만원." + KO_SAMPLE
+CALENDAR = " This comes from a sample calendar: tell me the real time and I will use that."
 AGAIN = "Can you draft a travel itinerary too?"
 KO_AGAIN = "여행 일정도 짜줄래?"
 ASKS = (("en", TRIP, "Is the trip refundable?", PLAN),
@@ -160,7 +162,9 @@ class SamePlan(Base):
                 rel_or_final = [a for a in answers if a.relation == "k3" or a.kind == "final"]
                 self.assertEqual([(a.kind, a.relation) for a in rel_or_final], [("interim", "k3"), ("final", "")])
                 self.assertEqual(len(self.planned(agent, "req/2")), 4)     # the second request did plan the trip too
-                self.assertEqual(rel_or_final[1].text, plan)               # KTX, hotel and total, each once
+                sample = KO_SAMPLE if lang == "ko" else SAMPLE             # said with the first of the two, and once
+                self.assertTrue(rel_or_final[0].text.endswith(sample), rel_or_final[0].text)
+                self.assertEqual(rel_or_final[1].text + sample, plan)      # KTX, hotel and total, each once
                 # what the second request decided is its answer, though main holds it from the first
                 self.assertIn(ktx, rel_or_final[0].text)
                 self.clean(*(a.text for a in answers))
@@ -185,7 +189,7 @@ class SamePlan(Base):
         agent = self.agent("en", "What time is tomorrow's meeting?", "When is the meeting again?")
         answers = agent.run()
         rel_or_final = [a for a in answers if a.relation == "k3" or a.kind == "final"]
-        self.assertEqual([a.text for a in rel_or_final], ["Tomorrow's meeting is at 2:00 PM.",
+        self.assertEqual([a.text for a in rel_or_final], ["Tomorrow's meeting is at 2:00 PM." + CALENDAR,
                                                           "Here is what I found: Tomorrow's meeting at 2:00 PM."])
 
 

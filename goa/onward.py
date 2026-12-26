@@ -30,8 +30,8 @@ _CHECK = lazy(r"^\W*(?:(?:이거|그거|이게|그게|아까)\s*)?(?:(?:이 ?계
 _FIT = lazy(r"(?:합계|총액|총합|전체 ?(?:금액|가격)?|견적(?:가)?|금액|최종 ?(?:금액|가격)?)(?:을|를|이|가|은)?\s*(?:정확히\s*|딱\s*)?(?P<n>[\d][\d,.]*\s?(?:억|천만|백만|십만|만|천)?(?:\s?\d+\s?천)?)\s?원?\s*(?:에|으로|로|이|가)?\s*(?:딱\s*)?(?:맞춰|맞추|맞출|되게|되도록|되려면|나오게|나오려면)|\b(?:make|get|bring) (?:the )?(?:grand )?total (?:to |be |come to |exactly )*[₩$]?(?P<en>\d[\d,.]*)")
 _STEPS = lazy(r"(?:첫|처음|최초)\s*(?P<k>\d{1,7})\s?(?:개|장|대|권|명|시간)(?:까지)?(?:는|은)?\s*(?:개당\s*)?(?P<a>[\d][\d,.]*\s?(?:만|천)?|만|천)\s?원?\s*(?:이고|이며|,|에|이야)?[\s,]*(?:그 ?다음(?:부터)?|나머지|이후|그 ?이상|초과분?)(?:는|은|부터는|부터)?\s*(?:개당\s*)?(?P<b>[\d][\d,.]*\s?(?:만\s?\d*\s?천?|천)?|만|천)\s?원?(?:이야|야|으로|로|입니다|이에요|에)?[가-힣 ]*\W*$"
               r"|\bfirst (?P<k2>\d{1,7})(?: units| pieces)? (?:are |cost |at |for )*[₩$]?(?P<a2>\d[\d,.]*)(?: won)?(?: each)?,? (?:and |then )*the (?:rest|others|remaining)(?: units| ones)? (?:are |cost |at |for )*[₩$]?(?P<b2>\d[\d,.]*)")
-_COPY = lazy(r"(?:하나|한 ?(?:개|부|장|건)|1 ?(?:개|부))\s*(?:더|추가)|복사|복제|똑같이\s*(?:하나|한)|같은 ?(?:걸로|조건으로) (?:하나|한)|\b(?:copy|duplicate|clone)\b|\b(?:another|one more)\b.{0,30}\b(?:but|with|same)\b")
-_LIKE_IT = lazy(r"똑같이|같은 ?(?:걸로|조건으로|내용으로)|그대로 ?복사|이거 ?복사|\b(?:the )?same (?:thing|one|again)\b|\bcopy (?:it|this|that)\b")
+_COPY = lazy(r"(?:똑같|동일)[가-힣]*\s*[가-힣 ]{0,8}?(?:하나|한)|(?:하나|한 ?(?:개|부|장|건)|1 ?(?:개|부))\s*(?:더|추가)|복사|복제|똑같이\s*(?:하나|한)|같은 ?(?:걸로|조건으로) (?:하나|한)|\b(?:copy|duplicate|clone)\b|\b(?:another|one more)\b.{0,30}\b(?:but|with|same|identical|just like)\b")
+_LIKE_IT = lazy(r"똑같[이은]|동일한|\bidentical\b|같은 ?(?:걸로|조건으로|내용으로)|그대로 ?복사|이거 ?복사|\b(?:the )?same (?:thing|one|again)\b|\bcopy (?:it|this|that)\b")
 _BOTH = lazy(r"^\W*(?:(?P<k>둘|두 ?개|셋|세 ?개|전부|모두|다)(?:이|를|을)?\s*(?:다\s*)?(?:합치|합하|더하|합쳐|합해)\S*\s*(?:총\s*)?(?:얼마|몇|합계)[가-힣 ]*|(?:how much (?:is it |are they )?|what (?:is|are) )(?P<en>both|all three|all)(?: of them)? (?:together|combined|in total)|(?:how much )?together)\W*$")
 _GIST = lazy(r"(?:지금까지|여태|이제까지|그동안|(?:전체|모든|전부) ?(?:작업|결과|한 ?(?:일|거|것)))(?![가-힣 ]*(?:계산식|수식|공식|표로))[가-힣 ]{0,14}(?:다|전부|모두|정리|요약|보여|알려)[가-힣 ]*\W*$|\b(?:show|list|sum up|summari[sz]e) (?:me )?(?:everything|all (?:the |my )?(?:work|results)|what (?:we|you)(?:['’]ve| have)? (?:done|did))\b")
 _RATE = lazy(r"(?P<what>이익률|마진율?|영업이익률|순이익률|profit margin|margin)(?:도|은|는|을|를|이)?\s*(?:도\s*)?(?:계산|구해|알려|얼마|몇|추가|보여|\?|too|as well|$)|\b(?:what is|what['’]s|calculate|add) the (?P<en>profit margin|margin)\b")
@@ -47,12 +47,59 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if not jobs:
         return None
     named = [j for j in jobs if j.skill.owns(t)]
-    for read in (_gist, _both, _copied, _steps, _checked, _margin, _more_paid, _ordered, _fit, _first, _shared, _installed, _year):
+    for read in (_gist, _both, _copied, _withheld, _most, _steps, _checked, _margin, _more_paid, _ordered, _fit, _first, _shared, _installed, _year):
         got = read(a, t, text, n, named or jobs)
         if got is not None:
             _log.info("req.%d: %s", n, read.__name__.strip("_"))
             return got
     return None
+
+
+_TAKEN = lazy(r"^\W*(?:(?:여기서|합계에서|총액에서|이 ?금액에서|그럼|그러면)\s*)?(?:(?:원천 ?징수(?:세)?|프리랜서 ?(?:세금|원천징수)|사업 ?소득세|세금|수수료|카드 ?수수료)(?:로|는|은|를|을)?\s*)?(?P<p>\d{1,2}(?:\.\d{1,2})?)\s?(?:%|퍼센트|프로)(?:를|을)?\s*(?:원천 ?징수(?:를|을)?|세금|수수료)?\s*(?:를|을)?\s*(?:하고|하면|떼고|떼면|빼고|빼면|제하고|제하면|공제하면|공제하고|뗀)\s*(?:나면\s*)?(?:실제로|내가|제가|통장에)?\s*(?:얼마|받는 ?(?:돈|금액)|실수령)[가-힣 ]*\W*$"
+              r"|^\W*(?:how much|what)(?: do (?:i|we)| would (?:i|we)| is)? ?(?:get|receive|keep|left|is left)? ?(?:after|with|minus|less) (?:an? |the )?(?P<p2>\d{1,2}(?:\.\d{1,2})?)\s?(?:%|percent)(?: (?:withholding|tax|fee|withheld|taken off|deduction))*\W*$")
+_ROOM = lazy(r"^\W*(?:예산(?:은|이)?\s*)?(?P<n>\d[\d,.]*\s?(?:억|천만|백만|십만|만|천)?)\s?원?\s*(?:짜리)?\s*(?:예산)?(?:에|안에서|이내로|이내에서|한도로|한도에서|까지)?\s*(?:딱\s*)?(?:맞게|맞춰서?|맞도록|되게|되도록|안에서|에서)?\s*(?:최대한\s*)?(?:수량|개수)(?:을|를|만)?\s*(?:최대한\s*)?(?:늘려|줄여|맞춰|조정해|정해|바꿔)\s*(?:줘|주세요|줄래)\W*$"
+             r"|^\W*(?:please )?(?:raise|increase|adjust|change|set|fit|reduce|lower) the quantity (?:to (?:fit|match|use up)|so it fits|within|for) (?:an? |the |my |our )?(?:budget of )?[₩$]?(?P<en>\d[\d,]*)(?: won| dollars?)?(?: budget)?\W*$")
+
+
+def _withheld(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Answer"]]:
+    """"3.3% 떼면 얼마 받아?" about the total there is."""
+    m = _TAKEN.match(t)
+    got = _end(jobs) if m else None
+    if not m or got is None:
+        return None
+    job, state, c = got
+    p = float(m.group("p") or m.group("p2"))
+    off = c.value * p / 100
+    return _tell(a, text, n, f"{c.label} {_money(state, c.value)}에서 {i18n.number(p)}%인 {_money(state, off)}을 떼면 {_money(state, c.value - off)}입니다. 값은 바꾸지 않았습니다.",
+                 f"{_money(state, c.value - off)}: the {c.label} of {_money(state, c.value)} less {i18n.number(p)}%, which is {_money(state, off)}. Nothing was changed.", job.ref)
+
+
+def _most(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Answer"]]:
+    """"50만원 예산에 맞게 수량 늘려줘": the largest quantity whose total stays within the amount."""
+    m = _ROOM.match(t)
+    got = _end(jobs) if m else None
+    if not m or got is None:
+        return None
+    job, state, c = got
+    qty = next((state.get(i["id"]) for i in job.skill.inputs if re.search(r"\.(?:qty|quantity)(?:@\d+)?$", i["id"])), None)
+    goal = plainsums.amount(m.group("n") or m.group("en")).value
+    lo, one = (_tried(job, qty.id, k, c.id) for k in (0, 1)) if qty is not None else (None, None)
+    if lo is None or one is None or one <= lo or goal < one:
+        return None
+    k = int((goal - lo) / (one - lo) + 1e-9)
+    while k > 1 and (_tried(job, qty.id, k, c.id) or 0) > goal + 0.5:
+        k -= 1
+    makes = _tried(job, qty.id, k, c.id)
+    if makes is None or k == qty.value:
+        return _tell(a, text, n, f"{_money(state, goal)} 안에서는 지금 {qty.label} {i18n.number(qty.value)}이 가장 많습니다. 값은 바꾸지 않았습니다.", f"The {qty.label} of {i18n.number(qty.value)} is already the most that fits in {_money(state, goal)}. Nothing was changed.", job.ref)
+    say = inquiry._Words(a.lang)
+    a._notices.append(say(f"{_money(state, goal)} 안에서 가장 많은 {qty.label}은 {k}이고 {i18n.josa(c.label, '은/는')} {_money(state, makes)}입니다.", f"{k} is the most that fits in {_money(state, goal)}: the {c.label} is {_money(state, makes)}."))
+    claims, a._now.all_read = [Claim(qty.id, qty.type, k, "probe", label=qty.label)], True
+    try:
+        task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
+        return a._correct_open(task, claims, text, n, {}) if task is not None else a._correct_main(settled.Reading(job.skill, claims, []), text, n, bool(a.open_tasks()))
+    finally:
+        a._now.all_read = False
 
 
 def _count(word: str) -> int:
@@ -249,7 +296,7 @@ def _copied(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["
     left = re.sub(r"(?<=[가-힣\d])(?:짜리)(?:로도|로|도)?|(?<=[가-힣])만(?=\s)|(?<=원|개|대|장)(?:으로|로)도?", " ", left)
     left = re.sub(r"(?<![\d가-힣])(만|천) ?원", r"1\1원", left)
     changed = {c.id: c for c in job.skill.interpret(left, "probe", job.state, 0)}
-    if not changed:
+    if not changed and (not _LIKE_IT.search(t) or re.search(r"\d", t)):
         return None
     req = f"req.{n}"
     claims = []

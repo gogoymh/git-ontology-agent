@@ -4,7 +4,7 @@ stands ("부산에서 하는 출장")."""
 import unittest
 
 from goa.skills import TripSkill
-from tests.test_city_question import DAEGU, KO_DAEGU, KO_TRIP, TRIP, Base, cannot
+from tests.test_city_question import DAEGU, KO_DAEGU, KO_SAMPLE, KO_TRIP, TRIP, Base, cannot
 
 SAID = ("Changed the trip city to Daegu. Dropping the KTX, hotel candidates, hotel and total found for Busan and "
         "redoing them for Daegu.")
@@ -42,7 +42,7 @@ class Korean(Moved):
         agent = self.agent("ko")
         agent.submit("부산에서 대구로 바꿔줘")
         got = agent.run()[-1]
-        self.assertEqual(got.text, KO_DAEGU)
+        self.assertEqual(got.text, KO_DAEGU + KO_SAMPLE)
 
     def test_cli(self):
         out = self.cli(KO_TRIP, "부산에서 대구로 바꿔줘", lang="ko")

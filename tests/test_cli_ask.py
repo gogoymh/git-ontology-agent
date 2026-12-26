@@ -57,7 +57,8 @@ class Ask(unittest.TestCase):
         self.assertEqual(answers[0]["kind"], "interim")
         self.assertEqual(answers[-1]["kind"], "final")
         self.assertTrue(all(a["kind"] == "interim" for a in answers[:-1]))
-        self.assertEqual(answers[-1]["text"], "Here is what I found: Tomorrow's meeting at 2:00 PM.")
+        self.assertEqual(answers[-1]["text"], "Here is what I found: Tomorrow's meeting at 2:00 PM. This comes from a "
+                         "sample calendar: tell me the real time and I will use that.")
 
     def test_messages_from_stdin_and_conversation_persists(self):
         self.ask("--llm", "offline", "--decision", "local", "Plan my Busan business trip next week")

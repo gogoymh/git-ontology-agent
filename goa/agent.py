@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, spoken, tables, texts, tuning, typos, unplaced, verify
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify, waiting
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -34,7 +34,7 @@ from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancel
                      redact_claim_secrets, redact_secrets, scan_secrets)
 from . import earlier as shelf, gitstore
 from .gitstore import Repo
-from .patterns import later
+from .patterns import later, lazy
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
@@ -50,7 +50,9 @@ from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
 apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
-together, trips = later("together"), later("trips")   # nothing to read before there is a conversation
+_DO_IT = lazy(r"(?:줘|주세요|줄래|주라|해라|하자|할래|주실래요|부탁[가-힣]*|바꿔|고쳐|줄여|늘려|빼|넣어)\W*$|^\W*(?:please |can you |could you |let['’]?s |just )?(?:make|set|change|tone|cut|lower|raise|reduce|increase|add|remove|drop|move|use|switch|keep|put|try|give|do|redo|fix|update|adjust|trim)\b|\bplease\W*$", re.IGNORECASE)
+_HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
+butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -175,6 +177,7 @@ class Agent:
         self.pending: Optional[Dict[str, Any]] = None
         self._incoming: Optional[Tuple[str, str]] = None
         self.over_limit = False         # the user asked for a change a limit held back (see goa.limits)
+        self.says_sample = True   # a demo is about sample data as a whole, and turns this off
         self._notices: List[str] = []   # what the first answer to a message says besides its own text
         self._aside_of = 0     # the request whose open question the message now handled is no reply to
         self._progressed = False
@@ -855,6 +858,14 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
+                waited = waiting.answer(self, text)
+                if self.n:   # about the work there is
+                    waited = waited if waited is not None else reworded.answer(self, text)
+                    waited = waited if waited is not None else butone.answer(self, text)
+                    waited = waited if waited is not None else workmore.answer(self, text)
+                waited = waited if waited is not None or not self.n and _HEADED.match(text) else truth.answer(self, text)
+                if waited is not None:
+                    return waited
                 changed = trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None
                 if changed is None and self.n:
                     changed = confirm.answer(self, text)
@@ -893,7 +904,7 @@ class Agent:
         """`_submit_one`; when it fails, the user is told before the error goes on to the caller."""
         try:
             return self._submit_one(text)
-        except (gitstore.Damaged, Cancelled, taking.Pass):
+        except (gitstore.Damaged, Cancelled, taking.Pass, waiting.Caught):
             raise
         except Exception as e:
             _log.error("req.%d failed: %s", self.n, http.masked(str(e))[:300])
@@ -917,7 +928,7 @@ class Agent:
 
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
-        got = self.in_digits(text)
+        got = self.in_digits(speech.without_courtesy(text))
         put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
         self._notices += got.notices + typed
         if put == text:
@@ -1033,7 +1044,7 @@ class Agent:
         """Put `back` on the branch of an open request as a correction of its own (or a supplement, k1)."""
         req = f"req.{n}"
         state = self.repo.read_state(task.branch)
-        held = limits.guard(self, task.skill, state, back, text, n, task.branch, undo)
+        held = unread.guard(self, task.skill, state, back, text, n, task.branch, undo) or limits.guard(self, task.skill, state, back, text, n, task.branch, undo)
         if held is not None:
             return held
         self.clock += 1
@@ -1190,6 +1201,9 @@ class Agent:
                 return self._ask_target({"n": n, "text": text, "target": None, "rel": "k2", "confidence": conf,
                                          "candidates": {str(target.n): [target.title, target.text]},
                                          "scope_request": str(target.n), "scopes": scopes})
+        if conf < self.policy["relation_confidence"] and self.offline and rel != "k4" and self._beside(text, open_, probed):
+            _log.info("%s says nothing of the open work: it is handled on its own", req)
+            return self._begin(text, n, independent=True)
         if conf < self.policy["relation_confidence"]:
             # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
             ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
@@ -1198,6 +1212,22 @@ class Agent:
             self.pending = {"text": text, "n": n, "target": target, "question": ask.text}
             return [ask]
         return self._apply(rel, conf, text, n, target, probed=probed.get(target.branch))
+
+    def _beside(self, text: str, open_: List[Task], probed: Dict[str, List[Claim]]) -> bool:
+        """Whether a message that could not be placed is a note or a question that says nothing of the open work: no value of
+        it, no name of it. What asks for something to be done ("조금 더 싸게 해줘") may be meant for that work, and is asked about."""
+        return not _DO_IT.search(text) and not any(probed.values()) and bool(text.strip()) and not any(
+            t.skill.mentions(text) or t.skill.refused(text, self.repo.read_state(t.branch)) or not isinstance(t.skill, SpecSkill) for t in open_) \
+            and not settled.refers_to_open(text) and not is_reply_word(text)
+
+    def _corrects_clearly(self, text: str) -> bool:
+        """Whether `text` gives new values to work there is, whatever question is still open: it waits for no reply."""
+        if is_reply_word(text) or len(text) > 200:
+            return False
+        for t in self.open_tasks():
+            if isinstance(t.skill, SpecSkill) and t.skill.interpret(text, "probe", self.repo.read_state(t.branch), 0):
+                return True
+        return len(settled.corrections(text, self.skills, self.repo.read_state("main"))) == 1
 
     def _not_ours(self, text: str, open_: List[Task], rel: str, probed: Dict[str, List[Claim]]) -> bool:
         """Whether a message GOA read beside its open work is about something else after all."""
@@ -1694,7 +1724,7 @@ class Agent:
             facts = {"kind": "correction", "changed": [], "refused": found.refused,
                      "unchanged": [(state.get(c.id).label or c.id, state.get(c.id).value) for c in found.claims]}
             return [self._say("interim", facts, None, req, "k2", 1.0, source_ref="main")]
-        held = limits.guard(self, skill, state, found.claims, text, n, "main", undo)
+        held = unread.guard(self, skill, state, found.claims, text, n, "main", undo) or limits.guard(self, skill, state, found.claims, text, n, "main", undo)
         if held is not None:
             return held
         base = self.repo.rev("main")
@@ -1740,6 +1770,7 @@ class Agent:
     def _start(self, text: str, n: int, independent: bool, skill: Optional[Skill] = None,
                claims: Sequence[Claim] = ()) -> Tuple[Task, List[Answer]]:
         """Open req/<n> for new work. `skill` and `claims` are given for a list, which is made from the message itself."""
+        waiting.stop(self, writes=True)
         made = skill is not None
         skill = skill or self._route(text, self.open_tasks() if independent else ())
         if self._side == "goa" and isinstance(skill, UnownedSkill):
@@ -2140,6 +2171,14 @@ class Agent:
         if (match_scope_reply(text, p.get("scopes") or []) or settled.refers_to_open(text)
                 or target_id(text, p.get("candidates") or {}, reply=True)):
             return None
+        if self.offline and "candidates" not in p and "jobs" not in p and self._corrects_clearly(text):
+            self._aside_of, self.pending = p["n"], None   # done now; the question stays open
+            _log.info("a clear correction beside the open question of req.%d", p["n"])
+            try:
+                return self._read(text)
+            finally:
+                self._aside_of = 0
+                self.pending = self.pending or p
         if self.offline:
             self._aside_of = p["n"]
             try:
@@ -2311,7 +2350,7 @@ class Agent:
             claims = [Claim.from_dict({**c.to_dict(), "from": req, "at": self.clock}) for c in probed]
         else:
             claims = target.skill.interpret(text, req, state, self.clock)
-        held = limits.guard(self, target.skill, state, claims, text, n, target.branch) if claims else None
+        held = (unread.guard(self, target.skill, state, claims, text, n, target.branch) or limits.guard(self, target.skill, state, claims, text, n, target.branch)) if claims else None
         if held is not None:
             return held
         target.requests.append(req)
@@ -2337,8 +2376,8 @@ class Agent:
             _log.info("supplement on %s restated with the same value, not added: %s", target.branch, sorted(kept))
         subject = "; ".join(f"{c.id}: add ({_short(c.value)})" for c in added) if added else f"{req}: note"
         # no claim read from the request: the state keeps it as noted, so the final answer can still say so
-        unread = not added and not same
-        if unread:
+        missed = not added and not same
+        if missed:
             state.get(req).noted = True
             _log.info("supplement on %s: no claim read from %s, kept as noted", target.branch, req)
         self.repo.commit_state(target.branch, state, subject, {**trailers, "Invalidates": ", ".join(invalid)})
@@ -2346,7 +2385,7 @@ class Agent:
         if added:
             self._cancel_inflight(target.branch, f"{req} supplement")
         # its own words go under `noted`, and the reply only quotes them
-        facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if unread and not refused else [])
+        facts = self._supplement_facts(target, state, added, same, invalid, [_short(text)] if missed and not refused else [])
         facts["refused"] = refused
         return [self._say("interim", facts, target, req, rel, conf)]
 
@@ -2356,6 +2395,7 @@ class Agent:
         """Correct the claims of one request on `state`, commit it to the request's branch, and return the facts
         its interim answer is written from."""
         req = trailers["Request"]
+        waiting.settle(self, state)
         # same commit and same answer whichever claim the request names first: state order, new claims by id
         pos = {c.id: i for i, c in enumerate(state)}
         claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
@@ -2844,7 +2884,7 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-            self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs)
+            self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs) + truth.sample(self, [t], base, merged)
             if isinstance(t.skill, LLMSkill):
                 self._notices += admit.told(self.repo.read_state(t.branch), base, merged, reqs, i18n.template_lang(self.lang) == "ko")
             if isinstance(t.skill, SpecSkill):
@@ -2945,6 +2985,7 @@ class Agent:
     def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
                        ref: str, sha: str, user_text: str = "",
                        extra: Optional[Dict[str, str]] = None, quick: bool = False, brief: str = "") -> Answer:
+        waiting.stop(self)
         source = f"{ref}@{self.repo.short(sha)}"
         if self._notices:
             brief = " ".join([brief, *self._notices]) if brief else ""

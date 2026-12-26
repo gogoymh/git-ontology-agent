@@ -8,6 +8,7 @@ from goa.llm import Offline
 from goa.ontology import CONSTRAINT, DECISION, INVALID, Claim, State
 from goa.respond import Responder
 from goa.skills import Skill
+from tests.test_city_question import KO_SAMPLE, SAMPLE
 
 
 class QuotaSkill(Skill):
@@ -176,7 +177,7 @@ class TripBudgetSaidAgain(unittest.TestCase):
                     self.assertEqual((state.get(cid).status, state.get(cid).from_), ("confirmed", "req.1"), cid)
                 self.assertEqual(interim.text, reply)                    # no "redoing", no "다시 고르는"
                 # the final answer credits no part of the plan to the second request
-                self.assertEqual(agent.run()[-1].text, final)
+                self.assertEqual(agent.run()[-1].text, final + (KO_SAMPLE if lang == "ko" else SAMPLE))
                 self.assertEqual(agent.repo.read_state("main").get("constraint.budget").from_, "req.1")
 
 

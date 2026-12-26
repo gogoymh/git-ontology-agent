@@ -237,6 +237,16 @@ def link_id(cid: str) -> str:
     return f"{head}.link{at}{n}"
 
 
+# A condition named late bears on claims made before there was one, whose `depends_on` cannot name it: id (without a closing
+# number or "@2") -> what it bears on. Once redone, those claims name it themselves.
+BEARS_ON: Dict[str, Tuple[str, ...]] = {}
+
+
+def _late(cid: str) -> List[str]:
+    name, at, n = cid.partition("@")
+    return [x + at + n for x in BEARS_ON.get(name.rstrip("0123456789"), ())]
+
+
 def _wildcards(cid: str):
     for i, char in enumerate(cid):
         if char == ".":
@@ -291,6 +301,8 @@ class State:
         for c in self:
             for pattern in c.depends_on:
                 reverse[pattern].append(c.id)
+        for cid in origins:
+            reverse[cid] += [x for x in _late(cid) if x in self.claims]
         frontier, hit = list(origins), set()
         blocked = origins | keep
         while frontier:

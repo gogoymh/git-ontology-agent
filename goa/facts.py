@@ -22,6 +22,8 @@ changed, tally = later("changed"), later("tally")
 PREFIX = "fact."
 _TOLD = lazy(r"^\s*(?:참고로|그리고|아|음|저기)?[\s,]*(?P<name>(?:\d{1,4}\s?(?:번째|번|호점|호기|호|층|동|반|팀|분기)\s?)?[^\d,.?!=:]{2,30}?)(?:은|는|이|가)\s+(?P<value>[^?？\n]{1,80}?)\s*(?:(?:으로|로)\s*(?:정했|잡았|확정했|확정됐|결정했|결정됐|정해졌|정해짐|확정)(?:어요?|다|습니다|음)?|이야|야|입니다|이에요|예요|이다|이고|임|(?<=까지)|(?<=부터))(?:\s*기억해 ?(?:줘|둬|주세요))?\s*[.!]*\s*$")
 _TOLD_EN = lazy(r"^\s*(?:by the way|note that|fyi|remember(?: that)?|and|so)?[\s,]*(?!(?:how|what|when|where|which|who|whose|why|is|are|can|does|do|if|whether)\b)(?:the |our |my )?(?P<name>[a-z][a-z' -]{2,30}?) (?:is|are|will be|has(?= \d)|have(?= \d)) (?P<value>[^?\n]{1,80}?)\s*[.!]*\s*$", re.IGNORECASE)
+_SHORT = lazy(r"^\s*(?:참고로|그리고|아|음)?[\s,]*(?P<name>[^\d,.?!=:]{2,20}?)(?:은|는)\s+(?P<value>(?:[^\s?？\n,]{1,16}\s){0,2}(?:[\w-]*\d[\w-]*|[가-힣]{1,8}(?:동|구|시|군|층|호|팀|부|점|역|님|씨|실|과장|대리|부장|팀장|요일)))\s*[.!]*\s*$")
+_PLACE = lazy(r"^\s*(?P<name>납품 ?(?:장소|지|처)|납품|배송(?: ?지)?|배달(?: ?(?:장소|지))?|도착지|보낼 ?곳|설치(?: ?(?:장소|지))?|수령(?: ?지)?|회의 ?장소|모임 ?장소|(?:납품|배송|배달|회의|설치|행사) ?장소)(?:은|는)\s+(?P<value>[가-힣A-Za-z0-9 ]{2,24}?)(?:으로|로|에서)?\s*(?:해 ?(?:줘|주세요)|이야|야|입니다|부탁해)?\s*[.!]*\s*$")
 _NO_NAME = lazy(r"^(?:나|저|너|우리|이건?|그건?|저건?|이거|그거|저거|이것|그것|여기|거기|오늘|내일|어제|지금|문제|답|정답|결과|이번|다음|그게|이게|그럼|그런데|사실|아마|혹시|그 ?값|it|this|that|there|he|she|they|we|you|i|what|who|here|today|tomorrow|everything|nothing|which|how|why|when|where)$")
 # "무슨 색이야?", "how many people are on our team?": asked by a side of it
 _SIDE = lazy(r"^\W*(?P<name>.{2,30}?)(?:은|는|이|가)?\s*(?:무슨|어떤|어느)\s*[가-힣]{1,6}?(?:이야|야|이지|지|예요|이에요|인가요|이었지|였지|이었어|였어)\s*[?？]*\s*$|^\W*how many \w+ (?:are|do we have|is|were)(?: there)? (?:on|in|at) (?:the |our |my )?(?P<en>[a-z][a-z' -]{1,40}?)\s*[?.!]*\s*$|^\W*how many \w+ (?:does|do) (?:the |our |my )?(?P<en2>[a-z][a-z' -]{1,40}?) have\s*[?.!]*\s*$")
@@ -161,6 +163,8 @@ def told(text: str) -> Tuple[str, str]:
         return "", ""
     m = _TOLD.match(text) or (_TOLD_EN.match(text) if text.isascii() else None)
     if not m:
+        m = _PLACE.match(text) or _SHORT.match(text)   # "창고 코드는 77", "납품은 부산으로"
+    if not m:
         return "", ""
     name, value = m.group("name").strip(), m.group("value").strip()
     more = re.match(r"(?P<rest>[^\s\d,.]{1,12}(?: [^\s\d,.]{1,12})?)(?:은|는)\s+(?P<value>\S.*)$", value) if text[m.end("name"):m.end("name") + 1] in "이가" else None
@@ -288,7 +292,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         name, value = at.group("name"), at.group("value")
     if not name:
         return None
-    if a.open_tasks() or any(s.name != "calendar" and not (s.name == "trip" and not _TRIP.search(t)) for s in settled.owners(a.skills, text)) or settled.corrections(text, a.skills, state):
+    if a.open_tasks() and (not a.offline or any(t.skill.interpret(text, "probe", a.repo.read_state(t.branch), 0) or t.skill.refused(text, a.repo.read_state(t.branch)) for t in a.open_tasks())) or any(s.name != "calendar" and not (s.name == "trip" and not _TRIP.search(t)) for s in settled.owners(a.skills, text)) or settled.corrections(text, a.skills, state):
         return None
     if any(s.settled and s.interpret(text, "probe", state, 0) and any(settled._at(w.lower(), t) for i in getattr(s, "inputs", ()) for w in s.names(i["id"]))
            for s in settled.jobs(a.skills, state)):

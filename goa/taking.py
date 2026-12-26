@@ -19,7 +19,8 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
-apart, chain, daily, everyday, household, instant, plainsums, stats = later("apart"), later("chain"), later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats")
+butone, reworded, workmore = later("butone"), later("reworded"), later("workmore")
+apart, chain, daily, everyday, household, instant, plainsums, stats, sums = later("apart"), later("chain"), later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats"), later("sums")
 
 
 class Pass(Exception):
@@ -97,6 +98,12 @@ def takes(a: "Agent", text: str) -> bool:
     """Whether GOA reads `text` first, with a model connected."""
     if text and a.n and confirm.reads(a, text):   # "한 줄로 요약해줘" about the work there is
         return True
+    if text and a.n and reworded.reads(a, text):   # "의자랑 책상 둘 다 하나씩 추가"
+        return True
+    if text and a.n and butone.reads(a, text):   # "회의 준비 빼고 다 했어"
+        return True
+    if text and a.n and workmore.reads(a, text):   # "택시는 환불받았어" about the list there is
+        return True
     if text and a.n and spoken.reads(a, text):   # "보고서 쓰기 끝" names what was to be done, and asks for no text
         return True
     if not text or len(text) > 2000 or written(text) and not todo.lists(text):
@@ -114,7 +121,7 @@ def takes(a: "Agent", text: str) -> bool:
         return True
     if _SPAN.search(text) and plainsums.answer(text, a.lang):
         return True
-    return len(text) <= 400 and any(read(text, a.lang) for read in (daily.answer, household.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer))
+    return len(text) <= 400 and any(read(text, a.lang) for read in (daily.answer, household.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer, sums.answer))
 
 
 def several(a: "Agent", text: str) -> bool:

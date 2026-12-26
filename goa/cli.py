@@ -241,6 +241,7 @@ def cmd_demo(args) -> int:
                "--delay/GOA_DEMO_DELAY" if args.delay is not None else "default for tty" if delay else "default, not a tty")
     with _mock(args) as sim:
         agent = _streaming_agent(args, repo, lang, pause=delay / 2, verbose=True)  # a demo is about the steps
+        agent.says_sample = False
         sim_tag = " (simulated)" if sim else ""
         print(_c("1", f"Git Ontology Agent · scenario '{args.scenario}' · repo {repo}"))
         if sim:

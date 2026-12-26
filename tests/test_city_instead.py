@@ -3,7 +3,7 @@ the trip city: only the one that takes its place is read. With no other city to 
 import unittest
 
 from tests.test_city_from import Moved, cities
-from tests.test_city_question import DAEGU, KO_DAEGU, KO_PLAN, KO_TRIP, PLAN, TRIP, Base
+from tests.test_city_question import DAEGU, KO_DAEGU, KO_PLAN, KO_SAMPLE, KO_TRIP, PLAN, TRIP, Base
 
 
 class Korean(Moved):
@@ -53,7 +53,7 @@ class Reversed(Base):
         [got] = agent.submit("대구 대신 부산으로")
         self.assertEqual(got.relation, "k2")
         last = agent.run()[-1]
-        self.assertTrue(last.text.startswith(KO_PLAN), last.text)
+        self.assertTrue(last.text.startswith(KO_PLAN[:-len(KO_SAMPLE)]), last.text)
         self.assertEqual(self.held(agent, "main")["trip.city"], "부산")
 
 

@@ -1,6 +1,7 @@
 """Opening a new conversation and cancelling a request (k4) start no git process: the repository is made by
 Python as `git init -q -b main --template=` makes it, and a cancelled branch's ref is deleted under the locks
 `git update-ref -d` takes (`<ref>.lock`, then `packed-refs.lock`). Every result must be the one git gives."""
+import hashlib
 import os
 import shutil
 import subprocess
@@ -282,8 +283,13 @@ class Locks(Base):
 
     def test_created_dirs_cache_recovers_after_external_pruning(self):
         repo = Repo(self.path)
-        sha1 = repo._write_object("blob", b"cache-recovery-1")
-        folder = os.path.join(self.path, ".git", "objects", sha1[:2])
+        # a folder is cached when it is made, and the ids of setUp's commits change with the clock: write a blob whose
+        # objects/<xx> none of them made already
+        objects = os.path.join(self.path, ".git", "objects")
+        blobs = (b"cache-recovery-%d" % i for i in range(5000))
+        data = next(b for b in blobs if not os.path.isdir(os.path.join(objects, hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest()[:2])))
+        sha1 = repo._write_object("blob", data)
+        folder = os.path.join(objects, sha1[:2])
         self.assertIn(folder, repo._created_dirs)
         # remove an empty reflog subdir after caching it and verify _log_ref recreates it
         repo.branch("sub/branch", "main")

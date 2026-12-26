@@ -8,7 +8,7 @@ import datetime
 import re
 from typing import TYPE_CHECKING, List, Optional
 
-from . import i18n, inquiry, lists as listed, log, notes, settled
+from . import i18n, inquiry, lists as listed, log, notes, settled, unread
 from .patterns import lazy
 from .ontology import ASSUMPTION, CONSTRAINT, FINDING, Claim, State
 
@@ -26,8 +26,10 @@ _ADD_TO = lazy(r"^\W*할 ?일(?: ?목록)?에\s*(?P<items>.+?)(?:을|를|도)?\s
 _ADD_MORE = lazy(r"^\W*(?P<items>[^\d?？]{2,60}?)(?:을|를|도)?\s*(?:도 )?추가\s?(?:해)?\s?(?:줘|주세요|둬)\W*$|^\W*(?:please )?add (?P<en>[^\d?]{2,60}?)(?: too| please)?\W*$", re.IGNORECASE)
 _LIST = lazy(r"^\W*(?:이제|아직|그럼)?\s*(?:뭐|뭘|무엇|무엇이|뭐가|몇 ?개)\s*(?:가\s*)?(?:더\s*)?(?:남았|남아|안 ?챙겼|빠졌|챙겨야)[가-힣 ]*\W*$|^\W*(?:지금|아직|오늘)?\s*(?:남은|안 ?끝난|못 ?한|해야 ?할|안 ?챙긴|전체|모든|내)?\s*(?:할 ?일|투두|체크 ?리스트|준비물)(?: ?목록| ?리스트)?(?:은|는|이|가|을|를)?\s*(?:좀 )?(?:뭐|무엇|뭔|몇|있|남|알려|보여|정리|말해)?[^\d:]{0,14}[?？.!]*\s*$"
                    r"|^\W*what(?: is|['’]s) (?:still )?left(?: to (?:pack|do))?\W*$|^\W*(?:what['’]?s|what is|what are|show(?: me)?|list)\b.*\b(?:to-?dos?(?: list)?|tasks?|left to do)\W*(?:left|remaining|now)?\W*$", re.IGNORECASE)
-_DONE = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를|도|이|가)?\s*(?:다\s*)?(?:끝냈|끝났|완료|했어|했다|했습니다|마쳤|다 ?썼|처리했|보냈|챙겼|챙김|넣었|샀)(?:어|다|습니다|음|했어|했습니다|로 표시해 ?줘|처리해 ?줘|해)?(?:요)?\W*$"
+_DONE = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를|도|이|가)?\s*(?:다\s*)?(?:끝냈|끝났|완료|했어|했다|했나|했니|했습니다|마쳤|다 ?썼|처리했|보냈|챙겼|챙김|넣었|샀)(?:어|다|습니다|음|했어|했습니다|로 표시해 ?줘|처리해 ?줘|해)?(?:요)?\W*$"
                    r"|^\W*(?:i (?:have )?)?(?:finished|completed|did|done with|packed|bought)\s+(?P<en>.+?)\W*$|^\W*(?P<en2>.+?) (?:is|are) (?:done|finished|complete|packed)\W*$", re.IGNORECASE)
+# what stands beside "했어" and says the thing is not done, or by whom it will be
+_NOT_DONE = lazy(r"아직|못\s?(?:했|끝|보|썼|챙|샀)|안\s?(?:했|끝|보냈|썼|챙|샀)|거의|반(?:쯤|만|은|\s?정도)|절반|조금|일부|하다\s?말|기로\s?(?:했|됐)|려고\s?했|뻔\s?했|줄\s?알|[?？]|\d\s?(?:%|퍼센트|프로)|시작(?:은|만|을)?\s?했|(?:했|끝났|썼|보냈|샀|챙겼|마쳤)(?:나|니|던가|을까|는지|냐)|\b(?:not|almost|nearly|half|partly|barely|did i|n['’]t)\b", re.IGNORECASE)
 _NTH = lazy(r"^(\d+)\s?(?:번|번째)(?: ?할 ?일)?$")
 _REOPEN = lazy(r"^\W*(?P<name>.+?)(?:은|는|을|를)?\s*(?:아직 ?(?:안 ?끝|못 ?끝|안 ?했)|완료 ?취소|다시 ?(?:열어|해야))[가-힣 ]*\W*$")
 _DROP = lazy(r"^\W*(?:할 ?일(?: ?목록)?에서\s*)?(?P<name>.+?)(?:은|는|을|를)?\s*(?:빼|지워|삭제해|없애)\s?(?:줘|주세요)\W*$")
@@ -92,7 +94,10 @@ def about(a: "Agent", text: str) -> bool:
     if _LIST.match(text) or _NEXT.match(text) or _URGENT.search(text.lower()) and len(text) < 60 and inquiry._asks(text.lower()):
         return True
     named = (m.group("name") or m.group("en") for m in (p.match(x) for p, x in ((_FIRST, text), (_DUE, listed.dates(text)))) if m)
-    return any(len(_find(state, x)) == 1 for x in named if x)
+    if any(len(_find(state, x)) == 1 for x in named if x):
+        return True
+    said = (next(g for g in m.groups() if g) for m in (p.match(text) for p in (_REOPEN, _DROP, _DONE)) if m)
+    return any(str(c.value).lower() in x.lower() or x.lower() in str(c.value).lower() for x in said if len(x) > 1 for c in items)
 
 
 def _done(state: State, c: Claim) -> Optional[Claim]:
@@ -117,6 +122,12 @@ def _find(state: State, said: str) -> List[Claim]:
         first = re.sub(r"(?:은|는|을|를|도)$", "", said.lower().split()[0])
         near = [c for name, c in names if len(first) > 1 and name.startswith(first)]
     return exact or near
+
+
+def _spoken_of(state: State, c: Claim) -> List[str]:
+    """What the item `c` may be called: its words, each verb of it by its stem ("보고서 쓰기": "썼", "답장하기": "답장")."""
+    words = str(c.value).lower().split()
+    return [str(c.value).lower(), *words, *(re.sub(r"(?:하기|하고|보내기|쓰기|사기|기|ing|s)$", "", w) for w in words), *(w[:2] for w in words if len(w) > 2)]
 
 
 def _listed(state: State, say: "inquiry._Words", every: bool = False) -> str:
@@ -195,6 +206,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         if len(hits) > 1:
             return notes.tell(a, text, n, "todo", say(f"할 일이 여럿입니다: {', '.join(str(c.value) for c in hits)}. 하나를 말씀해 주세요.", f"Several match: {', '.join(str(c.value) for c in hits)}. Which one?"))
         c, mark = hits[0], _done(state, hits[0])
+        if kind == "done" and _NOT_DONE.search(text):
+            return notes.tell(a, text, n, "todo", say(f"‘{c.value}’ 일은 아직 남은 것으로 두었습니다. ", f"“{c.value}” stays on the list. ") + _listed(state, say))
         if kind == "drop":
             drop = [c.id] + ([mark.id] if mark else []) + ([c.id + ".due"] if _due(state, c) else [])
             notes.put(state, (), drop)
@@ -206,6 +219,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             return notes.keep(a, text, n, "to-dos", _listed(state, say), drop=[mark.id])
         if mark is not None:
             return notes.tell(a, text, n, "todo", say(f"‘{c.value}’ 일은 이미 끝낸 것으로 되어 있습니다. ", f"“{c.value}” is done already. ") + _listed(state, say))
+        strange = [] if getattr(a._now, "all_read", False) else unread.left(text, _spoken_of(state, c))
+        if strange:
+            return unread.hold(a, text, n, strange, say(f"‘{c.value}’ 일을 끝냈다면", f"If “{c.value}” is done,"), say(f"{c.value} 끝냈어", f"finished {c.value}"))
         made = Claim(c.id + ".done", FINDING, True, depends_on=[c.id], label=say("완료", "done"))
         state.put(made)
         return notes.keep(a, text, n, "to-dos", say(f"‘{c.value}’ 일을 끝낸 것으로 표시했습니다. ", f"Marked “{c.value}” as done. ") + _listed(state, say), [made])
