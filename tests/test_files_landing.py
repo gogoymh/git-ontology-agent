@@ -258,5 +258,30 @@ class Keeping(Folder):
         self.assertEqual(self.read("a.txt"), LINES)
 
 
+class Plain(Folder):
+    vcs = False
+
+    def test_byte_for_byte_there_and_back(self):
+        raw = bytes(range(256))
+        self.write("pic.bin", raw)
+        self.write("dos.txt", "a\r\nb\r\n")
+        self.write(".gitattributes", "* text=auto eol=lf\n")
+        got = self.m.merge(self.edit(a="x\n", dos="a\r\nc\r\n", b=None))
+        self.assertEqual((got.status, self.read("dos.txt"), self.read("b.txt")), ("clean", "a\r\nc\r\n", None))
+        self.write("mine.txt", "user\n")
+        self.assertEqual(self.m.turn(1, got.files, True, "goa: undo").status, "clean")
+        self.assertEqual((self.read("a.txt"), self.read("dos.txt"), self.read("b.txt"), self.read("mine.txt")), (LINES, "a\r\nb\r\n", "bee\n", "user\n"))
+        with open(os.path.join(self.ws, "pic.bin"), "rb") as f:
+            self.assertEqual(f.read(), raw)
+        self.assertFalse(os.path.exists(os.path.join(self.ws, ".git")))
+
+    def test_too_large_a_folder_gets_no_snapshot(self):
+        with mock.patch.object(landing, "PLAIN_FILES", 1):
+            self.assertTrue(self.m.too_large())
+            self.assertIsNone(self.m.create(1))
+        self.assertTrue(self.m.say_once("too_large"))
+        self.assertFalse(self.manager().say_once("too_large"))
+
+
 if __name__ == "__main__":
     unittest.main()

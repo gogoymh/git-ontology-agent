@@ -194,5 +194,16 @@ class English(Talk):
         self.assertIn("n.txt was not there before", self.quiet("what was in n.txt before?"))
 
 
+class NoGit(Talk):
+    vcs = False
+
+    def test_a_folder_too_large_is_told_once(self):
+        with mock.patch.object(landing, "PLAIN_FILES", 1):
+            first, second = self.say("a.txt 고쳐줘", a_txt="x\n"), self.say("b.txt 고쳐줘", b_txt="y\n")
+        self.assertIn("되돌릴 수 없습니다", first)
+        self.assertNotIn("되돌릴 수 없습니다", second)
+        self.assertEqual((self.read("a.txt"), self.read("b.txt")), ("x\n", "y\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

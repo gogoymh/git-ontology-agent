@@ -1648,7 +1648,7 @@ class Agent:
 
     # --- steps --------------------------------------------------------------------
     def _should_use_worktree(self, skill: Skill) -> bool:
-        return self.worktrees.available and oauth.writes() and bool(getattr(skill, "uses_workspace", False))
+        return self.worktrees.usable and oauth.writes() and bool(getattr(skill, "uses_workspace", False))
 
     def _discard_worktree(self, task: Task) -> None:
         wt = task.worktree
@@ -1807,6 +1807,9 @@ class Agent:
             }
             if self._last_start_text:
                 facts["previous_interim"] = self._last_start_text
+            if self._should_use_worktree(skill) and self.worktrees.too_large() and self.worktrees.say_once("too_large"):
+                self._notices.append("폴더가 커서 이전 상태를 저장하지 않습니다. 이 폴더에서 바꾼 파일은 되돌릴 수 없습니다." if i18n.template_lang(self.lang) == "ko" else
+                                     "This folder is too large to keep a copy of, so changes to its files cannot be undone.")
             if isinstance(skill, SpecSkill) and not made:
                 self._notices += skill.conversions(text)
             ack = self._say("interim", facts, task, task.req, "k3" if independent else "", 1.0)
