@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import calculator, listask, listing, log, opening, ownformula, settled
+from . import calculator, listask, listing, log, opening, ownformula, settled, texts
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -63,7 +63,7 @@ def plainly(text: str, skill: Any, state: Any) -> bool:
 
 def written(text: str) -> bool:
     """Whether what `text` asks for is code, a text, or something looked up."""
-    return bool(_WRITTEN.search(text[:4000]))
+    return bool(_WRITTEN.search(text[:4000])) or texts.reads(text)
 
 
 def starts(text: str, skill: Any) -> bool:

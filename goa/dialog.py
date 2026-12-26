@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-everyday, instant, loans, onward, plainsums, several, stats = map(later, (
-    "everyday", "instant", "loans", "onward", "plainsums", "several", "stats"))
+across, everyday, handover, instant, loans, onward, plainsums, several, stats = map(later, (
+    "across", "everyday", "handover", "instant", "loans", "onward", "plainsums", "several", "stats"))
 
 
 _tell = notes.tell
@@ -154,6 +154,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     talk = smalltalk.answer(text, a.skills, a._jobs, a.lang) if a.llm.offline else None   # a model talks for itself
     if talk is not None:
         return _tell(a, text, n, *talk)
+    got = (across.answer(a, text, n) or handover.answer(a, text, n)) if a._jobs() else None
+    if got is not None:
+        return got
     got = todo.answer(a, text, n)
     if got is not None:
         return got

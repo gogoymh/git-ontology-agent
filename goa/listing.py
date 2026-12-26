@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("listing")
-comparing, listfollow, schedule = later("comparing"), later("listfollow"), later("schedule")
+comparing, listfollow, moves, priced, schedule, unnamed = map(later, ("comparing", "listfollow", "moves", "priced", "schedule", "unnamed"))
 
 _ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
 _REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
@@ -32,9 +32,24 @@ _EACH = lazy(r"^\W*(?:(?:한|하나|1)?\s?(?:개|대|명|장|권)?당|각각|각
 _ALL = lazy(r"^\W*(?:모두|전부|다 ?합|합쳐|합해|합계|총|통틀어|(?:the )?total|all together|altogether|in total|together|for all)")
 
 
+_QUOTED = lazy(r"견적|청구서|인보이스|\b(?:quot|invoice|estimate)", re.IGNORECASE)
+
+
 def begins(text: str, skills: Sequence[Any]) -> bool:
     """Whether `text` begins a list: it is read whole then, never cut into several requests."""
-    return lists.read(text, _known(text, skills)) is not None
+    known = _known(text, skills)
+    return _read(text, known) is not None or _QUOTED.search(text) is not None and bool(priced.bare(text, known))
+
+
+def _read(text: str, known: Sequence[str]) -> Any:
+    """The list `text` is, with its own heading or the one goa.unnamed finds for it."""
+    return lists.read(text, known) or (unnamed.read(text) if not known and len(text) <= unnamed.MAX_CHARS else None)
+
+
+def _unnamed(a: "Agent", text: str) -> Any:
+    """A list with no heading, unless its amounts are values of the work there is."""
+    r = unnamed.read(text)
+    return None if r is not None and any(j.skill.interpret(text, "probe", j.state, 0) for j in a._jobs()) else r
 
 
 def _known(text: str, skills: Sequence[Any]) -> List[str]:
@@ -47,7 +62,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = _settled(a, text, n)
     if got is not None:
         return got
-    r = lists.read(text, _known(text, a.skills))
+    known = _known(text, a.skills)
+    if _QUOTED.search(text):
+        got = _priced(a, text, text, n, known)
+        if got is not None:
+            return got
+    r = lists.read(text, known) or (_unnamed(a, text) if not known and len(text) <= unnamed.MAX_CHARS else None)
     if r is not None:
         return _begin(a, r, text, text, n)
     jobs = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill)]
@@ -58,6 +78,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if got is not None:
         return got
     got = comparing.answer(a, t, text, n, [j for j in _about(t, jobs) if j.skill.kind == listkinds.COMPARE]) if any(j.skill.kind == listkinds.COMPARE for j in jobs) else None
+    if got is not None:
+        return got
+    got = moves.answer(a, text, n, _about(t, jobs))   # before anything reads a number in it as a new value
     if got is not None:
         return got
     got = None if _others(a, t, text, jobs) else listfollow.answer(a, t, text, n, _about(t, jobs))
@@ -180,15 +203,32 @@ def _grid(skill: lists.ListSkill, state: Any, say: "inquiry._Words") -> str:
     return tables._grid(say(("항목", "수량", "단가", "금액"), ("Item", "Quantity", "Unit price", "Amount")), rows, (False, True, True, True))
 
 
+def _priced(a: "Agent", source: str, text: str, n: int, known: Sequence[str]) -> Optional[List["Answer"]]:
+    """The question for the prices the quote `source` leaves out; None when it leaves out none."""
+    missing = priced.bare(source, known)
+    if not missing:
+        return None
+    _log.info("req.%d quotes %d items without a price: nothing computed", n, len(missing))
+    return notes.tell(a, text, n, "list", priced.ask(missing, inquiry._Words(a.lang).ko), Unclear=json.dumps(["price", source]))
+
+
+def _with_more(a: "Agent", source: str, rest: str) -> str:
+    """`source` with the items and rates a reply adds to its answer ("개당이야. 그리고 책상 2개 개당 30만원 추가해줘")."""
+    items, unread = priced.more(rest)
+    if unread:
+        a._notices.append(inquiry._Words(a.lang)(f"답에 함께 적은 이 부분은 넣지 않았습니다: {', '.join(unread[:3])}.", f"I left out this part of your reply: {', '.join(unread[:3])}."))
+    return ", ".join([source.rstrip(" .,"), *items])
+
+
 def _settled(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """The reply to what `_begin` asked: read the message it was asked about with it."""
-    if len(text) > 80:
+    if len(text) > 300:
         return None
     try:
         need, source = json.loads(notes.last(a).get("Unclear", "null") or "null") or ("", "")
     except (ValueError, TypeError):
         return None
-    if not source:
+    if not source or len(text) > 80 and need not in ("each", "price"):
         return None
     t, known = text.lower(), _known(source, a.skills)
     left = Message(source, f"{source} ({whole(text)})", getattr(text, "redacted", False))
@@ -204,9 +244,26 @@ def _settled(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         source, said = unplaced._in_won(f"{source}, 환율 {m.group(1)}원", re.search(r"[가-힣]", source) is not None)
         a._notices += said
         r = lists.read(source, known)
+    elif need == "price":
+        if re.search(r"몰라|모르|나중에|미정|아직|\b(?:don['’]?t know|not sure|later|not yet)\b", t) and not re.search(r"\d", t):
+            return _priced(a, source, text, n, known)
+        with_, rest = priced.filled(source, text, priced.bare(source, known)) if not inquiry._asks(t) else (source, "")
+        if with_ == source:
+            return None
+        source = _with_more(a, with_, rest)
+        return _priced(a, source, left, n, known) or _read_begin(a, source, left, n, known)
     else:
-        each = "each" if _EACH.search(t) else "all" if _ALL.search(t) else ""
+        m = _EACH.search(t) or _ALL.search(t)
+        each = ("each" if _EACH.search(t) else "all") if m else ""
+        rest = re.sub(r"^[^\s,.]*", "", text[m.end():]) if m else ""   # "개당이야"
+        if each and re.search(r"\d", rest):
+            source = _with_more(a, source, rest)
         r = lists.read(source, known, each) if each else None
+    return _begin(a, r, source, left, n) if r is not None else None
+
+
+def _read_begin(a: "Agent", source: str, left: str, n: int, known: Sequence[str]) -> Optional[List["Answer"]]:
+    r = lists.read(source, known, "each")
     return _begin(a, r, source, left, n) if r is not None else None
 
 

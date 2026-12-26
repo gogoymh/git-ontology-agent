@@ -534,13 +534,13 @@ _KINDS = ((PLAN, lazy(r"일정|스케줄|\bschedule\b|\btimeline\b|\bproject pla
           (TABLE, lazy(r"^\W*표|표로|목록|\btable\b|\blist\b")))
 _OTHER_WORK = lazy(r"출장|여행|스프린트|회의|\btrip\b|\btravel\b|\bsprint\b|\bmeeting\b|콘텐츠|\bcontent\b")
 _PART = lazy(r",(?!\d)|[;\n]+|\.(?=\s|$)|\s(?:그리고|and)\s", re.IGNORECASE)
-_COUNT = r"(?:개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|units?|pcs|pieces?|sets?|boxes)"
+_COUNT = r"(?:개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|채|캔|포기|송이|묶음|다발|롤|쌍|units?|pcs|pieces?|sets?|boxes)"
 _A = rf"[₩$]?(?:{arith.AMOUNT})\s?(?:원|won\b|krw\b|dollars?\b)?"
 _EACH = r"(?:개당|대당|하나당|한 ?[개대병장권잔]에?|명당|장당|권당|병당|잔당|박스당|세트당|각각|각|단가|each|apiece|@|at|per \w+)"
 _ALL_OF = r"(?:총액?|합계|모두(?: ?합(?:쳐|해)서?)?|전부|합쳐서?|합해서?|total(?: of)?|in total|altogether)"
 _LEAD_NAME = r"(?P<name>[^\d:：₩$]{1,40}?)"
 _KO_ITEM = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?P<q>\d[\d,]*(?:\.\d+)?)\s?{_COUNT}\s*(?:에|를|을|x|X|×|\*|-)?\s*(?P<e1>{_EACH}|{_ALL_OF})?\s*(?:은|는|이|가|에)?\s*(?P<p>{_A})(?:짜리)?\s*(?P<e2>씩|{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
-_KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
+_KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?<!\d)(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
 _EN_ITEM = lazy(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _AMOUNT = lazy(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
 _STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)

@@ -5,11 +5,12 @@ that work on main holds are written again in the new language in the same commit
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from . import inquiry, lists, log, notes, settled
 from .patterns import lazy
 from .ontology import CONFIRMED, CONSTRAINT, INVALID, Claim, State
+from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
@@ -72,24 +73,34 @@ def _again(a: "Agent", state: State) -> None:
     """The names and the sentences of the work on `state`, in the language of `a`. Numbers, sources and times stay."""
     a._relink([state])  # the lists and the formulas of this conversation, in the new language too
     for skill in settled.jobs(a.skills, state):
-        skill = skill.on(state)
-        mine = [c for c in state if "#" not in c.id and skill.names(c.id) and not c.id.startswith(("own.", "req.", "step."))]
-        for c in mine:
-            if hasattr(skill, "label"):
-                named = skill.label(c.id)
-                c.label = lists.items_name(a.lang) if c.id.endswith(".items") else c.label if named in ("", c.id) else named
-            c.value = lists.basis_in(c.value, a.lang) if c.id.endswith(".basis") else c.value
-        words = [c for c in mine if c.id in skill.produces and isinstance(c.value, str) and c.status == CONFIRMED]
-        if not words:
-            continue
-        trial = state.copy()
-        for c in words:
-            trial.get(c.id).status = INVALID
-        inquiry._finish(skill, trial)
-        for c in words:
-            got = trial.get(c.id)
-            if got is not None and got.status == CONFIRMED:
-                c.value = got.value
+        _reword(skill.on(state), state, a.lang)
+
+
+def worded(skill: Any, state: State, code: str) -> Tuple[Any, State]:
+    """`skill` and what it has on `state`, in the language `code`: `state` is the caller's own copy."""
+    there = lists.ListSkill(state, skill.name, code, skill.more) if isinstance(skill, lists.ListSkill) else SpecSkill(skill.spec, code, skill.source)
+    _reword(there, state, code)
+    return there, state
+
+
+def _reword(skill: Any, state: State, code: str) -> None:
+    mine = [c for c in state if "#" not in c.id and skill.names(c.id) and not c.id.startswith(("own.", "req.", "step."))]
+    for c in mine:
+        if hasattr(skill, "label"):
+            named = skill.label(c.id)
+            c.label = lists.items_name(code) if c.id.endswith(".items") else c.label if named in ("", c.id) else named
+        c.value = lists.basis_in(c.value, code) if c.id.endswith(".basis") else c.value
+    words = [c for c in mine if c.id in skill.produces and isinstance(c.value, str) and c.status == CONFIRMED]
+    if not words:
+        return
+    trial = state.copy()
+    for c in words:
+        trial.get(c.id).status = INVALID
+    inquiry._finish(skill, trial)
+    for c in words:
+        got = trial.get(c.id)
+        if got is not None and got.status == CONFIRMED:
+            c.value = got.value
 
 
 __all__ = ["CLAIM", "answer", "asked", "restore", "use"]

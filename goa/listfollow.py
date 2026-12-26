@@ -8,7 +8,7 @@ import datetime
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
-from . import arith, i18n, inquiry, listask, listkinds, lists, log, notes, orders, settled, stages
+from . import arith, i18n, inquiry, listask, listkinds, lists, log, notes, numerals, orders, settled, stages
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, Claim
 from .patterns import later, lazy
 
@@ -54,7 +54,7 @@ def answer(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"])
     say = inquiry._Words(a.lang)
     for job in jobs:
         kind = job.skill.kind
-        for read in (_both, _several, _more, _put_back, _swap, _late, _pays, _bought, _remaining, _trend, _picture, _did, _in_all, _extra):
+        for read in (_aim, _both, _several, _more, _put_back, _swap, _late, _pays, _bought, _remaining, _trend, _picture, _did, _in_all, _extra):
             got = read(a, t, text, n, job, say)
             if got is not None:
                 _log.info("req.%d: %s of a list of %s", n, read.__name__.strip("_"), kind)
@@ -96,6 +96,30 @@ def _both(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -
     a._notices.append(say(f"예산에서 {i18n.number(x - total)} 남았습니다." if x >= total else f"예산을 {i18n.number(total - x)} 넘었습니다.",
                           f"{i18n.number(x - total)} is left of the budget." if x >= total else f"You are {i18n.number(total - x)} over the budget."))
     return listask._correct(a, text, n, job, [Claim(job.skill.name + ".budget", CONSTRAINT, x, label=say("예산", "budget"))])
+
+
+_AIM = lazy(rf"(?:총액?|합계|전체|모두|다\s?해서)(?:을|를|이|가)?\s*(?P<n>{arith.AMOUNT})\s?원?(?:을|를|에|으로|이|로)?\s*(?:맞추|맞춰|되|만들|나오|안\s?넘)[가-힣]*(?:려면|면|게)|\bfor (?:a |the )?total (?:of|to be) [₩$]?(?P<en>{arith.AMOUNT})|\b(?:to|if) (?:make|get|keep|the) (?:the )?total (?:is |be |at |to |of )*[₩$]?(?P<en2>{arith.AMOUNT})")
+
+
+def _aim(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:
+    """"총 70만원 맞추려면 식비가 얼마여야 해?": what one item can be for the total to come out so. Nothing is changed."""
+    t = numerals.plain(t)
+    m = _AIM.search(t) if job.skill.kind in (lists.SPENT, lists.TABLE) else None
+    if not m:
+        return None
+    rows = _rows(job)
+    said = [r for r in _named(t[:m.start()] + " " + t[m.end():], job)]
+    if len(said) != 1 or not re.search(r"얼마|몇|[?？]|\bwhat\b|\bhow much\b", t):
+        return None
+    goal = arith.amount(m.group("n") or m.group("en") or m.group("en2"))
+    goal = int(goal) if float(goal).is_integer() else goal
+    now = next(v for _, x, v in rows if x == said[0].name)
+    rest = sum(v for _, _, v in rows) - now
+    want, name = goal - rest, said[0].name
+    if want < 0:
+        return _tell(a, text, n, say(f"{name} 없이도 나머지가 {i18n.number(rest)}이라 총 {i18n.number(goal)}에 맞출 수 없습니다.", f"The other items already come to {i18n.number(rest)}, more than {i18n.number(goal)}."), job)
+    return _tell(a, text, n, say(f"{i18n.josa(name, '은/는')} {i18n.number(want)}이어야 합니다(총 {i18n.number(goal)} − 나머지 {i18n.number(rest)}, 지금은 {i18n.number(now)}). 저장된 값은 바꾸지 않았습니다.",
+                                 f"{name} has to be {i18n.number(want)} ({i18n.number(goal)} − {i18n.number(rest)} for the rest; it is {i18n.number(now)} now). Nothing stored was changed."), job)
 
 
 def _several(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:

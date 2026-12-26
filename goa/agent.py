@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-codegraph, listfollow = later("codegraph"), later("listfollow")
+codegraph, listfollow, shortly, steering = map(later, ("codegraph", "listfollow", "shortly", "steering"))
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -798,12 +798,18 @@ class Agent:
             if not text:
                 return []
             self._notices = self._intake_notices(taken)
+            self._relink()
+            wrote = texts.answer(self, text)
+            if wrote is not None:
+                return wrote
             text, shown = pasted.read(self, text)
             if shown is not None:  # a pasted text asks for nothing, and answers no question either
                 return shown
+            steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") else None
+            if steered is not None:
+                return steered
             if not self.shares:
                 return self._read(text)
-            self._relink()
             if taking.takes(self, text):
                 n, notices = self.n, list(self._notices)
                 try:
@@ -836,10 +842,11 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._prepared(text)
+                text = shortly.full(self, text) if self.n else text   # nothing is done before the first message
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
                 return kept
-            clauses = [text] if isinstance(text, Message) and str(text) not in text.whole and len(text.whole) > READ_CHARS else self.split_intents(text)
+            clauses = [text] if getattr(self._now, "whole", False) or isinstance(text, Message) and str(text) not in text.whole and len(text.whole) > READ_CHARS else self.split_intents(text)
             if len(clauses) == 1:
                 return self._handled(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
@@ -1083,7 +1090,7 @@ class Agent:
             _log.info("%s carries on with %s, which had failed", req, failed.branch)
             failed.status = failed.outcome = "open"
             return self._apply("k1", 1.0, text, n, failed)
-        told = dialog.kept(self, text, n)
+        told = dialog.kept(self, text, n) if not getattr(self._now, "whole", False) else None   # what a text is about is no fact
         if told is not None:
             return told
         look = orders.shown(text) if self.offline else orders.Shown("", "")
