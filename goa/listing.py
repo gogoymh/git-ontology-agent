@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("listing")
-comparing, listfollow, moves, priced, schedule = later("comparing"), later("listfollow"), later("moves"), later("priced"), later("schedule")
+comparing, listfollow, moves, priced, schedule, unnamed = map(later, ("comparing", "listfollow", "moves", "priced", "schedule", "unnamed"))
 
 _ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
 _REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
@@ -38,7 +38,18 @@ _QUOTED = lazy(r"견적|청구서|인보이스|\b(?:quot|invoice|estimate)", re.
 def begins(text: str, skills: Sequence[Any]) -> bool:
     """Whether `text` begins a list: it is read whole then, never cut into several requests."""
     known = _known(text, skills)
-    return lists.read(text, known) is not None or _QUOTED.search(text) is not None and bool(priced.bare(text, known))
+    return _read(text, known) is not None or _QUOTED.search(text) is not None and bool(priced.bare(text, known))
+
+
+def _read(text: str, known: Sequence[str]) -> Any:
+    """The list `text` is, with its own heading or the one goa.unnamed finds for it."""
+    return lists.read(text, known) or (unnamed.read(text) if len(text) <= unnamed.MAX_CHARS else None)
+
+
+def _unnamed(a: "Agent", text: str) -> Any:
+    """A list with no heading, unless its amounts are values of the work there is."""
+    r = unnamed.read(text)
+    return None if r is not None and any(j.skill.interpret(text, "probe", j.state, 0) for j in a._jobs()) else r
 
 
 def _known(text: str, skills: Sequence[Any]) -> List[str]:
@@ -56,7 +67,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         got = _priced(a, text, text, n, known)
         if got is not None:
             return got
-    r = lists.read(text, known)
+    r = lists.read(text, known) or (_unnamed(a, text) if len(text) <= unnamed.MAX_CHARS else None)
     if r is not None:
         return _begin(a, r, text, text, n)
     jobs = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill)]

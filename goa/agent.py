@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-codegraph, listfollow, steering = later("codegraph"), later("listfollow"), later("steering")
+codegraph, listfollow, shortly, steering = map(later, ("codegraph", "listfollow", "shortly", "steering"))
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -841,7 +841,7 @@ class Agent:
                 return aside if aside is not None else self._clarified(text)
             self._relink()
             if self.offline:
-                text = self._prepared(text)
+                text = shortly.full(self, self._prepared(text))
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
                 return kept

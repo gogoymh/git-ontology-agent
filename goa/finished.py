@@ -31,6 +31,18 @@ _CHANGE = lazy(r"^\W*(?P<name>.{1,40}?)(?:은|는|을|를|도|만)?\s*(?:좀 |�
 _AMOUNT = lazy(r"^\W*(?:(?:음|아|어|그럼|네|응|그냥|ok|okay|make it|to|it['’]s)[\s,]+)*(?P<v>[-−]?[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?(?:%p?|퍼센트|[가-힣]{0,3}?|[a-z]{0,10}))(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:해 ?(?:줘|주세요)|바꿔 ?(?:줘|주세요)|할게요?|부탁[가-힣]*|please))?\W*$")
 
 
+_HAND = lazy(r"(?:메시지|메일|이메일|문자|카톡|편지)(?:로|으로)\s|\b(?:as|into) an? (?:message|e-?mail|letter|text)\b")
+
+
+def _unit(skill: Any, cid: str, value: Any, ko: bool) -> str:
+    """What a value is counted in, after it: "%", "개", "원"."""
+    item = getattr(skill, "_items", {}).get(cid, {})
+    words = item.get("keywords", ())
+    if type(value) not in (int, float):
+        return ""
+    return str(item["unit"]) if item.get("unit") == "%" else "" if not ko else "개" if "개" in words else "원" if "원" in words else ""
+
+
 def _held(a: "Agent", text: str) -> List["inquiry.Job"]:
     """The finished work `text` calls by name; none when it is also about work that is open or not there."""
     main = a.repo.read_state("main")
@@ -43,13 +55,15 @@ def _held(a: "Agent", text: str) -> List["inquiry.Job"]:
     named = settled.named(text, held, main) if held else []
     if not named and not own and len(held) == 1 and not a.open_tasks() and re.search(r"(?:^|\s)(?:이거|이것|그거|이 ?결과|이 ?내용|결과|this|it|the result)", text.lower()):
         named = held
+    if not named and not own and held and not a.open_tasks() and _HAND.search(text.lower()):   # what was done last
+        named = sorted(held, key=lambda s: max((notes.request_of(c.from_) for c in main if s.names(c.id)), default=0))[-1:]
     return [inquiry.Job(s, main, "main") for s in named]
 
 
 def _values(job: "inquiry.Job", say: "inquiry._Words") -> Tuple[List[str], List[str]]:
     """(the conditions, the results that matter) of finished work, each as "합계 금액 330,000"."""
     skill, state = job.skill, inquiry._finish(job.skill, job.state.copy())
-    row = lambda cid: say.named(skill, state, cid, state.get(cid).value)  # noqa: E731
+    row = lambda cid: say.named(skill, state, cid, state.get(cid).value) + _unit(skill, cid, state.get(cid).value, say.ko)  # noqa: E731
     there = lambda cid: state.get(cid) is not None and state.get(cid).status == CONFIRMED and state.get(cid).value is not None  # noqa: E731
     results = [c for c in skill.produces if there(c) and inquiry._number(state.get(c).value)]
     return [row(i["id"]) for i in skill.inputs if there(i["id"])], [row(c) for c in results]
