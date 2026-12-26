@@ -288,11 +288,15 @@ _ALL = lazy(r"(?:(?P<ko>두|세|네|다섯|여섯) ?(?:개|건|장|곳)?의?|(?P
 _COUNT = {"두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "both": 2, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
 
+# "두 견적 합계 더해줘", "add up the two quote totals": an order that changes nothing, and asks for the sum
+SUM_UP = lazy(r"(?:더해|합쳐|합산해)(?:서)?\s?(?:줘|주세요|봐|줄래)[가-힣 ]{0,6}\W*$|^\W*(?:please |can you |could you |now )*(?:(?:add|sum|total) up|sum|add) (?!\d)[^\d]{0,60}(?:\btotals?|\bamounts?|\bquotes|\bboth|\btogether|\bthem)(?: up| together)?(?: please)?\W*$")
+
+
 def total(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequence[Tuple[int, str, State, str]], lang: str) -> Optional[Tuple[str, str]]:
     """(answer, ref) to "두 견적서 합계를 더하면 얼마야?" and to the same over two kinds of work, or None."""
     t = text.lower()
     less = bool(_LESS.search(t))
-    if not (_ADD.search(t) or less) or not inquiry._asks(t) or settled.CHANGE.search(re.sub(r"\badd\b", " ", t)) and not less:
+    if not (_ADD.search(t) or less) or not (inquiry._asks(t) or SUM_UP.search(t)) or settled.CHANGE.search(re.sub(r"\badd\b", " ", t)) and not less:
         return None
     ko = i18n.template_lang(lang) == "ko"
     say = inquiry._Words(lang)

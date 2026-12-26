@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, List, NamedTuple, Optional, Tuple
 
-from . import i18n, inquiry, log, notes, orders, settled, speech, worded
+from . import earlier, i18n, inquiry, log, notes, orders, settled, speech, worded
 from .intake import Message, whole
 from .patterns import later, lazy
 
@@ -109,6 +109,9 @@ def parts(text: str) -> List[Part]:
         k, low = kind(clause), clause.lower()
         orders_ = k != CHANGE or bool(_MAKES.search(low) or settled.CHANGE.search(low) or _DONE.search(low) or _BACK.search(low))
         last = out[-1] if out else None
+        if last is not None and last.kind == CHANGE and k == ASK and earlier.SUM_UP.search(last.text.lower()):   # "add up the two totals. How much is it?" is one question
+            out[-1] = Part(ASK, f"{last.text}, {clause}")
+            continue
         if last is not None and last.kind == ASK and last.text[-1:] not in "?？" and re.match(r"\d", low) and not _CLAIMS.search(low):   # "the total for 5, 15 and 25 units?"
             out[-1] = Part(ASK, f"{last.text}, {clause}")
         elif last is not None and last.kind == CHANGE and k == CHANGE and not orders_ and not re.search(r"\d", clause):

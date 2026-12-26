@@ -11,7 +11,7 @@ from . import earlier, i18n, inquiry, log, negation, notes, numerals, opening, s
 from .correction import REQUEST_ID
 from .intake import Message, whole
 from .lists import PLAN, ListSkill
-from .ontology import ASSUMPTION, Claim, State
+from .ontology import ASSUMPTION, CONFIRMED, Claim, State
 from .patterns import lazy
 from .skills import CITIES, TripSkill, UnownedSkill
 
@@ -149,7 +149,7 @@ def _value_back(a: "Agent", text: str) -> Optional[List["Answer"]]:
 # --- how far it is ---------------------------------------------------------------------------------------------------------------
 _FAR = lazy(r"어디\s?(?:까지|쯤)(?:\s?(?:됐|했|왔|진행|하고|된|갔|되)[가-힣]*)?(?:\s?있[가-힣]*)?|(?:언제|몇\s?시(?:에|쯤)?)(?:쯤|까지)?\s?(?:끝|다\s?(?:돼|되|끝)|완료|마무리)[가-힣]*|얼마나\s?(?:남았|남은|걸|됐|진행|더)[가-힣]*(?:\s?(?:걸|남)[가-힣]*)?|(?:다|거의)\s?(?:됐|돼|되|끝|했|완료)[가-힣]*|끝났[가-힣]*|완료\s?됐[가-힣]*|(?:뭐|뭘|무엇을?|무슨\s?(?:일|작업)(?:을)?|어떤\s?(?:일|작업)(?:을)?)\s?(?:하고\s?있|하는\s?(?:중|거)|해|하니|하는데|진행)[가-힣]*"
             r"|진행\s?(?:상황|상태|률|도|정도)?(?:은|는|이|가|을|를)?(?:\s?(?:어때|어떻게|알려|보여|어떤|됐|되고|돼|중)[가-힣]*)?|진척(?:도|률|상황)?|(?:작업\s?)?상황|잘\s?(?:돼|되|진행)[가-힣]*(?:\s?있[가-힣]*)?|어떻게\s?(?:돼|되)[가-힣]*(?:\s?(?:가|있)[가-힣]*)?|몇\s?(?:단계|프로|퍼센트|%)[가-힣]*(?:\s?(?:됐|왔|남|끝)[가-힣]*)?"
-            r"|\b(?:how far(?: along)?|how (?:much|long)(?: is| more| longer)*(?: left| to go| will .{0,12} take)?|(?:progress|status)(?: update)?|(?:done|finished|ready)(?: yet)?|(?:what|which)(?:['’]?s| is| are)(?: you)?(?: currently| now)? (?:working on|doing|running|in progress|open)|when will|any updates?|where (?:are we|are you|is it|do (?:we|things) stand)|how(?:['’]?s| is| are)(?: it| things| everything)? (?:going|coming along|doing))\b")
+            r"|\b(?:how far(?: along)?|how (?:much |long )?(?:longer|more time)|how (?:much|long)(?: is| more)*(?: left| to go| will .{0,12} take)|how long|(?:progress|status)(?: update)?|(?:done|finished|ready)(?: yet)?|(?:what|which)(?:['’]?s| is| are)(?: you)?(?: currently| now)? (?:working on|doing|running|in progress|open)|when will|any updates?|where (?:are we|are you|is it|do (?:we|things) stand)|how(?:['’]?s| is| are)(?: it| things| everything)? (?:going|coming along|doing))\b")
 _FAR_FILL = lazy(r"알려(?:\s?(?:줘|주세요|줄래))?|말해(?:\s?(?:줘|주세요))?|보여(?:\s?(?:줘|주세요))?|있(?:어|나|니|는지|어요|습니까)|어때(?:요)?|각각|현재|한\s?번|확인(?:해)?|돼가|되나요?|업데이트|나와|끝나[가-힣]*|\b(?:is|are|be|tell|show|give|what['’]?s|what|where|how|when|will|s|going|yet|right|currently|everything|all|do|does|did|finish|end|take|left|remaining|along|get|let|know|check|by|in|at|coming)\b")
 _GO_ON = lazy(r"(?:계속|이어서|마저)\s?(?:해|하자|진행|해라|하세요|부탁|가자|해줘)[가-힣\s]*|(?:계속|이어서)$|\b(?:continue|go on|carry on|keep going|keep working|proceed)\b")
 _IS_ASKED = lazy(r"[?？]|어디|언제|얼마|뭐|뭘|무슨|어떻게|어때|몇|알려|보여|상황|진척|진행|\b(?:how|what|when|where|which|status|progress|updates?|done|finished|ready)\b")
@@ -243,8 +243,9 @@ def _back(a: "Agent", text: str) -> Optional[List["Answer"]]:
     if not (lists_ or strong or weak) or re.search(r"\d", targets._SPOT.sub(" ", t)):
         return None
     gone = _gone(a)
-    if not gone:
-        return None
+    there = _still(a, text, t, gone) if strong and not re.search(r"[?？]", t) else None
+    if there is not None or not gone:
+        return there
     say = inquiry._Words(a.lang)
     by = {g.n: g for g in gone}
     if lists_ and not strong and (re.search(r"[?？]", t) or re.search(r"알려|보여|목록|내역", t)):
@@ -271,6 +272,30 @@ def _back(a: "Agent", text: str) -> Optional[List["Answer"]]:
     else:
         pick = [by[k] for k in said.numbers]
     return _revive(a, text, _begin(a, text), sorted(pick, key=lambda g: g.n))
+
+
+def _still(a: "Agent", text: str, t: str, gone: Sequence[Gone]) -> Optional[List["Answer"]]:
+    """"급여 다시 살려줘" of work that is done, or that runs: no stop took it away, so there is nothing to bring back and no
+    second one is begun."""
+    jobs = [j for j in a._jobs() if j.skill.settled and "@" not in j.skill.name]
+    works = [targets.Work(-k, tuple(dict.fromkeys([*targets.words_of(j.skill.title_on("", j.state)), *(w.lower() for w in getattr(j.skill, "triggers", ()))])), "") for k, j in enumerate(jobs, 1)]
+    said = targets.read(text, works)
+    if not jobs or not _says_only(said.rest, _BACK, _AGAIN):
+        return None
+    named = [jobs[-k - 1] for k in said.numbers] if said.how == targets.NAMED else []
+    if named and gone and targets.read(text, [g.work for g in gone]).how in (targets.NAMED, targets.MANY):
+        return None   # one of that name was stopped
+    if not named and (said.how not in (targets.NONE, targets.GROUP) or gone or notes.last(a).get("Inquiry") != "stop" and not re.search(r"살려|\b(?:bring|revive|un-?cancel)", t)):
+        return None
+    say, n = inquiry._Words(a.lang), _begin(a, text)
+    rows = []
+    for j in (named or jobs)[:3]:
+        title, view = j.skill.title_on("", j.state), inquiry.done(j)
+        got = [say.named(j.skill, view, c, view.get(c).value) for c in j.skill.produces if view.get(c) is not None and view.get(c).status == CONFIRMED and inquiry._number(view.get(c).value)][-2:]
+        rows.append(say(f"{i18n.josa(title, '은/는')} 취소되지 않고 그대로 있습니다: {', '.join(got)}.", f"The {title} was never cancelled and is still there: {', '.join(got)}."))
+    _log.info("req.%d brings back work that is there: nothing is begun", n)
+    a._incoming = None
+    return notes.tell(a, text, n, "there", " ".join(rows), (named or jobs)[0].ref)
 
 
 class _Named:

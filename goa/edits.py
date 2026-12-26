@@ -708,6 +708,7 @@ _RULES: List[Tuple[Any, str]] = [
     (lazy(rf"add {_THE}(?P<n>{NUM}) (?P<field>{FIELD}){_END}"), "value"),
     (lazy(rf"add {_THE}(?P<k>{NUM}) (?:for |as )?{_THE}(?P<name>[a-z][a-z ]{{1,20}}?)(?: fee| costs?)?(?: (?:at|for) (?P<n>{NUM})(?: each)?)?{_END}"), "new_item"),
     (lazy(rf"(?P<again>no,?(?: wait)?|wait|actually|sorry|i mean|make that)[\s,]*(?:no\s*,?\s*)?(?:make (?:it|that) )?(?P<n>{NUM}){_END}"), "count"),
+    (lazy(rf"(?:bump it to|make (?:it|that)|change it to|set it to|(?:the )?(?:customer|client|buyer|they|he|she|we|i) (?:now )?(?:wants?|needs?)) (?P<n>{NUM}) (?P<field>{FIELD}){_EN_NOW}{_END}"), "value"),   # "make it 25 units"
     (lazy(rf"(?P<en>bump it to|make it|change it to|set it to|(?:the )?(?:customer|client|buyer|they|he|she|we) (?:now )?(?:wants?|needs?)) (?P<n>{NUM}){_EN_NOW}{_END}"), "count"),
 ]
 
