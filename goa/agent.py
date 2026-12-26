@@ -53,7 +53,7 @@ apart, brief, codegraph, listfollow, phrased, rewind, shortly, steering = map(la
 _DO_IT = lazy(r"(?:줘|주세요|줄래|주라|해라|하자|할래|주실래요|부탁[가-힣]*|바꿔|고쳐|줄여|늘려|빼|넣어)\W*$|^\W*(?:please |can you |could you |let['’]?s |just )?(?:make|set|change|tone|cut|lower|raise|reduce|increase|add|remove|drop|move|use|switch|keep|put|try|give|do|redo|fix|update|adjust|trim)\b|\bplease\W*$", re.IGNORECASE)
 _REVIVES = lazy(r"살려|취소\s?(?:취소|철회)|\b(?:bring .{0,30}back|revive|un-?cancel)\b", re.IGNORECASE)   # may be said of work no stop took away
 _HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
-butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
+butone, frames, reworded, together, trips, truth, workmore = map(later, ("butone", "frames", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -860,6 +860,9 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
+                framed = frames.answer(self, text) if self.n else None   # a wording of a change or a question, whatever words name
+                if framed is not None:
+                    return framed
                 text = brief.full(self, text) if self.n else text
                 waited = waiting.answer(self, text) or (brief.answer(self, text) or whatif.answer(self, text) if self.n else None)
                 if self.n:   # about the work there is
