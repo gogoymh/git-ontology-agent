@@ -213,6 +213,17 @@ _E = r"[\s.!]*$"
 _EQ = r"[\s.!?]*$"
 _ON = rf"(?: (?:for|in|of|on) (?:the |this |that |my )?{JOB})?"
 _EN = [
+    lazy(rf"{_OH}{_POL}{_PUT} {_THE}{L}(?: value| number| figure)?{_ON}(?: from (?P<w0>{NUM}))?(?: (?:to be|to|at|as|be|into))?[ =]\s?{_V_EN}{_NOT_EN}{_ON}{_POLITE}{_EQ}"),
+    lazy(rf"{_OH}(?:that was |i (?:gave|used|had|typed|said|put) )?(?:the |a )?(?:wrong|incorrect|bad) {L}(?: there| before)?[\s,.;:!\-–]+(?:and |but )?(?:{_IT} )?{_V_EN}{_NOT_EN}{_POLITE}{_E}"),
+    lazy(rf"{_OH}(?:i|we|you) (?:(?:got|had|typed|entered|said|put|wrote|have|gave) {_THE}{L}(?: in)? (?:wrong(?:ly)?|incorrect(?:ly)?|down wrong|off)|(?:mistyped|misread|misstated|mixed up|messed up|botched) {_THE}(?P<l2>{NAME}))[\s,.;:!\-–]+(?:and |but |so )?(?:{_IT} )?{_V_EN}{_NOT_EN}{_POLITE}{_E}"),
+    lazy(rf"{_OH}{_POL}{_REDO} (?:with|using|for|at|assuming) {_THE}{L}(?: (?:at|of|as|set to|changed to|to|being|is))?[ =]\s?{_V_EN}{_NOT_EN}{_POLITE}{_EQ}"),
+    lazy(rf"{_OH}(?:(?:i|we)(?:['’]d| would) (?:like|love|prefer)|(?:i|we) (?:want|need)|(?:the |our )?(?:client|customer|boss|manager|buyer) (?:wants|needs|asked for)) {_THE}{L} (?:to be|to|at|as|set to|changed to|to become) {_V_EN}{_NOT_EN}{_POLITE}{_E}"),
+    lazy(rf"{_OH}{_THE}{L}(?: value| number| figure)?{_ON} (?:is|are|was|should be|should have been|should read|should say|must be|needs to be|has to be|ought to be|will be|comes to|goes to|to) (?:now |actually |really |supposed to be |meant to be )?{_V_EN}(?: now)?{_NOT_EN}{_POLITE}{_E}"),
+    lazy(rf"{_OH}{_THE}{L}(?: i gave(?: you)?| i said)? (?:is|was|were|are|looks) (?:wrong|incorrect|off|mistyped|a typo|a mistake|not right)[\s,.;:!\-–]+(?:and |but |so )?(?:{_IT} )?{_V_EN}{_NOT_EN}{_POLITE}{_E}"),
+    lazy(rf"^[\s\-•*·]*{_THE}{L}\s?(?:[-=]+>|→|➜|⇒|[:=])\s?{_V_EN}{_POLITE}{_E}"),
+    lazy(rf"^[\s\-•*·]*{_THE}{L}[:\s]\s?(?P<w>{NUM})\s?(?:[-=]+>|→|➜|⇒)\s?{_V_EN}{_POLITE}{_E}"),
+    lazy(rf"{_OH}{_POL}(?:use|take|put|enter|go with|try) {_V_EN} (?:for|as) {_THE}{L}{_POLITE}{_EQ}"),
+    lazy(rf"{_OH}{_THE}{L}(?: (?:is|was))?,? (?:is )?not (?P<w>{NUM})[\s,.;]+(?:but |it['’]?s |it is )?{_V_EN}{_POLITE}{_E}"),
 ]
 
 
