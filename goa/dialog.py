@@ -154,6 +154,9 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     return None if a.offline else facts.answer(a, text, n)
 
 
+_HEADED = lazy(r"\W*(?!which|what)[^\d:：?？]{1,30}[:：]\s", re.IGNORECASE)   # "견적서: ..." begins work: no sum has a heading
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if len(text) > 2000:
         return None
@@ -163,7 +166,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = chain.answer(a, text, n) if n > 1 else None
     if got is not None:
         return got
-    said = daily.answer(text, a.lang)
+    said = None if _HEADED.match(text) else daily.answer(text, a.lang)
     if said is not None:
         return chain.tell(a, text, n, said)
     got = (across.answer(a, text, n) or handover.answer(a, text, n)) if a._jobs() else None

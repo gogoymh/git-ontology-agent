@@ -30,6 +30,9 @@ _EN = lazy(rf"^\W*(?:(?:ok(?:ay)?|yes|yeah|yep|great|good|sure|perfect|fine|alri
 _NOT = lazy(r"지 ?마|말고|[?？]|면\b|\b(?:don['’]?t|do not|not|if)\b")
 
 
+_BARE_EN = lazy(rf"^\W*(?:the )?(?:(?P<en>{'|'.join(inquiry._ORDINAL_EN)})|(?P<enlast>last)) (?:one|option)(?: please)?\W*$")   # "the third one"
+
+
 class Wish(NamedTuple):
     which: int       # 0: the one there is; -1: the last of several
     points: bool     # it points at something ("그걸로"), rather than only telling to apply
@@ -40,7 +43,7 @@ def read(text: str) -> Optional[Wish]:
     t = " ".join(text.lower().split())
     if len(t) > MAX_CHARS or _NOT.search(t):
         return None
-    m = _KO.match(t) or _EN.match(t)
+    m = _KO.match(t) or _EN.match(t) or _BARE_EN.match(t)
     if not m:
         return None
     g = m.groupdict()
@@ -76,6 +79,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return None   # it answers the question that was just asked
     got, say = _offered(a), inquiry._Words(a.lang)
     tell = lambda ko, en: notes.tell(a, text, n, "which", say(ko, en))  # noqa: E731
+    if _BARE_EN.match(text.lower()) and (got is None or len(got["sets"]) < 2):
+        return None
     if got is None:
         if not a.offline or not a._jobs():
             return None
@@ -94,11 +99,29 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
 _MAY = lazy(r"^\W*(?:그럼\s*)?(?:그렇게|그걸로|그대로|그러면) ?(?:하면|되면)\s+(?P<what>.{1,30}?)(?:도|은|는|이|가)?\s*(?:돼|되나|될까|가능|할 ?수 ?있|줄 ?수 ?있|받을 ?수 ?있)[가-힣 ]*\W*$|^\W*(?:if so|then|in that case),? can (?:i|you|we) (?:also )?(?:get|give|add|have|change) (?:a |the )?(?P<en>[a-z ]{1,30}?)(?: too| as well)?\W*$")
 
 
+_IF_SO = lazy(r"^\W*(?:그럼\s*)?(?:그렇게|그걸로|그대로) ?(?:하면|바꾸면)\s+(?P<q>.{2,40})$")
+_HOW_MUCH = lazy(r"얼마나|비싸|싸지|싸져|늘어|줄어|총 ?얼마|^얼마")
+
+
+def _then(a: "Agent", text: str, n: int, row: Dict[str, Any], job: "inquiry.Job", q: str) -> Optional[List["Answer"]]:
+    """"그렇게 하면 부가세는 얼마야?": the question asked with the values on offer, which stay an offer."""
+    say = inquiry._Words(a.lang)
+    given = ", ".join(f"{i18n.josa(job.skill.label(cid), '을/를')} {i18n.josa(say.value(job.skill, cid, v), '으로/로')}" for cid, v in row["values"]) + " 하면 "
+    for asked in (q, "합계는 얼마야?" if _HOW_MUCH.search(q) else ""):
+        found = inquiry.answer(given + asked, [job], a.skills, a.repo, a.lang) if asked else None
+        if found is not None:
+            return notes.tell(a, text, n, found.kind, found.text, found.ref)
+    return None
+
+
 def _may(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """"그렇게 하면 할인도 돼?": a question about another condition beside the offer, which accepts nothing."""
     m = _MAY.match(" ".join(text.lower().split())) if a.offline else None
-    got = _offered(a) if m else None
+    q = _IF_SO.match(" ".join(text.split())) if a.offline and not m else None
+    got = _offered(a) if m or q else None
     job = _job(a, got["sets"][0]) if got else None
+    if q and got and job is not None and len(got["sets"]) == 1:
+        return _then(a, text, n, got["sets"][0], job, q.group("q"))
     if not m or not got or job is None:
         return None
     ids = timeline.inputs_in(m.group("what") or m.group("en"), job)

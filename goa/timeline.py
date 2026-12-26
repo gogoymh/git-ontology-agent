@@ -104,7 +104,7 @@ def inputs_in(t: str, job: "inquiry.Job", state: Optional[State] = None) -> List
 
 _NTH = rf"(?P<{{0}}>{'|'.join(inquiry._ORDINAL_KO)}|\d{{{{1,3}}}})\s?번째"
 _REQUEST = r"(?:요청|메시지|말씀?|질문|정정|변경|수정|거|것|얘기|명령|지시)"
-_BY_NUMBER = lazy(_NTH.format("o") + rf"\s*(?:{_REQUEST}\s*)?(?:을|를|의|으로)?\s*(?:한\s*|보낸\s*|넣은\s*)?(?P<side>직전|이전|전|때|상태|시점|뒤|후|직후|이후|까지)(?:에는|에|의|엔|으로|로)?"
+_BY_NUMBER = lazy(_NTH.format("o") + rf"\s*(?:{_REQUEST}\s*)?(?:을|를|의|으로)?\s*(?:한\s*|보낸\s*|넣은\s*)?(?P<side>직전|이전|전|때|상태|시점|뒤|후|직후|이후|까지)(?:에는|에|의|엔|으로|로)?(?=처럼|만|과|와|보다|였|이|부터|은|는|을|를|[^가-힣]|$)"
                   rf"|{_NTH.format('o2')}\s*{_REQUEST}(?:으로|로)"
                   rf"|\b(?P<sen>before|after|at|as of|to|in|by) (?:my |the |your )?(?P<oen>{'|'.join(inquiry._ORDINAL_EN)}) (?:request|message|change|correction)\b")
 _BEFORE = lazy(r"(?:기|\s)\s*(?:이전|전)(?:에는|에|엔|의|까지|으로|로)?(?=\s|$|[,?!.])")
@@ -115,8 +115,13 @@ _MOST = lazy(r"(?:제일|가장)\s*(?:(?P<up>높|비싸|비쌌|많|컸|크|큰|�
 _NOT_POINT = lazy(r"세전|세후|\d\s?(?:일|주|달|개월|년|시간|분)\s?(?:전|후|뒤)|(?:번|단계|회)\s?(?:전|이전)")
 
 
+MAX_CHARS = 400
+
+
 def speaks(t: str) -> bool:
     """Whether `t` can mean a point in time at all, before any history is read for it."""
+    if len(t) > MAX_CHARS:
+        return False
     return bool(_BY_NUMBER.search(t) or _HAD.search(t) or _MOST.search(t) or (_BEFORE_EN.search(t) if t.isascii() else _BEFORE.search(t) or _AFTER.search(t)))
 
 

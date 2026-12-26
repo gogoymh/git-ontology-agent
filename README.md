@@ -298,6 +298,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | --- | --- |
 | "What if the quantity were 30?" | the results with 30 next to the ones now; nothing is stored |
 | "What if the unit price goes up 10%?", "What if the quantity doubled?" | the ratio worked out on the value there is: ₩363,000 |
+| "What if the quantity were 30?", then "OK, go with that" | the value on offer becomes one ordinary correction, from the request that accepts it; if the work changed in between, it asks first |
+| "Compare 10, 20 and 30 units", then "The third one" | sets 30 |
 | "Compare 10 and 20 units", "What is the total for 10, 20 and 30 units?" | each value with its result: ₩165,000, ₩330,000, ₩495,000 |
 | "Our competitor charges 12,000 won", "Should I raise the price to 18,000 won?" | noted as hearsay, or answered as a what-if; no value changes until you say so |
 | "How many units keep the total under 1,000,000 won?" | 60: a bounded search over one input, with the next value that breaks the limit |
@@ -305,6 +307,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Raise the unit price by 10%", "double the quantity" | changes the value there is; for an input that is itself a percentage, asks whether you mean a ratio or points |
 | "Undo that", "Redo that", "Reset to the first values" | a new correction commit restores the values; history stays |
 | "Put only the unit price back to its first value", "Undo the last 2 corrections" | one value, or that many corrections, in one new commit that names what it takes back |
+| "Go back to before I added the discount", "Undo only the quantity change" | that point, or that one change, in a new correction commit; a change that was overwritten later is left alone, and it says so |
+| "What was the total before the discount?" | read from the commit of that point, with the request it belongs to; nothing changes |
 | "Keep the total under 400,000", then "Change the quantity to 30" | held back, with the highest quantity that fits (24); "Change it anyway" goes ahead |
 | "What unit price makes the grand total exactly 440,000?" | 20,000, or the nearest value and what it gives |
 | "Save this as plan A", "Compare plan A and plan B", "Go back to plan A" | plans are commits: compared side by side, restored as a correction |
@@ -318,6 +322,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "What is the median of 3, 7, 9 and 12?", "What date is 100 days from today?" | worked out at once; a date says which day it counts from |
 | "Split 1,000,000 in a ratio of 3:2", "How many hours from 9 am to 6 pm?", "What is the probability of rolling a sum of 7 with two dice?" | 600,000 and 400,000; 9 hours; 1/6 (16.67%) |
 | "What is 15% of 80,000?", "What is 10% of the grand total?" | answered on the spot; nothing is stored |
+| "What is 15% of 1000000?", then "minus 30000?", then "divide that by 4" | 120,000, then 30,000: a sum goes on from the exact value of the last answer; "and 20%?" asks the same question again |
+| "Plan A is 50000 won a month plus 100000 to join, plan B is 70000 won a month with no fee. Which is cheaper over a year?" | Plan A, by 140,000 won |
 | "Show that as a table", "Export it as CSV", "Export as JSON", "Show a table of the total for 10, 20 and 30 units" | every value with where it came from, or one row per value tried |
 | "Which input affects the total the most?" | each input raised by 10% in turn, ranked by how far the total moves |
 | "What can you do?" | the work it knows, and how to ask |
@@ -325,6 +331,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Answer in Korean" | the rest of this conversation is in Korean; every number stays |
 | "The door code is 4417", then "What is the door code?" | kept as a claim of this conversation, with the request it came from |
 | Two jobs in one message | each runs on its own branch with its own values |
+| "Make a quote for 20 units at 15000 won each and a payslip with base pay 3000000" | two branches, two results: 330,000 and 2,910,000 |
 | "If the quantity is 100 or more, give a 10% discount", then "Change the quantity to 100" | the rule is a claim: 10% off at 100, back to none below it; "What if the quantity were 100?" follows it too |
 | "Round the unit price to the nearest 1,000", "How many units do I need for the total to be at least 500,000?" | stored rounded; 31, with what 30 would give |
 | "Delete the quote", then "Undo that" | the work leaves `main` and comes back; its commits stay |
@@ -352,6 +359,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | You say | What happens |
 | --- | --- |
 | "Quote: 4 chairs at 120,000 won each, 2 desks at 300,000 won each" | ₩1,080,000 before VAT, ₩1,188,000 with VAT; "Add 3 lamps at 20,000 won each" and "Remove the desks" follow |
+| "10% off the chairs only", "No VAT on shipping" | the condition belongs to that item, so only that item and the totals are worked out again |
 | "Quote: 3 laptops 1,500,000 won" | asks whether that is for each one or in total |
 | "Quote: 4 chairs and 2 desks", then "chairs are 120,000 won and desks 300,000 won" | the prices left out are asked for, then worked out: ₩1,188,000 with VAT |
 | "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
@@ -361,6 +369,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Split the bill: Ann paid 30000, Ben paid 50000, Cho paid 10000" | 30,000 each: Cho → Ben 20,000 |
 | "Schedule: planning 3 days, build 2 weeks, test 5 days, start Jan 4, 2027, weekdays" | dates per stage, each starting after the one before; public holidays are not considered, and it says so |
 | "Delay build by 2 days", "Do build and test at the same time", "It must be finished by 2027-01-27" | moves what comes after; overlaps the two; holds back a change that would end later |
+| "January 11 is a holiday" | that day is skipped and every stage after it moves |
 | "When do we have to start to finish by 2027-01-29?", "What are we doing on January 8?" | the latest first day; the stage of that day |
 | "Scores: Kim 80, Lee 90, Park 70", "Stock: apples 10, pears 5", "Budget: income 3000000, rent 500000, food 400000" | "Who is first?" answers Lee; "Sold 3 apples and received 2 pears" leaves 7 of each; ₩2,100,000 left. Votes, grades, weighted averages, cash flow and vendor scorecards work the same way |
 | "Recipe for 4: flour 200 g, sugar 100 g, eggs 2", then "Make it for 6" | 300 g, 150 g and 3 eggs |

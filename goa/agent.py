@@ -1049,6 +1049,8 @@ class Agent:
         if len(doubts) != 1:
             return None
         (job, (change, now)), = doubts
+        if now == 0:   # a tenth of nothing is nothing: "add a 10% discount" where there is none can only mean 10%
+            return self._submit_one(Message(relative.as_points(text, change), whole(text), getattr(text, "redacted", False)), n)
         label = job.state.get(change.cid).label or change.cid
         size, up = i18n.number(abs(change.amount)), change.amount > 0
         part = i18n.number(round(now * (100 + change.amount) / 100, 6))

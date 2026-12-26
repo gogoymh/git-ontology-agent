@@ -40,10 +40,10 @@ _ALL_ASKED = lazy(r"(?:지금까지|여태|이제까지|그동안|오늘)\s*(?:�
 _TIMES = lazy(r"몇\s?(?:번|차례|회)(?:이나|을)?\s*(?:바꿨|바뀌|바꾼|고쳤|고친|수정|변경|정정)|\bhow many times (?:did|have|has|was)\b.*\bchang")
 _COURSE = lazy(r"어떻게\s*(?:(?:변해|바뀌어|달라져|바꿔)\s*(?:왔|온)|변했|바뀌었|달라졌|변화했)|(?:변화|변경|바뀐)\s*(?:과정|추이|순서|흐름|이력)|\bhow (?:did|has|have) (?:the )?[a-z ]{1,24}? (?:change[ds]?|evolved?|go|moved?)\b|\bhistory of (?:the )?[a-z ]+")
 _WHEN = lazy(r"언제\s*(?P<a>[^?？]{1,20}?)\s*(?:넣|바꿨|바꾼|고쳤|적용|변경|올렸|내렸|수정|추가)|(?P<b>[가-힣 ]{1,14}?)(?:을|를|은|는|이|가)?\s*언제\s*(?:넣|바꿨|바꾼|고쳤|적용|변경|올렸|내렸|수정|추가|바뀌)|\bwhen did (?:i|we|you) (?:add|apply|change|set|put in|raise|lower) (?:the |a )?(?P<en>[a-z ]{1,24})")
-_WITHOUT = lazy(r"(?P<what>[가-힣 ]{1,14}?)(?:을|를|은|는)?\s*(?:안|못)\s*(?:넣|바꿨|바꾸|했|하|올렸|내렸|적용|고쳤|줄였|늘렸)[가-힣]*(?:으면|면|다면)|(?P<w2>[가-힣 ]{1,14}?)(?:이|가)?\s*(?:없었으면|없었다면|아니었으면)|\bwithout the (?P<en>[a-z ]{1,20}?)(?: change)?(?=\W*$|,| what| how)|\bif i (?:hadn['’]?t|had not) (?:added|applied|changed|set|raised|lowered) (?:the )?(?P<en2>[a-z ]{1,20}?)(?=\W*$|,)")
+_WITHOUT = lazy(r"(?P<what>[가-힣 ]{1,14}?)(?:을|를|은|는)?\s*(?:안|못)\s*(?:넣|바꿨|바꾸|했|하|올렸|내렸|적용|고쳤|줄였|늘렸)[가-힣]*(?:으면|면|다면)|(?P<w3>[가-힣 ]{1,14}?)(?:을|를|은|는)?\s*(?:넣|바꾸|하|올리|내리|적용하|고치|줄이|늘리)지 ?(?:않|안)았(?:으면|다면)|(?P<w2>[가-힣 ]{1,14}?)(?:이|가)?\s*(?:없었으면|없었다면|아니었으면)|\bwithout the (?P<en>[a-z ]{1,20}?)(?: change)?(?=\W*$|,| what| how)|\bif i (?:hadn['’]?t|had not) (?:added|applied|changed|set|raised|lowered) (?:the )?(?P<en2>[a-z ]{1,20}?)(?=\W*$|,)")
 _ALL_CHANGES = lazy(r"(?:바뀐|바꾼|변경된|변경한|고친|수정한|달라진)\s*(?:거|것|건|내용|점|값|부분|내역|데)(?:들)?(?:을|를|만|이|은)?\s*(?:다\s*|전부\s*|모두\s*|좀\s*)*(?:정리|알려|보여|뭐|무엇|있|요약|나열)|(?:변경|수정|정정)\s*(?:내역|이력|사항|기록)|\b(?:list|show|what are|sum up|summari[sz]e)\b.{0,20}\bchanges\b|\bwhat (?:has |have |did i )?changed?(?: so far)?\W*$")
 _ORIGIN = lazy(r"^\W*(?:그럼\s*|근데\s*)?(?:원래|처음에?|맨 ?처음에?|바꾸기 ?전에?)(?:는|은|엔)?\s*(?:어디|뭐|무엇|몇|언제|얼마)[가-힣 ]*\W*$|^\W*(?:where|what) was it (?:originally|at first|before)\W*$")
-_BARE_WHY = lazy(r"^\W*(?:근데\s*|그런데\s*)?(?:이거|이게|이건|그거|그게|저게|결과가|이 ?(?:값|금액|결과|숫자)(?:은|는|이|가)?)?\s*(?:왜|어떻게|어째서|무슨 ?근거로|뭘 ?근거로|근거가 ?뭐|어디서)\s*(?:(?:이렇게|그렇게|이런 ?값이|이 ?값이|[₩$]?\d[\d,.]*\s?(?:만|억)?\s?(?:원|개|일|%)?(?:이|가)?)\s*)?(?:나왔|나온|된|계산|이야|야|인|이지|이에요|예요)?[가-힣 ]*\W*$|^\W*(?:why|how) (?:is|did|does) (?:it|this|that) (?:come out|turn out|like|end up)[a-z ]*\W*$")
+_BARE_WHY = lazy(r"^\W*(?:근데\s*|그런데\s*)?(?:이거|이게|이건|그거|그게|저게|결과가|이 ?(?:값|금액|결과|숫자)(?:은|는|이|가)?)?\s*(?:왜|어떻게(?!\s*(?:돼|되(?!었|게)|진행|하|해|지내|가))|어째서|무슨 ?근거로|뭘 ?근거로|근거가 ?뭐|어디서)\s*(?:(?:이렇게|그렇게|이런 ?값이|이 ?값이|[₩$]?\d[\d,.]*\s?(?:만|억)?\s?(?:원|개|일|%)?(?:이|가)?)\s*)?(?:나왔|나온|된|계산|이야|야|인|이지|이에요|예요)?[가-힣 ]*\W*$|^\W*(?:why|how) (?:is|did|does) (?:it|this|that) (?:come out|turn out|like|end up)[a-z ]*\W*$")
 
 
 def keeps_whole(text: str) -> bool:
@@ -305,7 +305,7 @@ def _without(a: "Agent", t: str, job: "inquiry.Job", ms: Sequence["timeline.Mome
     m = _WITHOUT.search(t)
     if not m:
         return ""
-    ids = timeline.inputs_in(m.group("what") or m.group("w2") or m.group("en") or m.group("en2") or "", job)
+    ids = timeline.inputs_in(m.group("what") or m.group("w2") or m.group("w3") or m.group("en") or m.group("en2") or "", job)
     k = timeline._last(ms, ids) if ids else -1
     rows = [c for c in ms[k].changes if c.cid in ids and c.old is not None] if k > 0 else []
     if not rows:
