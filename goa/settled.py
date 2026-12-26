@@ -112,13 +112,18 @@ def jobs(skills: Iterable[Skill], state: State) -> List[Skill]:
 
 def named(text: str, among: Sequence[Skill], state: State) -> List[Skill]:
     """The jobs `text` calls by name: one of their request words, or a word only their title has."""
+    return [s for s, _ in called(text, [(s, state) for s in among])]
+
+
+def called(text: str, among: Sequence[Tuple[Skill, State]]) -> List[Tuple[Skill, State]]:
+    """`named`, of jobs that are each on a state of their own: some run on their branches, others are on main."""
     t = text.lower()
-    titles = {s.name: set(re.findall(r"[^\W_]{2,}", s.title_on("", state).lower())) for s in among}
+    titles = [set(re.findall(r"[^\W_]{2,}", s.title_on("", state).lower())) for s, state in among]
     out = []
-    for s in among:
-        others = set().union(*[w for n, w in titles.items() if n != s.name])
-        if s.owns(text) or any(_at(w, t) is not None for w in titles[s.name] - others):
-            out.append(s)
+    for i, (s, state) in enumerate(among):
+        others = set().union(*[w for k, w in enumerate(titles) if k != i and among[k][0].name != s.name])
+        if s.owns(text) or any(_at(w, t) is not None for w in titles[i] - others):
+            out.append((s, state))
     return out
 
 
