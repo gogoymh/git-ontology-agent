@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import calculator, listask, listing, log, opening, ownformula, settled, texts, todo
+from . import calculator, confirm, edits, listask, listing, log, opening, ownformula, settled, spoken, texts, todo
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -95,13 +95,18 @@ def _strange(clause: str, skill: Any) -> bool:
 
 def takes(a: "Agent", text: str) -> bool:
     """Whether GOA reads `text` first, with a model connected."""
+    if text and a.n and confirm.reads(a, text):   # "한 줄로 요약해줘" about the work there is
+        return True
     if not text or len(text) > 2000 or written(text) and not todo.lists(text):
         return False
     if todo.lists(text):   # "할 일: 보고서 쓰기, 메일 보내기" is to be kept, not written
         return True
     if a.waits_for_goa() or a.goa_work():
         return True
-    if any(starts(text, s) for s in settled.owners(a.goa_skills, text)) or listing.begins(text, a.goa_skills) or ownformula.read(text) is not None:
+    if a.n and (spoken.reads(a, text) or edits.reads(a, text)):
+        return True
+    said = a.in_digits(text).text   # "1억 5천" is one number for a loan too
+    if any(starts(x, s) for x in dict.fromkeys((str(text), str(said))) for s in settled.owners(a.goa_skills, x)) or listing.begins(text, a.goa_skills) or ownformula.read(text) is not None:
         return True
     if todo.about(a, text) or chain.read(a, text) is not None:
         return True

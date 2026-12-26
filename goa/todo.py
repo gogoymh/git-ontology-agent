@@ -69,10 +69,17 @@ def _ordered(a: "Agent", text: str, n: int, state: State, items: List[Claim], sa
     return notes.keep(a, text, n, "to-dos", say(f"‘{hits[0].value}’ 일을 맨 앞에 두었습니다. ", f"“{hits[0].value}” comes first now. ") + _listed(state, say), [made], snap=True)
 
 
+def _apart(said: str) -> str:
+    """"1. 세금 신고 2. 메일" with each on a line of its own, without its number."""
+    if re.match(r"\s*1[.)]\s*\D", said) and re.search(r"\s2[.)]\s*\D", said):
+        return re.sub(r"\s+(?=\S)", " ", re.sub(r"(?:^|\s)\s*\d{1,2}[.)]\s*(?=\D)", "\x00", said)).replace("\x00", "\n").strip()
+    return said
+
+
 def lists(text: str) -> bool:
     """Whether `text` is nothing but a heading and several things to do, each a few words: not one task told in full."""
     m = _ADD.match(text)
-    parts = [x.strip() for x in re.split(r"[,;\n]", m.group("items"))] if m and len(text) <= 400 else []
+    parts = [x.strip() for x in re.split(r"[,;\n]", _apart(m.group("items")))] if m and len(text) <= 400 else []
     return 2 <= len(parts) <= MAX_ITEMS and all(0 < len(x) <= 30 and not re.search(r"[?？:/]|\.\w|(?:줘|주세요|하라|할 ?것)[.!]*$", x) for x in parts)
 
 
@@ -157,8 +164,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if m and not re.search(r"[?？]\s*$", text):
         g = m.groupdict()
         said = g["items"] or g.get("en") or ""
-        if re.match(r"\s*1[.)]\s*\D", said) and re.search(r"\s2[.)]\s*\D", said):   # "1. 세금 신고 2. 메일"
-            said = re.sub(r"\s+(?=\d{1,2}[.)]\s*\D)", "\n", said)
+        said = _apart(said)
         names = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", x).strip(" .") for x in re.split(r"[,;\n·]|\s그리고\s", said)]
         have = {str(c.value).lower() for c in _items(state) if _done(state, c) is None}
         names = [x for x in dict.fromkeys(names) if x and x.lower() not in have]

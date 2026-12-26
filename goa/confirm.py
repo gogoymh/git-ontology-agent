@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequenc
 from . import i18n, inquiry, limits, lists, log, notes, offers, onward, worded
 from .ontology import Claim, State
 from .patterns import lazy
+from .specskill import SpecSkill
 from .worded import FIELD, ITEM, JOB, NUM, RESULT, TIMES
 
 if TYPE_CHECKING:
@@ -25,7 +26,7 @@ _log = log.get("confirm")
 MAX_CASES = 12
 MAX_COUNT = 10 ** 9
 
-_ABOUT = rf"(?:(?:그럼|그러면|혹시|지금|이거|이건|그거|그러니까|아니|근데|잠깐)[\s,]*){0,4}(?:(?P<job>{JOB})(?:서)?(?:의|은|는)?\s*)?(?:(?P<result>{RESULT})(?:이|가|은|는|을|를|의)?\s*)?"
+_ABOUT = rf"(?:(?:그럼|그러면|혹시|지금|이거|이건|그거|그러니까|아니|근데|잠깐)[\s,]*){{0,4}}(?:(?P<job>{JOB})(?:서)?(?:의|은|는)?\s*)?(?:(?P<result>{RESULT})(?:이|가|은|는|을|를|의)?\s*)?"
 _ENDS = r"[\s?？.!~]*$"
 _TELLS = r"(?:알려|보여|말해|계산해|뽑아|정리해|비교해)\s?(?:줘요?|주세요|줄래\??|봐)?"
 _ASKS = rf"(?:얼마(?:야|예요|인가요?|죠|지|에요|씩이야|나 ?돼)?|{_TELLS}|뭐야|어떻게 ?(?:돼|되나요?|달라져?))"
@@ -495,10 +496,13 @@ def _found(a: "Agent", text: str) -> Optional[Tuple["_Q", str]]:
 
 
 def reads(a: "Agent", text: str) -> bool:
-    """Whether `text` is a question this module answers."""
+    """Whether `text` is a question this module answers: right after work of a model, only one that names work of GOA."""
     found = _found(a, text)
     offers.clear()
-    return found is not None
+    if found is None:
+        return False
+    last = a.tasks[-1].skill if a.tasks else None
+    return isinstance(last, SpecSkill) or last is None or bool(found[0].said.names)
 
 
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:

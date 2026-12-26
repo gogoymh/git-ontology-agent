@@ -348,8 +348,8 @@ _TODO_ADD = lazy(rf"^\W*(?P<name>[^,]{{1,40}}?)(?:을|를|도)?\s*(?:추가|넣|
 _TODO_DONE = lazy(rf"^\W*(?P<name>[^,]{{1,40}}?)(?:은|는|을|를|도)?\s*(?:다\s*)?(?:끝냈|완료했|완료하|했|마쳤|완료)(?:고|어|음|다)?{_ENDS}|^\W*(?:mark )?(?P<name2>.{{2,40}}?) (?:is |as )?(?:done|finished){_ENDS}", re.IGNORECASE)
 
 
-def _todos(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
-    """"우유 사기 추가하고 메일 답장은 지워줘": two changes or more of the to-dos in one message."""
+def _todo_changes(a: "Agent", text: str, n: int) -> Optional[Tuple[List[Claim], List[str], List[str]]]:
+    """What a message of two changes or more does to the to-dos: the claims it makes, the ones it takes out, and how to say so."""
     state = a.repo.read_state("main")
     if not todo._items(state):
         return None
@@ -378,8 +378,23 @@ def _todos(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             break
         else:
             return None
+    return claims, drop, done
+
+
+def _todos(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """"우유 사기 추가하고 메일 답장은 지워줘"."""
+    got = _todo_changes(a, text, n)
+    if got is None:
+        return None
+    (claims, drop, done), say, state = got, inquiry._Words(a.lang), a.repo.read_state("main")
     notes.put(state, [c.clone() for c in claims], drop)
     return notes.keep(a, text, n, "to-dos", say(f"할 일을 고쳤습니다: {', '.join(done)}. ", f"Changed the list: {', '.join(done)}. ") + todo._listed(state, say), claims, drop=drop, snap=True)
+
+
+def reads(a: "Agent", text: str) -> bool:
+    """Whether `text` changes the to-dos this conversation keeps, two or more at once."""
+    said = " ".join(text.split())
+    return bool(a.n and said) and len(said) <= 160 and _todo_changes(a, said, a.n + 1) is not None
 
 
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
@@ -402,4 +417,4 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     return got
 
 
-__all__ = ["answer", "first"]
+__all__ = ["answer", "first", "reads"]

@@ -906,10 +906,14 @@ class Agent:
         kept = [s for s in settled.owners(self.skills, rest) if s not in left]
         return Message(rest, whole(text), getattr(text, "redacted", False)) if kept and (left or ":" in rest) else text
 
+    def in_digits(self, text: str) -> "unplaced.Prepared":
+        """`text` with its numbers written as digits, and what to tell the user about them."""
+        pay = next((s for s in (self.goa_skills if self.shares else self.skills) if s.name == "payroll"), None)
+        return unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
+
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
-        pay = next((s for s in self.skills if s.name == "payroll"), None)
-        got = unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
+        got = self.in_digits(text)
         put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
         self._notices += got.notices + typed
         if put == text:
