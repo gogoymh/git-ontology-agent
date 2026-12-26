@@ -539,7 +539,8 @@ class Repo:
                 f.write(line)
 
     # --- state ----------------------------------------------------------------
-    def read_state(self, ref: str) -> State:
+    def read_state(self, ref: str, shared: bool = False) -> State:
+        # `shared`: only to be looked at, so it is no copy (see State.from_yaml)
         # a commit never changes, so its state.yaml is kept by sha once read or written; branch heads, shas and
         # `<x>^` are read by Python (see _resolve), anything else (main~1) still goes through git show
         try:
@@ -557,7 +558,7 @@ class Repo:
             except RuntimeError:
                 return State()
             self._remember(sha, text)
-        return State.from_yaml(text)
+        return State.from_yaml(text, shared=shared)
 
     def _remember(self, sha: Optional[str], text: str) -> None:
         """Keep a state's text, the latest STATE_CACHE_BYTES of them. A count alone is no limit: every correction leaves
@@ -1121,9 +1122,9 @@ class Repo:
 
     def _merge_base(self, x: str, y: str) -> Optional[str]:
         """The best common ancestor of x and y, or None when there is not exactly one (git decides)."""
-        theirs = self._ancestors(y)
-        if x in theirs:
+        if self._reaches(y, x):   # the usual case, known after the few commits of a branch
             return x
+        theirs = self._ancestors(y)
         found, seen, stack = [], {x}, [x]
         while stack:
             for p in self._commit_info(stack.pop())[1]:

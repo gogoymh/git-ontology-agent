@@ -385,7 +385,7 @@ class Shelf:
                 s.conversation = self.fixed[0].conversation if self.fixed else s.conversation
             self._lists_seen, self._seen = seen, ()
             self.base = [*self.fixed[:-1], *made, *self.fixed[-1:]]
-        if not any(c.startswith("own.f") for s in states for c in s.claims):
+        if not any("\nown.f" in "\n" + "\n".join(s.claims) for s in states):   # every step asks: one look at all the ids
             self._seen, self.now = (), list(self.base)
             return self.now
         merged = State()

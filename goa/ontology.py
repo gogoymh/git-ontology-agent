@@ -61,6 +61,29 @@ def same_value(a: object, b: object) -> bool:
 # copied, not parsed again. Every state gets claims of its own.
 _READ: Dict[str, "Claim"] = {}
 _READ_MAX = 2048
+_TEXTS: List[Tuple[str, Tuple["Claim", ...]]] = []   # the last few states read, line by line: one step reads the same one again
+_TEXTS_MAX = 4
+_new_claim = object.__new__
+# The same the other way: the line a claim that rests on nothing was last written as, by its id, with the fields it had.
+_WRITTEN: Dict[str, Tuple[tuple, str]] = {}
+_PLAIN = (str, int, bool, type(None))   # values that are equal only when they are written alike
+
+
+def _line(c: "Claim") -> str:
+    """The line of state.yaml for a claim; most claims of a long conversation are as they were in the last commit."""
+    plain = not c.depends_on and not c.alternatives and type(c.value) in _PLAIN and type(c.prev) in _PLAIN and not c.confidence and type(c.at) is int
+    if plain:   # 1 and True are equal, and are not written alike
+        now = (type(c.value), type(c.prev), *c.__dict__.values())
+        known = _WRITTEN.get(c.id)
+        if known is not None and known[0] == now:
+            return known[1]
+    line = "- " + (json.dumps(c.to_dict(), ensure_ascii=False, sort_keys=False)
+                   .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").replace("\x85", "\\u0085"))
+    if plain:
+        if len(_WRITTEN) >= _READ_MAX:
+            _WRITTEN.clear()
+        _WRITTEN[c.id] = (now, line)
+    return line
 
 
 @dataclass
@@ -144,25 +167,14 @@ class Claim:
         return cls(**d)
 
     def clone(self) -> "Claim":
-        c = Claim.__new__(Claim)
-        c.id = self.id
-        c.type = self.type
-        c.value = _copy_val(self.value)
-        c.from_ = self.from_
-        c.status = self.status
-        c.depends_on = list(self.depends_on) if self.depends_on else []
-        c.label = self.label
-        c.at = self.at
-        c.corrects = self.corrects
-        c.prev = _copy_val(self.prev)
-        c.alternatives = [_copy_val(x) for x in self.alternatives] if self.alternatives else []
-        c.noted = self.noted
-        c.check = self.check
-        c.evidence = self.evidence
-        c.source_ref = self.source_ref
-        c.confidence = self.confidence
-        c.verified_at = self.verified_at
-        c.formula = self.formula
+        c = _new_claim(Claim)
+        c.__dict__ = mine = self.__dict__.copy()
+        mine["depends_on"] = list(mine["depends_on"]) if mine["depends_on"] else []
+        mine["alternatives"] = [_copy_val(x) for x in mine["alternatives"]] if mine["alternatives"] else []
+        if type(mine["value"]) not in _IMMUTABLE:
+            mine["value"] = _copy_val(mine["value"])
+        if type(mine["prev"]) not in _IMMUTABLE:
+            mine["prev"] = _copy_val(mine["prev"])
         return c
 
     def same(self, other: Optional["Claim"]) -> bool:
@@ -1031,21 +1043,20 @@ class State:
     # --- serialization ----------------------------------------------------
     def to_yaml(self) -> str:
         lines = ["# Git Ontology Agent state: one claim per line"]
-        for c in self:
-            raw = (
-                json.dumps(c.to_dict(), ensure_ascii=False, sort_keys=False)
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029")
-                .replace("\x85", "\\u0085")
-            )
-            lines.append("- " + raw)
+        lines += [_line(c) for c in self]
         return "\n".join(lines) + "\n"
 
     @classmethod
-    def from_yaml(cls, text: str, *, strict: bool = False) -> "State":
+    def from_yaml(cls, text: str, *, strict: bool = False, shared: bool = False) -> "State":
+        """The state `text` holds. `shared`: to be read only, its claims are the ones kept here and not copies of them."""
         state = cls()
         if not strict:
             claims = state.claims
+            for seen, kept in _TEXTS:
+                if seen == text:
+                    state.claims = {c.id: c if shared else c.clone() for c in kept}
+                    return state
+            kept = {}
             for raw_line in text.split("\n"):
                 known = _READ.get(raw_line)
                 if known is None:
@@ -1056,7 +1067,10 @@ class State:
                     if len(_READ) >= _READ_MAX:
                         _READ.clear()
                     _READ[raw_line] = known
-                claims[known.id] = known.clone()
+                kept[known.id] = known
+                claims[known.id] = known if shared else known.clone()
+            _TEXTS.append((text, tuple(kept.values())))
+            del _TEXTS[:-_TEXTS_MAX]
             return state
         raw_lines = text.split("\n")
         if raw_lines and raw_lines[-1] == "":

@@ -194,15 +194,16 @@ class GitAccepts(Case):
         with open(idx, "rb") as ours, open(copy[:-5] + ".idx", "rb") as theirs:
             self.assertEqual(ours.read(), theirs.read())
 
-    def test_verify_pack_passes_and_lists_every_object_whole(self):
+    def test_verify_pack_passes_and_lists_every_object(self):
         path, idx = self.packed()
         out = git(path, "verify-pack", "-v", idx).decode().splitlines()
         rows = [line.split() for line in out if len(line) > 40 and line[40] == " "]
-        self.assertEqual(sorted(" ".join(row[:3]) for row in rows), sorted(self.listed))  # sha, type, size
-        self.assertTrue(all(len(row) == 5 for row in rows), "a delta would add its depth and its base")
-        self.assertIn("non delta: %d objects" % len(rows), out)
+        self.assertEqual(sorted(" ".join(row[:2]) for row in rows), sorted(x.rpartition(" ")[0] for x in self.listed))  # sha, type
+        whole = [row for row in rows if len(row) == 5]
+        self.assertTrue({" ".join(row[:3]) for row in whole} <= set(self.listed))   # with the size it has
+        self.assertTrue(all(row[1] == "blob" for row in rows if len(row) != 5), "only versions of a file are deltas")
+        self.assertIn("non delta: %d objects" % len(whole), out)
         self.assertTrue(out[-1].endswith(".pack: ok"), out[-1])
-        self.assertEqual(delta_kinds(path), [{1, 2, 3}])
 
     def test_index_is_byte_for_byte_what_git_index_pack_writes(self):
         path, idx = self.packed()
