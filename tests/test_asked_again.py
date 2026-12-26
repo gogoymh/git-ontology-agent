@@ -8,12 +8,16 @@ import unittest
 from pathlib import Path
 
 from goa.agent import Agent
+from tests.test_city_question import SAMPLE
 
 ROOT = Path(__file__).resolve().parent.parent
 MEETING = "What time is tomorrow's meeting?"
 KO_MEETING = "내일 회의 몇 시야?"
 FOUND = "Here is what I found: Tomorrow's meeting at 2:00 PM."
 KO_FOUND = "확인했습니다. 내일 회의는 오후 2시입니다."
+# said once, with the first answer out of the built-in calendar
+CALENDAR = " This comes from a sample calendar: tell me the real time and I will use that."
+KO_CALENDAR = " 이 일정은 예시 자료입니다. 실제 시간을 알려 주시면 그 값으로 답합니다."
 TRIP = "Plan my Busan business trip next week"
 EMPTY = ("Here is the result: .", "Here is your plan: .", "결과입니다. .", "일정입니다. .")
 
@@ -38,7 +42,7 @@ class Meeting(Base):
             with self.subTest(lang=lang):
                 shutil.rmtree(self.dir, ignore_errors=True)
                 agent = Agent(self.dir, lang=lang)
-                self.assertEqual(self.final(agent, ask), said)
+                self.assertEqual(self.final(agent, ask), said + (KO_CALENDAR if lang == "ko" else CALENDAR))
                 self.assertEqual(self.final(agent, ask), said)
 
     def test_looked_up_again_in_git(self):
@@ -55,7 +59,7 @@ class Meeting(Base):
                          ["Merge req/2: tomorrow's meeting", "Merge req/1: tomorrow's meeting"])
 
     def test_after_a_restart(self):
-        self.assertEqual(self.final(Agent(self.dir, lang="en"), MEETING), FOUND)
+        self.assertEqual(self.final(Agent(self.dir, lang="en"), MEETING), FOUND + CALENDAR)
         self.assertEqual(self.final(Agent(self.dir, lang="en"), MEETING), FOUND)
 
     def test_progress_check_says_it_is_being_looked_up(self):
@@ -96,7 +100,7 @@ class Trip(Base):
         agent = Agent(self.dir, lang="en")
         first = self.final(agent, TRIP)
         self.assertIn("Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C", first)
-        self.assertEqual(self.final(agent, TRIP), first)
+        self.assertEqual(self.final(agent, TRIP) + SAMPLE, first)          # that the data is a sample is said once
         self.assertEqual({c.from_ for c in agent.repo.read_state("main") if c.id.startswith("plan.")}, {"req.2"})
 
     def test_another_city_gets_its_own_plan(self):

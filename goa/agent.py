@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import butone, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify, waiting
+from . import butone, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, truth, unread, verify, waiting
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -175,6 +175,7 @@ class Agent:
         self.pending: Optional[Dict[str, Any]] = None
         self._incoming: Optional[Tuple[str, str]] = None
         self.over_limit = False         # the user asked for a change a limit held back (see goa.limits)
+        self.says_sample = True   # a demo is about sample data as a whole, and turns this off
         self._notices: List[str] = []   # what the first answer to a message says besides its own text
         self._aside_of = 0     # the request whose open question the message now handled is no reply to
         self._progressed = False
@@ -857,6 +858,7 @@ class Agent:
                 text = self._not_that(self._prepared(text))
                 waited = waiting.answer(self, text)
                 waited = waited if waited is not None else butone.answer(self, text)
+                waited = waited if waited is not None else truth.answer(self, text)
                 if waited is not None:
                     return waited
                 changed = trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None
@@ -1194,6 +1196,9 @@ class Agent:
                 return self._ask_target({"n": n, "text": text, "target": None, "rel": "k2", "confidence": conf,
                                          "candidates": {str(target.n): [target.title, target.text]},
                                          "scope_request": str(target.n), "scopes": scopes})
+        if conf < self.policy["relation_confidence"] and self.offline and rel != "k4" and self._beside(text, open_, probed):
+            _log.info("%s says nothing of the open work: it is handled on its own", req)
+            return self._begin(text, n, independent=True)
         if conf < self.policy["relation_confidence"]:
             # the Clarify trailer keeps the question open in git, so a restarted agent still waits for the reply
             ask = self._say("interim", {"kind": "clarify", "target": self._name(target)}, target, req, rel, conf,
@@ -1202,6 +1207,21 @@ class Agent:
             self.pending = {"text": text, "n": n, "target": target, "question": ask.text}
             return [ask]
         return self._apply(rel, conf, text, n, target, probed=probed.get(target.branch))
+
+    def _beside(self, text: str, open_: List[Task], probed: Dict[str, List[Claim]]) -> bool:
+        """Whether a message that could not be placed says nothing of the open work: no value of it, no name of it."""
+        return not any(probed.values()) and bool(text.strip()) and not any(
+            t.skill.mentions(text) or t.skill.refused(text, self.repo.read_state(t.branch)) or not isinstance(t.skill, SpecSkill) for t in open_) \
+            and not settled.refers_to_open(text) and not is_reply_word(text)
+
+    def _corrects_clearly(self, text: str) -> bool:
+        """Whether `text` gives new values to work there is, whatever question is still open: it waits for no reply."""
+        if is_reply_word(text) or len(text) > 200:
+            return False
+        for t in self.open_tasks():
+            if isinstance(t.skill, SpecSkill) and t.skill.interpret(text, "probe", self.repo.read_state(t.branch), 0):
+                return True
+        return len(settled.corrections(text, self.skills, self.repo.read_state("main"))) == 1
 
     def _not_ours(self, text: str, open_: List[Task], rel: str, probed: Dict[str, List[Claim]]) -> bool:
         """Whether a message GOA read beside its open work is about something else after all."""
@@ -2145,6 +2165,14 @@ class Agent:
         if (match_scope_reply(text, p.get("scopes") or []) or settled.refers_to_open(text)
                 or target_id(text, p.get("candidates") or {}, reply=True)):
             return None
+        if self.offline and "candidates" not in p and "jobs" not in p and self._corrects_clearly(text):
+            self._aside_of, self.pending = p["n"], None   # done now; the question stays open
+            _log.info("a clear correction beside the open question of req.%d", p["n"])
+            try:
+                return self._read(text)
+            finally:
+                self._aside_of = 0
+                self.pending = self.pending or p
         if self.offline:
             self._aside_of = p["n"]
             try:
@@ -2850,7 +2878,7 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-            self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs)
+            self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs) + truth.sample(self, [t], base, merged)
             if isinstance(t.skill, LLMSkill):
                 self._notices += admit.told(self.repo.read_state(t.branch), base, merged, reqs, i18n.template_lang(self.lang) == "ko")
             if isinstance(t.skill, SpecSkill):

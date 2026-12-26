@@ -18,14 +18,17 @@ from goa.skills import TripSkill
 ROOT = Path(__file__).resolve().parent.parent
 TRIP = "Plan my Busan business trip next week"
 KO_TRIP = "다음 주 부산 출장 일정 짜줘"
-PLAN = "Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C (2 nights, ₩420,000) → total ₩700,000."
-KO_PLAN = "일정입니다. 화 08:00 KTX(서울→부산) → 숙소 C(2박 42만원) → 합계 70만원."
+# said once, with the first plan made of the built-in trains, hotels and prices
+SAMPLE = " The trains, hotels and prices are sample data, so check them before you book."
+KO_SAMPLE = " 열차 시간과 숙소, 요금은 예시 자료이니 예약 전에 확인해 주세요."
+PLAN = "Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C (2 nights, ₩420,000) → total ₩700,000." + SAMPLE
+KO_PLAN = "일정입니다. 화 08:00 KTX(서울→부산) → 숙소 C(2박 42만원) → 합계 70만원." + KO_SAMPLE
 DAEGU = "Here is your plan: Tue 08:30 KTX (Seoul→Dongdaegu) → Hotel B (2 nights, ₩160,000) → total ₩390,000."
 KO_DAEGU = "일정입니다. 화 08:30 KTX(서울→동대구) → 숙소 B(2박 16만원) → 합계 39만원."
 CAPPED = ("Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel A (2 nights, ₩180,000) → total ₩460,000 "
-          "(within the ₩500,000 budget). The budget (₩500,000) came from your second request.")
+          "(within the ₩500,000 budget). The budget (₩500,000) came from your second request." + SAMPLE)
 KO_CAPPED = ("일정입니다. 화 08:00 KTX(서울→부산) → 숙소 A(2박 18만원) → 합계 46만원(예산 50만원 안). "
-             "예산 조건은 두 번째 요청에서 반영했습니다.")
+             "예산 조건은 두 번째 요청에서 반영했습니다." + KO_SAMPLE)
 # questions about something else, though each names a city or an amount the plan could hold
 ASKS = (("en", "How far is Busan from Seoul?"), ("en", "Is the Busan trip refundable?"),
         ("en", "What is the weather in Daegu?"), ("en", "Is 500,000 won enough?"),
@@ -152,7 +155,7 @@ class Proposals(Base):
                 last = agent.run()[-1]
                 changed = " 출장지는 두 번째 요청에서 대구로 바꿨습니다." if lang == "ko" else \
                     " The trip city was changed to Daegu in your second request."
-                self.assertEqual((last.kind, last.text), ("final", final + changed))
+                self.assertEqual((last.kind, last.text), ("final", final + changed + (KO_SAMPLE if lang == "ko" else SAMPLE)))
                 self.assertEqual(agent.repo.read_state("main").get("trip.city").from_, "req.2")
 
     def test_a_proposed_or_stated_budget_is_applied(self):
@@ -169,7 +172,7 @@ class Proposals(Base):
                 self.assertEqual((last.kind, last.text), ("final", final))
 
     def test_with_nothing_open_a_proposed_city_is_planned(self):
-        for lang, text, plan in (("en", "How about Daegu?", DAEGU), ("ko", "대구는 어때?", KO_DAEGU)):
+        for lang, text, plan in (("en", "How about Daegu?", DAEGU + SAMPLE), ("ko", "대구는 어때?", KO_DAEGU + KO_SAMPLE)):
             with self.subTest(text=text):
                 agent = self.agent(lang)
                 agent.submit(text)
@@ -212,10 +215,10 @@ class PlanRequests(Base):
     def test_a_request_for_the_plan_that_names_a_city_is_planned(self):
         for lang, ask, plan in (("en", "Can you plan my Busan trip?", PLAN),
                                 ("en", "What is my Busan itinerary?", PLAN),
-                                ("en", "Could you plan a trip to Daegu next week?", DAEGU),
+                                ("en", "Could you plan a trip to Daegu next week?", DAEGU + SAMPLE),
                                 ("en", "I need to go to Busan next week", PLAN),
                                 ("ko", "부산 출장 일정 짜줄래?", KO_PLAN),
-                                ("ko", "대구 출장 계획은 어떻게 돼?", KO_DAEGU)):
+                                ("ko", "대구 출장 계획은 어떻게 돼?", KO_DAEGU + KO_SAMPLE)):
             with self.subTest(ask=ask):
                 agent = self.agent(lang)
                 [ack] = agent.submit(ask)

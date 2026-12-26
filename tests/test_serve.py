@@ -106,7 +106,8 @@ class Serve(Case):
         self.assertIn("bad JSON", errors[0])
         self.assertIn("unknown command type 'dance'", errors[1])
         final = [e for e in events if e["type"] == "answer"][-1]
-        self.assertEqual((final["kind"], final["text"]), ("final", "Here is what I found: Tomorrow's meeting at 2:00 PM."))
+        self.assertEqual((final["kind"], final["text"]), ("final", "Here is what I found: Tomorrow's meeting at 2:00 PM. "
+                         "This comes from a sample calendar: tell me the real time and I will use that."))
 
     def test_interactive_log_and_quit(self):
         p = subprocess.Popen(self.argv("--llm", "offline", "--decision", "local"), stdin=subprocess.PIPE,
@@ -677,7 +678,8 @@ class Unapplied(Case):
         p, events = self.flaky(TRIP, MEETING)                             # the trip fails, the meeting is taken
         self.assertEqual(p.returncode, 1, p.stderr)
         final = [e for e in events if e["type"] == "answer"][-1]
-        self.assertEqual((final["kind"], final["text"]), ("final", "Here is what I found: Tomorrow's meeting at 2:00 PM."))
+        self.assertEqual((final["kind"], final["text"]), ("final", "Here is what I found: Tomorrow's meeting at 2:00 PM. "
+                         "This comes from a sample calendar: tell me the real time and I will use that."))
         self.assertEqual([e["open"] for e in events if e["type"] == "tasks"][-1], [])    # nothing left open
         self.assertEqual(events[-1], {"type": "error", "message": "gave up at end of input: 1 message was not applied"})
         self.assertNotIn("done", [e["type"] for e in events])

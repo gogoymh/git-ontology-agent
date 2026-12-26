@@ -148,6 +148,7 @@
   "tests.test_theme": 2.0,
   "tests.test_timing_jobs": 13.0,
   "tests.test_together": 10.0,
+  "tests.test_told_first": 10.0,
   "tests.test_tools_mcp": 2.0,
   "tests.test_trip_question": 7.0,
   "tests.test_trips": 6.0,

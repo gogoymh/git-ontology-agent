@@ -217,7 +217,8 @@ class Restart(Case):
         final = [e for e in self.events if e["type"] == "answer"][-1]
         self.assertEqual((final["kind"], final["request"]), ("final", "req.2"))
         self.assertEqual(final["text"], "Here is your plan: Tue 08:00 KTX (Seoul→Busan) → Hotel C (2 nights, "
-                                        "₩420,000) → total ₩700,000.")
+                                        "₩420,000) → total ₩700,000. The trains, hotels and "
+                                        "prices are sample data, so check them before you book.")
         self.assertEqual(self.events[-1], {"type": "done", "pending": None})
         self.assertEqual(self.names(), ["answers", "cancelled/req/1", "main", "req/2"])
         self.assertEqual(self.git("log", "--merges", "--format=%s", "main"), "Merge req/2: Busan trip plan")
