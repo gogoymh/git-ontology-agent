@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from .ontology import Claim, State
 
 _log = log.get("unread")
-waiting = later("waiting")
+waiting, whatif = later("waiting"), later("whatif")
 MAX_CHARS = 400          # a longer message is read by its headings and lines, not word by word
 
 # --- Korean --------------------------------------------------------------------------------------------------------------------
@@ -77,6 +77,60 @@ said says say told tell asked ask asks agreed decided decide decides mean meant 
 way bit little lot much place top bottom front side box boxes set sets bottle bottles bag bags pack packs kg km g m cm mm kwh k gpa ppl x apiece altogether total's scratch never mind default standard whole entire together separately separate currently current later on's s t d re ve ll b r possible keeping unchanged always parallel run simultaneously between margin else minimum maximum orange expenses cap run p redacted secret mistake mistakes wrong bring brings brought damaged damage defective faulty missing found morning evening afternoon tonight night should've would've could've shouldn't wouldn't couldn't don't doesn't didn't won't can't isn't wasn't aren't weren't haven't hasn't there're
 typo misread mistyped miscounted meeting negotiated negotiation agreement deal offer offered offers special promo promotion sale markup bulk stock inventory warehouse store shop market supplier supplier's vendor staff colleague friend family everyone somebody someone nobody anything nothing something revise revised revision amend amended edit edited tweak shave trim trimmed boost lift hike slash plus minus till until exactly roughly approximately almost nearly per definitely probably certainly simply quickly directly immediately finally eventually unfortunately luckily honestly basically hold stay stays leave left stick sticking happen happened became become turn turned turns grew grown fell fallen rose risen climbed doubled went gone buying bringing putting doing using giving selling ordering wanting needing asking telling saying think thinking guess suppose hope sounds looks seems feels works fine okay alright cool awesome cheers ta appreciated appreciate much ever along others' both neither either whichever whatever against among within throughout during due according based agreed-upon accepted accept confirmed confirm approve approved approves final finalize finalise finalized fixed settle settled lock locked
 """.split())
+
+
+# --- what-ifs -------------------------------------------------------------------------------------------------------------------
+# A change may come with who asked for it and why ("고객이 30개로 바꿔 달래"): the number is still a value of the work. In a
+# what-if the same words say whose number it is ("고객이 30개 가지면?"), so they are not known there.
+_ELSEWHERE = frozenset("""고객사? 고객님 손님 거래처 클라이언트 업체 상대방 본사 사장님? 대표님? 팀장님? 부장님? 과장님? 상사 선생님 옆집 이웃 친구 동료 가족 부모님 동생 엄마 아빠 직원 팀원 팀 회사 월급 연봉
+인건비 물가 환율 시세 시장 협상 매장 창고 공장 가게 마트 온라인 학교 집 현장 출근 퇴근 담당자 아르바이트 알바 신입 부서 영업팀 재무팀 구매팀 회계팀 단골 회원 간식 회의 원자재 원재료 자재 자재비 세 커피 품질
+어제 그제 그저께 작년 내년 차주 익일 요즘 최근 때 그때 상반기 하반기 분기 월말 월초 연말 연초 아침 점심 저녁 오전 오후 새벽 밤 출장비 설치비 운임 운반비 세금 이유 사정 계약금 선금 잔금 행사 이벤트 마감일? 휴일 공휴일 자 도""".split())
+_LATE = frozenset("늦게 늦은 늦어졌 늦어져 늦어지 쉬자 쉬어 쉬고 쉰 쉬는 근무 일했 상담 논의 의논 계약 상했 상해 연기 지연 밀렸 밀려 잡아 이용".split())
+_IF_VERBS = (r"(?:늘면|줄면|오르면|내리면|빠지|빌리|갚|갚으|불량|파손|반품|깨지|망가|고장|부서|뛰|떨어|붙|붙으|구독|공제|선납|무이자|구매|시키|시킬|더하|곱하|채우|벌|벌면|드|오|들면|걸리|걸릴|모으|모을|대출|일하|납입|남을|주문|포함|적용|취소|끝낼|줄어들|늘어나|남|넘|들어가|들어갈)")
+_JOIN = lazy(r"[^\s·\W]*·[^\s,.?!]*|[가-힣]+|[a-z]+(?:['’][a-z]+)?")
+
+
+def _known_if() -> Any:
+    global _IF
+    if _IF is None:
+        nouns = [w for w in _NOUNS[3:-1].split("|") if w not in _ELSEWHERE]
+        long_, one = "|".join(w for w in nouns if len(w) > 1), "|".join(w for w in nouns if len(w) == 1)
+        verbs = "|".join(w for w in _VERBS[3:-1].split("|") if w not in _LATE)
+        _IF = re.compile(rf"·*(?:{_UNITS})?{_TAIL}|·*(?:(?:{long_}){_TAIL}){{1,3}}|·*(?:{one}){_TAIL}|·*(?:{verbs}|{_IF_VERBS}){_ENDS}|·*{_SHORT}{_ENDS}|{_FILL}(?:요|은|는|도|만|이|가|을|를|의)?"
+                         rf"|(?:(?:{long_})|{_FILL})(?:{verbs}|{_SHORT}){_ENDS}|[그이저]러면|그러면은|만약에|얼마[가-힣]{{0,4}}|몇|어떻게|언제|며칠[가-힣]{{0,3}}|뭐가?|어때요?|누가|씩|총|경우|{_ASKS_KO}|·*(?:{_UNITS})?(?:이?고|이서|끼리|이?라면|이?었으면)(?:도|는)?|연속")
+    return _IF
+
+
+_IF: Any = None
+_ASKS_KO = r"(?:될까|되나|되지|되죠|될지|돼|될|나와|나오|드나|들어|드는지|나올까|일까|일지|인가|이득|이익|손해|유리|나아|낫)[가-힣]{0,4}"
+_ELSEWHERE_EN = frozenset("""customer customers client clients buyer boss manager company team user supplier supplier's vendor staff colleague friend family store shop market warehouse meeting meetings orange he him his she her their someone somebody nobody everyone everybody
+yesterday sale markup deposit morning evening afternoon tonight night person's side last mistake agreement negotiation""".split())
+_IF_EN = frozenset("""if happens happen would're suppose assume supposing assuming defective broken borrow borrowed borrowing show skip lose lost sell off instead overall altogether chairs order pays term early prepay defects much we're isn't earn earns earned hire""".split())
+
+
+def strangers(text: str, names: Iterable[str]) -> List[str]:
+    """The words of a what-if, as they were said, that neither name anything of the work nor tell a value of it."""
+    t = text.lower()
+    for w in sorted({x for x in names if x}, key=lambda x: (-len(x), x)):
+        one = w[:-1] if w.isascii() and len(w) > 3 and w.endswith("s") else w
+        if one not in t:
+            continue
+        pat = rf"(?<![a-z]){re.escape(one)}(?:e?s)?(?![a-z])" if w.isascii() else rf"(?<![가-힣·]){re.escape(w)}" + ("" if len(w) > 1 else rf"(?={_JOSA}?(?![가-힣]))")
+        t = re.sub(pat, lambda m: "·" * len(m.group()), t)
+    t = _NUMBER.sub(lambda m: "·" * len(m.group()), t)
+    out: List[str] = []
+    for m in _JOIN.finditer(t):
+        w = m.group()
+        if not re.search(r"[^\W\d_]", w.replace("·", "")):   # "%", "/"
+            continue
+        if re.search("[가-힣]", w):
+            known = len(w) <= 24 and _known_if().fullmatch(w)
+        else:
+            plain = w.strip("·")
+            known = plain in _IF_EN or plain in _EN and plain not in _ELSEWHERE_EN or re.fullmatch(r"·+[a-z]{1,2}", w)
+        if not known:
+            out.append(text[m.start():m.end()])
+    return list(dict.fromkeys(out))
 
 
 def _names(skill: Any, state: "State") -> List[str]:
@@ -147,6 +201,9 @@ def guard(a: "Agent", skill: Any, state: "State", claims: Sequence["Claim"], tex
     """The answer that holds a correction back because a word beside it could not be read; None when all of it was."""
     if getattr(a._now, "waits", False):
         waiting.stop(a, skill, claims, words(a, skill, state, claims, text) if isinstance(skill, SpecSkill) else ())
+    asked = whatif.weighed(a, skill, state, claims, text, n, ref) if undo is None else None
+    if asked is not None:
+        return asked
     if undo is not None or not claims or getattr(a._now, "all_read", False) or not isinstance(skill, SpecSkill) or not a.offline:
         return None
     strange = words(a, skill, state, claims, text)
@@ -216,4 +273,4 @@ def accepted(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         a._now.all_read = False
 
 
-__all__ = ["accepted", "guard", "held", "hold", "left", "words"]
+__all__ = ["accepted", "guard", "held", "hold", "left", "strangers", "words"]
