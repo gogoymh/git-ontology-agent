@@ -211,6 +211,24 @@ def digits(text: str) -> str:
     return _MIXED.sub(_mixed, out) if re.search(r"\d\s?[십백천만억조]", out) else out
 
 
+_MORE_COUNTED = r"(?:표|병|봉지|통|팩|상자|장|권|마리|잔|자루|벌|켤레|그루|캔|포기|송이|판|점|채|묶음|다발|롤|쌍|곳)"
+_NATIVE_MORE = lazy(rf"(?<![가-힣\d])((?:{'|'.join(_TENS)})?(?:{'|'.join(_ONES)})?)(?=\s?{_MORE_COUNTED}(?!\s?중))")
+
+
+def _native(m: "re.Match[str]") -> str:
+    tens = next((w for w in _TENS if m.group(1).startswith(w)), "")
+    return str(_TENS.get(tens, 0) + _ONES.get(m.group(1)[len(tens):], 0)) if m.group(1) else ""
+
+
+def plain(text: str) -> str:
+    """`text` with every number it writes, in words or mixed, as digits: "의자 네 개, 만오천원" is "의자 4 개, 15000원"."""
+    text = digits(text)
+    for w in reversed(find(text) if re.search(r"[가-힣]", text) else find_en(text)):
+        if w.value is not None:
+            text = text[:w.start] + str(w.value) + text[w.end:]
+    return _NATIVE_MORE.sub(_native, text)
+
+
 def goes_on(t: str, end: int) -> bool:
     """Whether the number that ends at `end` is only the front part of what is written ("3백" read up to "3")."""
     return _LEFT.match(t, end) is not None

@@ -30,6 +30,9 @@ _ASKED_EN = lazy(r"^\W*(?:(?:please|ok|okay|and|also|so|then|now|hi|hello|hey|go
 _ELSE = lazy(r"공고|추천|맛집|번역|소개|메일|이메일|문자(?!\w*표)|편지|사유서|뜻|의미|차이|설명|정의|개념|원리|방법|이유|후기|느낌|기분|어땠|어떤지|어때|소식|뉴스|이미지|그림|로고|포스터|노래|농담|규정|궁금|제도|법률"
              r"|\b(?:e-?mail|letter|message|translate|recommend\w*|suggest\w*|meaning|mean|means|define|definition|explain|difference|how (?:do|does|did|to)|why|joke|poem|story|news|poster|logo|colou?rs?|opinion|policy|rules?)\b")
 _DEFINE = lazy(r"뜻|의미|무슨 ?말|(?:이|가|은|는)?\s*(?:뭐야|뭐예요|뭐지|뭔가요|뭔지|뭐냐|무엇|뭔데|뭘까)|개념|정의|설명|원리|차이|\bwhat (?:is|are|does|do)\b|\bwhat['’]?s\b|\bmean(?:s|ing)?\b|\bdefin|\bexplain\b|\bhow (?:do|does) .* work\b|\bdifference\b")
+# "견적서 쓰는 법 알려줘", "what goes in an invoice?": the values it takes are the answer, and no work is asked for
+_HOW = lazy(r"(?:쓰|작성하|만드|내|적|계산하|짜|세우|구하)는 ?(?:법|방법|요령)|작성 ?(?:법|방법|요령)|계산 ?(?:법|방법)|(?:뭘|무엇을?|뭐를?|어떤 ?(?:걸|것을?|내용을?|항목을?)) ?(?:적|써|쓰|넣|담|포함|준비)|어떻게 ?(?:쓰|써|작성|만들|만드|적)(?:는|어|지|야|나|면|해|하|죠|ㄴ|$|\W)"
+             r"|\bhow (?:do|can|should|would|to|does)\b(?: (?:i|we|you|one))? (?:write|make|create|prepare|fill|draft|calculate|work out|put together)\b|\bwhat (?:goes|should go|do i put|should i (?:put|write|include)|(?:should|does|must|do) .{1,30} (?:include|contain|need))\b")
 _TOLD = lazy(r"(?:았|었|였|했|갔|왔|됐|났|웠|렸|졌|겼|꼈|봤|샀|썼|줬)(?:어요?|다|습니다|네요?|지요?|죠|음|는데요?|고요?|거든요?|더라고요?|던|잖아요?)(?=[\s,.!?~]|$)|피곤|힘들|지겨|싫|고민|걱정|짜증|기분|비싸서|비싸네|길어|많아서|때문에|말까|지쳤|답답|어제|지난 ?(?:주|달)|\b(?:yesterday|last (?:week|month)|tired|sick|late|went|was|were|did|had|hated?|loved?|boring|annoy\w*|worried|fought|talked)\b")
 _COLON = lazy(r"^\W*(?P<head>[^:：\n]{1,40})[:：]\s*(?P<body>\S[^\n]*)")
 _MEETING = lazy(r"몇 ?시|언제|일정|시간|확인|있(?:어|나|니|는지|습니까|을까)|알려|보여|조회|잡혀|캘린더|\b(?:when|what time|schedule|scheduled|calendar|check|look up|tell me|show|do i have|do we have|is there|any|remind)\b")
@@ -86,7 +89,7 @@ def opens(text: str, skill: Any) -> bool:
         return not re.search(r"맛집|날씨|관광|명소|뜻|의미|\b(?:weather|restaurants?|sights|mean)\b", t) and not (
             _TOLD.search(t) and not (_ASKED_KO.search(t) or _ASKED_EN.search(t)))
     reads = _reads(skill, text)
-    if _DEFINE.search(t) and not reads:
+    if (_DEFINE.search(t) or _HOW.search(t)) and not reads:
         return False
     if reads and not (_TOLD.search(t) and not (_ASKED_KO.search(t) or _ASKED_EN.search(t))):
         return True
@@ -124,7 +127,7 @@ def answer(a: "Agent", text: str, n: int, skill: Any) -> Optional[List["Answer"]
     if isinstance(skill, TripSkill):
         return notes.tell(a, text, n, "talk", say("출장 일정은 새로 짜지 않았습니다. 일정이 필요하면 ‘부산 출장 계획 짜줘’처럼 말씀해 주세요.",
                                                   "I planned no trip, since you did not ask for one. Say “Plan a Busan trip” when you want one."))
-    return notes.tell(a, text, n, "talk", " ".join(filter(None, [_about(skill, say, bool(_DEFINE.search(t))), _start_with(skill, say)])))
+    return notes.tell(a, text, n, "talk", " ".join(filter(None, [_about(skill, say, bool(_DEFINE.search(t) or _HOW.search(t))), _start_with(skill, say)])))
 
 
 def _about(skill: SpecSkill, say: "inquiry._Words", asked: bool) -> str:

@@ -94,11 +94,7 @@ def _digits(t: str) -> str:
     t = numerals.digits(t)
     if t.isascii():
         return _WORD_EN.sub(lambda m: str(_EN_WORDS.get(m.group(1), 1)) + (" more" if m.group(2) == "another" else ""), t)
-    t = _WORD_KO.sub(lambda m: str(_WORDS[m.group(1) or m.group(2)]), t)
-    for w in reversed(numerals.find(t)):   # "만원 내리고"
-        if w.value is not None:
-            t = t[:w.start] + str(w.value) + t[w.end:]
-    return t
+    return numerals.plain(_WORD_KO.sub(lambda m: str(_WORDS[m.group(1) or m.group(2)]), t))   # "만원 내리고"
 
 
 def read(text: str, names: Sequence[str], money_list: bool = False) -> List[Move]:

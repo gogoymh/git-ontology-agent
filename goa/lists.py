@@ -534,7 +534,7 @@ _KINDS = ((PLAN, lazy(r"일정|스케줄|\bschedule\b|\btimeline\b|\bproject pla
           (TABLE, lazy(r"^\W*표|표로|목록|\btable\b|\blist\b")))
 _OTHER_WORK = lazy(r"출장|여행|스프린트|회의|\btrip\b|\btravel\b|\bsprint\b|\bmeeting\b|콘텐츠|\bcontent\b")
 _PART = lazy(r",(?!\d)|[;\n]+|\.(?=\s|$)|\s(?:그리고|and)\s", re.IGNORECASE)
-_COUNT = r"(?:개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|units?|pcs|pieces?|sets?|boxes)"
+_COUNT = r"(?:개|대|명|장|권|병|잔|박스|세트|벌|켤레|자루|통|팩|봉지|마리|그루|건|회|시간|채|캔|포기|송이|묶음|다발|롤|쌍|units?|pcs|pieces?|sets?|boxes)"
 _A = rf"[₩$]?(?:{arith.AMOUNT})\s?(?:원|won\b|krw\b|dollars?\b)?"
 _EACH = r"(?:개당|대당|하나당|한 ?[개대병장권잔]에?|명당|장당|권당|병당|잔당|박스당|세트당|각각|각|단가|each|apiece|@|at|per \w+)"
 _ALL_OF = r"(?:총액?|합계|모두(?: ?합(?:쳐|해)서?)?|전부|합쳐서?|합해서?|total(?: of)?|in total|altogether)"
