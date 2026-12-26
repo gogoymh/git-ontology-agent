@@ -163,6 +163,7 @@
   "tests.test_unowned_offline": 4.0,
   "tests.test_unread_words": 3.0,
   "tests.test_users_repository": 9.0,
+  "tests.test_ways_of_saying": 51.0,
   "tests.test_what_can_be_said_next": 4.0,
   "tests.test_what_if_words": 9.0,
   "tests.test_what_was_never_said": 3.0,
