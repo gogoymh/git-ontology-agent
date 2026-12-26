@@ -153,6 +153,7 @@
   "tests.test_told_first": 10.0,
   "tests.test_tools_mcp": 2.0,
   "tests.test_trip_question": 7.0,
+  "tests.test_tripmore": 10.0,
   "tests.test_trips": 6.0,
   "tests.test_undo_and_plans": 5.0,
   "tests.test_unlabelled_supplement": 2.0,

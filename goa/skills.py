@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import connect, i18n, log, oauth, verify
 from .execution import run_with_recovery
 from .llm import LLM
-from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
+from .ontology import (ASSUMPTION, BEARS_ON, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
                        TYPES, Claim, State, same_value)
 from .patterns import later, lazy
 
@@ -452,6 +452,7 @@ _PREFER = (rf"{_EN}(?:prefer(?:s|red|ably)?|(?:i|we)(?:['’]d| would)? (?:like|
            r"|(?:으로|로)(?![가-힣])|위주|중심|였으면|이었으면|했으면|으?면 좋겠|싶어|싶다|싶은데|원해|선호|부탁"
            r"|해 ?줘|해 ?주세요|잡아|출발|도착|떠나|돌아|복귀|머물|묵|(?:이|여)?야(?![가-힣])|예요|이에요|입니다"
            r"|할게|하자")
+_SENT = r"배송|납품|배달|발송|택배|보내|\b(?:ship|deliver|delivery|shipping|send)\b"
 # A supplement word opening the message: it adds to what is being planned.
 _SUPPLEMENT = r"^\W*(?:(?:oh|ah|ok|okay|아|참|그럼)\W+)*(?:also|and|plus|too|그리고|또|아울러|추가로)(?![a-z0-9가-힣])"
 # What a clause about something outside the trip names: another engagement, or another day than the trip's.
@@ -580,6 +581,11 @@ _NIGHTS_SAID = lazy(r"(?<![\d가-힣])(?P<n>한|두|세|네|다섯)\s?(?:밤|박
 _WITHOUT_FARE = lazy(r"ktx|기차|열차|trains?", re.IGNORECASE)     # what the fare in CITIES is for; any other ride has none here
 
 
+BEARS_ON.update({"constraint.nightly": ("hotel.candidates",), "constraint.rating": ("hotel.candidates",), "constraint.party": ("plan.total",), "trip.extra": ("plan.total",)})
+_NO_HOTEL = ("없음", "당일", "day trip", "none")
+EXTRAS = range(1, 7)   # costs the user adds to a trip by name: "선물비 5만원"
+
+
 class TripSkill(Skill):
     name = "trip"
     settled = True
@@ -597,8 +603,8 @@ class TripSkill(Skill):
 
     def owns(self, text):
         t = re.sub(r"\btravel times?\b", " ", text.lower())
-        if self._city(t) is None and not re.search(_TRIP, t):
-            return False
+        if not re.search(_TRIP, t) and (self._city(t) is None or re.search(_SENT, t)):
+            return False   # "부산으로 보내줘" sends goods there
         # a question about anything else ("is the trip refundable?", "how far is Busan from Seoul?"), or a request
         # to be told it ("tell me the weather in Daegu"), is not this skill's work, city or not: planning the
         # trip once more would not answer it
@@ -652,12 +658,14 @@ class TripSkill(Skill):
                "constraint.transport": "transport", "constraint.lodging": "hotel area", "constraint.meal": "meals",
                "constraint.depart": "departure", "constraint.return": "return",
                "constraint.duration": "trip length", "constraint.party": "travel party",
-               "constraint.hotel": "chosen hotel", "trip.cost": "trip total"},
+               "constraint.hotel": "chosen hotel", "trip.cost": "trip total", "constraint.nightly": "price of a night", "constraint.rating": "hotel rating",
+               **{f"trip.extra{i}": "extra cost" for i in EXTRAS}},
         "ko": {"trip.city": "출장지", "constraint.budget": "예산", "plan.train": "KTX",
                "hotel.candidates": "숙소 후보", "plan.hotel": "숙소", "plan.total": "합계",
                "constraint.transport": "교통편", "constraint.lodging": "숙소 위치", "constraint.meal": "식사",
                "constraint.depart": "출발일", "constraint.return": "복귀일", "constraint.duration": "일정 기간",
-               "constraint.party": "동행", "constraint.hotel": "고른 숙소", "trip.cost": "출장 합계"}}
+               "constraint.party": "동행", "constraint.hotel": "고른 숙소", "trip.cost": "출장 합계", "constraint.nightly": "1박 요금", "constraint.rating": "숙소 평점",
+               **{f"trip.extra{i}": "추가 비용" for i in EXTRAS}}}
 
     def label(self, cid: str) -> str:
         return self._LABELS["ko" if self.lang == "ko" else "en"].get(cid, cid)
@@ -749,6 +757,25 @@ class TripSkill(Skill):
         nights = [n for n in (_nights(v) for v in _values(state.get("constraint.duration"))) if n]
         return max(1, min(nights)) if nights else 2
 
+    def bed(self, state: State) -> bool:
+        """Whether the trip takes a hotel at all: not one there and back in a day, nor one with a place to stay."""
+        return not any(v in _NO_HOTEL for v in (*_values(state.get("constraint.hotel")), *_values(state.get("constraint.duration"))))
+
+    def people(self, state: State) -> int:
+        said = [re.fullmatch(r"(\d{1,2})(?:명| people)", v) for v in _values(state.get("constraint.party"))]
+        return next((int(m.group(1)) for m in said if m), 1)
+
+    def added(self, state: State) -> List[Tuple[str, int]]:
+        """The costs the user added by name, each with what it comes to over the days there are."""
+        out = []
+        for i in EXTRAS:
+            c = state.get(f"trip.extra{i}")
+            each = parse_money(str(c.value)) if c is not None and c.status != INVALID else None
+            if each:
+                daily = str(c.value).startswith(("하루", "a day"))   # type: ignore[union-attr]
+                out.append((c.label or "", each * ((self._nights(state) + 1 if self.bed(state) or not any(v in _NO_HOTEL[1:3] for v in _values(state.get("constraint.duration"))) else 1) if daily else 1)))   # type: ignore[union-attr]
+        return out
+
     def _all_hotels(self, state: State) -> List[Tuple[str, int, float]]:
         """Every hotel of the city with its price for the nights there are, the best rated first."""
         nights = self._nights(state)
@@ -758,11 +785,16 @@ class TripSkill(Skill):
     def _hotels(self, state: State):
         """The hotels the plan may use: the one the user picked, whatever it costs, else the ones the budget leaves room for."""
         city, budget, hotels = self._city_of(state), self._budget(state), self._all_hotels(state)
+        if not self.bed(state):
+            return []
+        nightly, rating = ([float(m.group()) if m else 0 for v in _values(state.get(cid)) for m in [re.search(r"\d+(?:\.\d+)?", v.replace(",", ""))]] for cid in ("constraint.nightly", "constraint.rating"))
+        caps = [parse_money(v) or 0 for v in _values(state.get("constraint.nightly"))] if nightly else []
+        hotels = [h for h in hotels if all(h[1] <= x * self._nights(state) for x in caps) and all(h[2] >= x for x in rating)]
         picked = [h for h in hotels if self._hotel_name(h[0]) in _values(state.get("constraint.hotel"))]
         if picked:
             return picked[:1]
         if budget:
-            room = budget - (city["train"] if self.fare(state) else 0) - city["extras"]
+            room = budget - (city["train"] * self.people(state) if self.fare(state) else 0) - city["extras"] - sum(v for _, v in self.added(state))
             hotels = [h for h in hotels if h[1] <= room]
         return hotels[:3]
 
@@ -774,11 +806,12 @@ class TripSkill(Skill):
     def costs(self, state: State) -> Dict[str, Any]:
         """What the plan costs, by part: `train` is None without a fare, `hotel` None while none fits."""
         city, hotels = self._city_of(state), self._hotels(state)
-        train = city["train"] if self.fare(state) else None
+        train = city["train"] * self.people(state) if self.fare(state) else None
+        extras, bed = city["extras"] + sum(v for _, v in self.added(state)), self.bed(state)
         cheapest = min(self._all_hotels(state), key=lambda h: h[1])
-        return {"train": train, "extras": city["extras"], "hotel": hotels[0] if hotels else None, "nights": self._nights(state), "budget": self._budget(state),
-                "total": (train + city["extras"] + hotels[0][1]) if hotels and train is not None else None,
-                "cheapest": (cheapest[0], (train or 0) + city["extras"] + cheapest[1])}
+        return {"train": train, "extras": extras, "bed": bed, "hotel": hotels[0] if hotels else None, "nights": self._nights(state), "budget": self._budget(state),
+                "total": (train + extras + (hotels[0][1] if hotels else 0)) if (hotels or not bed) and train is not None else None,
+                "cheapest": (cheapest[0], (train or 0) + extras + cheapest[1])}
 
     def _hotel_name(self, letter: str) -> str:
         return _t(self.lang, f"Hotel {letter}", f"숙소 {letter}")
@@ -810,14 +843,16 @@ class TripSkill(Skill):
         # what each step is built on: the ride on the city, the day and the transport; the hotel on the city, the
         # budget, the hotel area and the trip length. Meals constrain no step: they are kept and reported.
         stay = ["constraint.budget", "constraint.lodging", "constraint.duration"]
+        rooms = [c for c in ("constraint.nightly", "constraint.rating") if state.get(c) is not None]
+        more = [c for c in ("constraint.party", *(f"trip.extra{i}" for i in EXTRAS)) if state.get(c) is not None]
         if cid == "plan.train":
             label, value = self._train(state, city)
             claim = mk(DECISION, value, ["trip.city", "constraint.depart", "constraint.transport"])
             claim.label = label
         elif cid == "hotel.candidates":
-            names = [self._hotel_name(h[0]) for h in self._hotels(state)]
-            claim = mk(FINDING, ", ".join(names) or _t(lang, "none within budget", "예산 안 숙소 없음"),
-                       ["trip.city"] + stay)
+            names = [self._hotel_name(h[0]) for h in self._hotels(state)] or ([] if self.bed(state) else [_t(lang, "not needed", "필요 없음")])
+            claim = mk(FINDING, ", ".join(names) or _t(lang, "none within budget", "조건에 맞는 숙소 없음" if state.get("constraint.nightly") or state.get("constraint.rating") else "예산 안 숙소 없음"),
+                       ["trip.city"] + stay + rooms)
         elif cid == "plan.hotel":
             hotels, nights = self._hotels(state), self._nights(state)
             if hotels:
@@ -826,10 +861,10 @@ class TripSkill(Skill):
                              f"{i18n.money(h[1], lang)})",
                        f"{self._hotel_name(h[0])}({nights}박 {i18n.money(h[1], lang)})")
             else:
-                v = _t(lang, "no hotel fits", "맞는 숙소 없음")
-            claim = mk(DECISION, v, ["hotel.candidates", "constraint.hotel"] + stay)
+                v = _t(lang, "no hotel fits", "맞는 숙소 없음") if self.bed(state) else _t(lang, "no hotel", "숙소 없음")
+            claim = mk(DECISION, v, ["hotel.candidates", "constraint.hotel"] + stay + rooms)
         elif self.costs(state)["total"] is None:   # a part of it is not known: what the rest comes to is no total
-            claim = mk(DECISION, self._no_total(state), ["plan.train", "plan.hotel", "constraint.budget"])
+            claim = mk(DECISION, self._no_total(state), ["plan.train", "plan.hotel", "constraint.budget"] + more)
         else:
             total, budget = self.costs(state)["total"], self._budget(state)
             v = _t(lang, "total ", "합계 ") + i18n.money(total, lang)
@@ -837,12 +872,14 @@ class TripSkill(Skill):
                 ok = total <= budget
                 v += _t(lang, f" ({'within' if ok else 'over'} the {i18n.money(budget, lang)} budget)",
                         f"(예산 {i18n.money(budget, lang)} {'안' if ok else '초과'})")
-            claim = mk(DECISION, v, ["plan.train", "plan.hotel", "constraint.budget"])
+            claim = mk(DECISION, v, ["plan.train", "plan.hotel", "constraint.budget"] + more)
         _log.info("trip step %s -> %s", cid, claim.value)
         return [claim]
 
     def _no_total(self, state: State) -> str:
         x, money = self.costs(state), lambda v: i18n.money(v, self.lang)
+        if x["train"] is not None and x["hotel"] is None and (state.get("constraint.nightly") or state.get("constraint.rating")) is not None:
+            return _t(self.lang, "no total (no hotel meets the conditions)", "합계 미정(조건에 맞는 숙소 없음)")
         name, least = x["cheapest"]
         if x["train"] is None:
             ride = _values(state.get("constraint.transport"))[0]
