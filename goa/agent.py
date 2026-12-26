@@ -50,6 +50,7 @@ from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
 apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
+_DO_IT = lazy(r"(?:줘|주세요|줄래|주라|해라|하자|할래|주실래요|부탁[가-힣]*|바꿔|고쳐|줄여|늘려|빼|넣어)\W*$|^\W*(?:please |can you |could you |let['’]?s |just )?(?:make|set|change|tone|cut|lower|raise|reduce|increase|add|remove|drop|move|use|switch|keep|put|try|give|do|redo|fix|update|adjust|trim)\b|\bplease\W*$", re.IGNORECASE)
 _HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
 butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
@@ -1213,8 +1214,9 @@ class Agent:
         return self._apply(rel, conf, text, n, target, probed=probed.get(target.branch))
 
     def _beside(self, text: str, open_: List[Task], probed: Dict[str, List[Claim]]) -> bool:
-        """Whether a message that could not be placed says nothing of the open work: no value of it, no name of it."""
-        return not any(probed.values()) and bool(text.strip()) and not any(
+        """Whether a message that could not be placed is a note or a question that says nothing of the open work: no value of
+        it, no name of it. What asks for something to be done ("조금 더 싸게 해줘") may be meant for that work, and is asked about."""
+        return not _DO_IT.search(text) and not any(probed.values()) and bool(text.strip()) and not any(
             t.skill.mentions(text) or t.skill.refused(text, self.repo.read_state(t.branch)) or not isinstance(t.skill, SpecSkill) for t in open_) \
             and not settled.refers_to_open(text) and not is_reply_word(text)
 

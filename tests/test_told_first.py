@@ -70,5 +70,26 @@ class Beside(unittest.TestCase):
         self.assertIn("8812", talk.say("금고 번호가 뭐였지?"))
 
 
+class Unplaced(unittest.TestCase):
+    """Below the 0.8 a relation needs, an order that names nothing is asked about; only a note or a question goes on its own."""
+
+    def test_an_order_that_names_nothing_is_asked_about(self):
+        for lang, first, text in (("ko", "견적서: 수량 12개, 단가 8000원", "좀 더 싸게 해줘"), ("ko", "견적서: 수량 12개, 단가 8000원", "그거 다시 손봐줘"),
+                                  ("en", "Quote: 12 units at 8000 won each", "make it somewhat cheaper")):
+            with self.subTest(text=text):
+                talk = Talk(self, lang=lang)
+                talk.submit(first)
+                talk.submit(text)
+                self.assertIsNotNone(talk.agent.pending)
+
+    def test_a_note_or_a_question_is_not(self):
+        for text in ("정문 비밀 구호는 초록", "저녁은 뭐가 좋을까?"):
+            with self.subTest(text=text):
+                talk = Talk(self)
+                talk.submit("견적서: 수량 12개, 단가 8000원")
+                talk.submit(text)
+                self.assertIsNone(talk.agent.pending)
+
+
 if __name__ == "__main__":
     unittest.main()
