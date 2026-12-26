@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
+from . import dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -851,6 +851,9 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._prepared(text)
+                changed = edits.answer(self, text) if self.n else None
+                if changed is not None:
+                    return changed
                 text = phrased.full(self, text)
                 text = shortly.full(self, text) if self.n else text   # nothing is done before the first message
             text, kept = dialog.forbidden(self, text)
@@ -984,7 +987,9 @@ class Agent:
     def _undo(self, text: str, n: int) -> List[Answer]:
         """Take back the latest correction: a new k2 correction puts the values before it in, and history stays."""
         open_ = self.open_tasks()
-        last = inquiry.last_correction(text, self.repo, [(t.branch, t.base, t.skill) for t in open_], self.skills)
+        of = edits.taken_back(self, text) if self.offline else None
+        last = inquiry.last_correction(text, self.repo, [(t.branch, t.base, t.skill) for t in open_ if of is None or t.skill.name == of.name],
+                                       self.skills if of is None else [of], of is not None)
         req = f"req.{n}"
         if last is None:
             _log.info("%s: no correction to take back", req)
@@ -1126,7 +1131,7 @@ class Agent:
             told = dialog.answer(self, text, n)
             if told is not None:
                 return told
-            if inquiry.undo_asked(text):
+            if inquiry.undo_asked(text) or edits.taken_back(self, text) is not None:
                 return self._undo(text, n)
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
             if answered is not None:

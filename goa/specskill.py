@@ -22,7 +22,7 @@ routes, corrects, partially recomputes and merges exactly like the built-in trip
 A value is a JSON literal or one operation from a small fixed set (OPS below): constants, references, sums,
 products, differences, min/max, counts, list filters, joins, lookups, comparisons, `if`, and `format` with
 `{name}` placeholders, plus `{"div": [a, b]}`, `{"ceil": x}`, `{"round": x}` or `{"round": [x, digits]}` (half away
-from zero) and `{"pow": [a, b]}`. Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
+from zero), `{"pow": [a, b]}` and `{"cash": [amount, currency]}` (whole won, or cents). Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
 A division by zero or a result that is not a finite number confirms nothing: the request waits and says why.
 
 Text a user reads (a `format` template, a `const` or literal string, a `lookup` entry) may be {"en": ..., "ko": ...}
@@ -107,7 +107,7 @@ OPS: Dict[str, Tuple[str, ...]] = {
     "const": (), "ref": (), "sum": (), "mul": (), "sub": (), "min": (), "max": (), "count": (),
     "filter": ("where", "pick"), "join": ("sep",), "lookup": ("table", "default"),
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
-    "div": (), "ceil": (), "round": (), "pow": (), "money": (),
+    "div": (), "ceil": (), "round": (), "pow": (), "money": (), "cash": (),
 }
 # op -> how it is computed, from its evaluated argument and the language: what only the work a conversation makes itself
 # is computed with (goa.lists, goa.ownformula). A spec file cannot name them.
@@ -409,7 +409,7 @@ def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
         return
     if op == "const":
         return
-    if op in ("sub", "lte", "gte", "eq", "div", "pow", "money") and not (isinstance(arg, list) and len(arg) == 2):
+    if op in ("sub", "lte", "gte", "eq", "div", "pow", "money", "cash") and not (isinstance(arg, list) and len(arg) == 2):
         fail(f"{where}: `{op}` takes two values")
     if op == "round" and isinstance(arg, list) and not (
             len(arg) == 2 and type(arg[1]) is int and 0 <= arg[1] <= 10):
@@ -591,6 +591,8 @@ def evaluate(e: Any, env: Dict[str, Any], lang: str = "en") -> Any:
         return _tidy(_num(val[0]) - _num(val[1]))
     if op == "money":
         return _money(val, lang)
+    if op == "cash":   # [amount, currency code or None]: there is no part of a won, and none of a cent
+        return evaluate({"round": [_num(val[0]), 0 if str(val[1] or "KRW") in ("KRW", "JPY") else 2]}, env, lang)
     if op in ("div", "pow"):
         return _calc(op, _num(val[0]), _num(val[1]))
     if op == "ceil":

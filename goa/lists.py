@@ -176,7 +176,7 @@ class ListSkill(SpecSkill):
         p, held = self._prefix, state.claims
         return [f for i, _ in self.items for f in "quadgwpoy" if f"{p}{f}{i}" in held] + [
             f"{c.id}={c.value}" for cid, c in held.items() if cid.startswith(p) and (
-                cid.startswith(p + "c") and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (
+                cid.startswith((p + "c", p + "less")) and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (
                 stages.shape(state, self._prefix, self.items) if self.kind == PLAN else terms.shape(state, self._prefix, self.items) if self._has_terms(state) else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -232,13 +232,19 @@ class ListSkill(SpecSkill):
             inputs.append({"id": p + "discount", "type": ASSUMPTION, "label": _t("discount", "할인율"), "parse": "number", "unit": "%", "keywords": ["discount", "할인율", "할인", "%"], "min": 0, "max": 100})
             inputs.append({"id": p + "vat", "type": ASSUMPTION, "label": _t("VAT", "부가세율"), "parse": "number", "unit": "%", "keywords": ["vat", "tax", "부가세율", "부가세"], "min": 0, "max": 100})
             total = make("sum", _t("subtotal", "소계 합"), parts_of, whole)
-            off = make("off", _t("discount amount", "할인액"), [total, p + "discount"], {"round": {"div": [{"mul": [_ref(total), _ref(p + "discount")]}, 100]}})
+            by: Any = {"round": {"div": [{"mul": [_ref(total), _ref(p + "discount")]}, 100]}}
+            less = [c for c in (p + "less", p + "lesstotal") if state.get(c) is not None and state.get(c).status != SUPERSEDED]
+            for c, words in ((p + "less", _t("money discount", "금액 할인")), (p + "lesstotal", _t("discount on the total", "합계 할인"))):
+                if c in less:
+                    inputs.append({"id": c, "type": CONSTRAINT, "label": words, "parse": "number", "currency": "KRW", "keywords": [*words.values()], "min": 0, "max": 10 ** 12})
+            off = make("off", _t("discount amount", "할인액"), [total, p + "discount", *(x for x in less if x == p + "less")], {"sum": [by, _ref(p + "less")]} if p + "less" in less else by)
             net = make("net", _t("net amount", "공급가액"), [total, off], {"sub": [_ref(total), _ref(off)]})
             taxed: Any = _ref(net)
             if bare:   # the discount of the whole quote takes its part of what bears no VAT too
                 taxed = {"sub": [taxed, {"round": {"div": [{"mul": [{"sum": [_ref(x) for x in bare]}, {"sub": [100, _ref(p + "discount")]}]}, 100]}}]}
             tax = make("tax", _t("tax amount", "세액"), [net, p + "vat", *([*bare, p + "discount", *(x for x, _, _ in said if ".novat" in x)] if bare else [])], {"round": {"div": [{"mul": [taxed, _ref(p + "vat")]}, 100]}})
-            make("total", _t("grand total", "합계 금액"), [net, tax], {"sum": [_ref(net), _ref(tax)]})
+            whole = {"sum": [_ref(net), _ref(tax)]}
+            make("total", _t("grand total", "합계 금액"), [net, tax, *(x for x in less if x == p + "lesstotal")], {"sub": [whole, _ref(p + "lesstotal")]} if p + "lesstotal" in less else whole)
             args = {"net": _ref(net), "total": _ref(p + "total"), **{f"t{k}": _ref(x) for k, (x, _, _) in enumerate(said)}}
             told = {lang: " (" + ", ".join(w[lang].replace("{}", f"{{t{k}}}") for k, (_, _, w) in enumerate(said)) + ")" if said else "" for lang in ("en", "ko")}
             make("summary", _t("quote summary", "견적 요약"), [net, p + "total", *(x for x, _, _ in said)],
