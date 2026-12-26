@@ -20,7 +20,8 @@ _log = log.get("settled")
 CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|(?<!할)인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가|\d\s?[가-힣]{0,3} ?더 ?필요(?:해|하다|합니다)"
                     r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bbump\b|\bcut\b|\badd\b"
                     r"|\b(?:take|knock)\b[^.,;]{0,24}\boff\b|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
-                    r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
+                    r"|\bmake (?:it|that|them|the [a-z]{3,12}) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)"
+                    r"|\bmake (?!an? |me |us |it |up )[a-z]{2,16}(?: [a-z]{2,16})? \d[\d,.]*(?: [a-z]{1,10})?\W*$")
 # "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
 _ONLY_AMOUNT = lazy(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|그거|그건|그것은?|이거|이건|저거|oh|ok|okay|no|sorry|actually|then|make it|that)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
                           r"(?:[가-힣]{1,3}?|%|[a-z]+)(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:할게요?|해 ?(?:줘|주세요)|부탁[가-힣]*|please))?\W*$")
@@ -112,13 +113,18 @@ def jobs(skills: Iterable[Skill], state: State) -> List[Skill]:
 
 def named(text: str, among: Sequence[Skill], state: State) -> List[Skill]:
     """The jobs `text` calls by name: one of their request words, or a word only their title has."""
+    return [s for s, _ in called(text, [(s, state) for s in among])]
+
+
+def called(text: str, among: Sequence[Tuple[Skill, State]]) -> List[Tuple[Skill, State]]:
+    """`named`, of jobs that are each on a state of their own: some run on their branches, others are on main."""
     t = text.lower()
-    titles = {s.name: set(re.findall(r"[^\W_]{2,}", s.title_on("", state).lower())) for s in among}
+    titles = [set(re.findall(r"[^\W_]{2,}", s.title_on("", state).lower())) for s, state in among]
     out = []
-    for s in among:
-        others = set().union(*[w for n, w in titles.items() if n != s.name])
-        if s.owns(text) or any(_at(w, t) is not None for w in titles[s.name] - others):
-            out.append(s)
+    for i, (s, state) in enumerate(among):
+        others = set().union(*[w for k, w in enumerate(titles) if k != i and among[k][0].name != s.name])
+        if s.owns(text) or any(_at(w, t) is not None for w in titles[i] - others):
+            out.append((s, state))
     return out
 
 
@@ -243,6 +249,9 @@ def _reads(skill: Skill, text: str) -> Dict[str, object]:
     return {c.id: c.value for c in skill.interpret(text, "probe", State(), 0)}
 
 
+_ADDING = lazy(r"((?:추가|제외|삭제|제거|포함))\s?하고$")   # the order of a part, said as one of its own
+
+
 def split_jobs(text: str, skills: Sequence[Skill]) -> List[str]:
     """The message cut where the work of one skill ends and that of another begins, or [text].
 
@@ -273,7 +282,7 @@ def split_jobs(text: str, skills: Sequence[Skill]) -> List[str]:
             if cut is _COMMA and not all(_reads(s, p) for (s, _, _), p in zip(parts, out)):
                 continue
             _log.info("split into the work of %s", names)
-            return out
+            return [_ADDING.sub(lambda m: m.group(1) + "해줘", p) for p in out[:-1]] + out[-1:]
     return [text]
 
 

@@ -140,7 +140,7 @@ def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Opt
     old, new = (g["old"] or g.get("old2") or g.get("old3") or "").strip(), re.sub(r"\s*이름$", "", g["new"].strip())
     old = re.sub(r"\s*(?:항목|이름|의 이름)$", "", old)
     hits = [(j, i, x) for j in _about(old.lower(), jobs) for i, x in j.skill.items if x.lower() == old.lower()]
-    if not hits or hits[0][0].ref != "main":
+    if not hits:
         return None
     job, i, was = hits[0]
     say, skill = inquiry._Words(a.lang), job.skill
@@ -153,8 +153,12 @@ def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Opt
             if re.fullmatch(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link|\.own|\.rule\d+(?:x\d+)?)?", c.id) and c.label.startswith(was):
                 c.label = new + c.label[len(was):]
     _log.info("req.%d renames item %d of %s", n, i, skill.name)
-    return notes.keep(a, text, n, "name", say(f"‘{was}’ 이름을 ‘{new}’{i18n.josa(new, '으로/로')[len(new):]} 바꿨습니다. 값은 그대로입니다.", f"I renamed “{was}” to “{new}”. Its values are the same."),
-                      [Claim(head.id, CONSTRAINT, ", ".join(new if k == i else x for k, x in skill.items), label=head.label, source_ref=head.source_ref)], rewrite=rewrite, snap=True)
+    task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
+    said = say(f"‘{was}’ 이름을 ‘{new}’{i18n.josa(new, '으로/로')[len(new):]} 바꿨습니다. 값은 그대로입니다.", f"I renamed “{was}” to “{new}”. Its values are the same.")
+    renamed = [Claim(head.id, CONSTRAINT, ", ".join(new if k == i else x for k, x in skill.items), label=head.label, source_ref=head.source_ref)]
+    if task is not None:
+        return notes.on_branch(a, task, text, n, "name", said, renamed, rewrite)
+    return notes.keep(a, text, n, "name", said, renamed, rewrite=rewrite, snap=True)
 
 
 def _others(a: "Agent", t: str, text: str, jobs: Sequence["inquiry.Job"]) -> bool:
@@ -328,6 +332,19 @@ def _about(t: str, jobs: Sequence["inquiry.Job"]) -> List["inquiry.Job"]:
     jobs = sorted(jobs, key=lambda j: -int(j.skill.name[4:]))
     named = [j for j in jobs if j.skill.owns(t)] or [j for j in jobs if any(settled._at(x.lower(), t) for _, x in j.skill.items)]
     return named or list(jobs)
+
+
+def of_item(a: "Agent", t: str) -> bool:
+    """Whether `t` ("cancel the taxi") is said of one item of a list there is, and not of the list."""
+    if not a.offline:
+        return False
+    held = [j.skill for j in a._jobs() if isinstance(j.skill, lists.ListSkill)]
+    if any(s.owns(t) for s in held):
+        return False
+    for name in (x.lower() for s in held if len(s.items) > 1 for _, x in s.items):
+        if any(settled._at(y, t) for y in (name, lists._singular(name))) if name.isascii() else re.search(rf"(?<![가-힣]){re.escape(name)}(?=\s|은|는|이|가|을|를|도|만|값|비|$)", t):
+            return True
+    return False
 
 
 # --- the list itself ---------------------------------------------------------------------------------------------------------------

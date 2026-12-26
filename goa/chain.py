@@ -67,6 +67,7 @@ class Plan(NamedTuple):
     asks: str         # the whole question asked again, when it is no step
     values: List[Tuple[Fraction, str]]
     work: bool        # the last answer was about the work there is
+    of: str = ""      # "work" when the value came from it, however many steps ago
 
 
 # --- what an answer is worth ------------------------------------------------------------------------------------------------------
@@ -90,8 +91,8 @@ def worth(said: str) -> str:
     return " | ".join(dict.fromkeys(found[:8]))
 
 
-def tell(a: "Agent", text: str, n: int, said: str, asks: str = "", value: str = "") -> List["Answer"]:
-    """A sum as the answer, with what a follow-up needs to go on from it."""
+def tell(a: "Agent", text: str, n: int, said: str, asks: str = "", value: str = "", of: str = "") -> List["Answer"]:
+    """A sum as the answer, with what a follow-up needs to go on from it; `of` says that it began with a value of the work there is."""
     asked = " ".join((asks or str(text)).split())
     exact = calculator.last_value()
     shown = value or worth(said)
@@ -99,7 +100,7 @@ def tell(a: "Agent", text: str, n: int, said: str, asks: str = "", value: str = 
         head, _, unit = shown.partition(" ")
         if abs(Fraction(head) - exact) < Fraction(1, 100):
             shown = f"{exact} {unit}".strip()
-    return notes.tell(a, text, n, "sum", said, "main", **{k: v for k, v in {"Asks": asked if len(asked) <= MAX_ASKED else "", "Worth": shown[:200]}.items() if v})
+    return notes.tell(a, text, n, "sum", said, "main", **{k: v for k, v in {"Asks": asked if len(asked) <= MAX_ASKED else "", "Worth": shown[:200], "Of": of}.items() if v})
 
 
 def _values(kept: str) -> List[Tuple[Fraction, str]]:
@@ -248,22 +249,22 @@ def read(a: "Agent", text: str) -> Optional[Plan]:
     """How `text` goes on from the last answer, or None when it does not."""
     if len(text) > MAX_CHARS or "\n" in text or getattr(a._now, "chained", False):
         return None
-    last = notes.last(a)
+    sha, last = next(iter(notes.replies(a)), ("", {}))
     kind = last.get("Inquiry", "")
     if not kind or kind in ("which", "unsure", "keep", "undo", "redo", "what-if") or any(last.get(k) for k in ("Unclear", "Waits", "Holds", "Clarify")):
         return None
     t = numerals.plain(" ".join(re.sub(r"(?<![\d가-힣])(만|천)(?=\s?원)", r"1\1", text.lower()).split()))
     work = kind != "sum" or not last.get("Asks")
     try:
-        asked = last.get("Asks") or " ".join(a.repo.show("answers", "user.txt").split())
-        values = _values(last.get("Worth") or (worth(a.repo.show("answers", "answer.txt")) if work else ""))
+        asked = last.get("Asks") or " ".join(a.repo.show(sha, "user.txt").split())
+        values = _values(last.get("Worth") or (worth(a.repo.show(sha, "answer.txt")) if work else ""))
     except RuntimeError:
         return None
     if a._jobs() and not re.match(_LEAD + _REF, t) and settled.owners(a.skills, text):
         return None   # it names a value of the work there is
     step = _step(t, values[0][1] if values else "")
     if step is not None and (step.points or not work):
-        return Plan(step, "", values, work) if values else None
+        return Plan(step, "", values, work, "work" if work else last.get("Of", "")) if values else None
     again = _changed(t, asked) if len(asked) <= MAX_ASKED else ""
     if not again or again == asked or work and not inquiry._asks(asked.lower()):
         return None
@@ -295,7 +296,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         how = got.step.how(_n(v)) if unit != "day" else ""
         _log.info("req.%d goes on from the last sum", n)
         kept = f"{datetime.date.fromordinal(int(end)).isoformat()} day" if unit == "day" else f"{end} {unit}".strip()
-        return tell(a, text, n, say(f"{said}입니다.{f' {how} = {_n(end)}' if how else ''}", f"That is {said}.{f' {how} = {_n(end)}' if how else ''}"), asks=f"{end.numerator if end.denominator == 1 else _n(end)}{unit if unit in ('원', '달러', '%') else ''}", value=kept)
+        return tell(a, text, n, say(f"{said}입니다.{f' {how} = {_n(end)}' if how else ''}", f"That is {said}.{f' {how} = {_n(end)}' if how else ''}"), asks=f"{end.numerator if end.denominator == 1 else _n(end)}{unit if unit in ('원', '달러', '%') else ''}", value=kept, of=got.of)
     _log.info("req.%d asks the last question again as %r", n, got.asks)
     if not got.work:
         for reader in (daily.answer, household.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer, sums.answer, plainsums.answer):

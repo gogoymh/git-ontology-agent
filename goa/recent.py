@@ -35,9 +35,20 @@ def _load() -> Dict[str, float]:
         return {}
 
 
+def _throwaway(repo: str) -> bool:
+    """Whether `repo` is in the temporary folder while the list is the user's own: scripts and checks open hundreds of
+    those, and each one would push a real conversation off the list. A list named by the environment takes any."""
+    if any(os.environ.get(k) for k in ("GOA_CONVERSATIONS", "GOA_CONFIG", "XDG_CONFIG_HOME")):
+        return False
+    return os.path.realpath(repo).startswith(os.path.join(os.path.realpath(tempfile.gettempdir()), ""))
+
+
 def remember(repo: str) -> None:
     """Note that `repo` was opened now. Never fails the caller: a list that cannot be written only loses a row."""
     repo = os.path.abspath(repo)
+    if _throwaway(repo):
+        _log.debug("conversation %s is in the temporary folder: not remembered", repo)
+        return
     seen = _load()
     seen[repo] = time.time()
     keep = dict(sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:KEEP])

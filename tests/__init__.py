@@ -28,6 +28,10 @@ if os.uname().sysname == "Darwin" if hasattr(os, "uname") else False:
         if _git and os.path.isfile(_git):
             os.environ["PATH"] = os.path.dirname(_git) + os.pathsep + os.environ.get("PATH", "")
 
+# The conversations of the tests are thrown away, so nothing waits for the disk to hold them: about 20,000 fsyncs a
+# heavy module, a tenth of its CPU. That goa asks for them, and before a branch moves, is in tests/test_repair.py.
+os.fsync = lambda fd: None
+
 # Deleting a test's folders (a conversation is hundreds of small files) took about a sixth of the suite's time,
 # all of it in the thread that runs the next test. A folder under the temp dir is renamed into a trash folder
 # instead (one rename: the path is gone at once, as before) and a background thread deletes it; anything else,

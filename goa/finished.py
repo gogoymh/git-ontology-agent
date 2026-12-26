@@ -10,7 +10,7 @@ import re
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from . import i18n, inquiry, log, notes, settled
-from .patterns import lazy
+from .patterns import later, lazy
 from .intake import Message, whole
 from .ontology import CONFIRMED, IN_PROGRESS, INVALID
 from .specskill import SpecSkill
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("finished")
+listing = later("listing")
 
 _STOP = lazy(r"취소|그만|중단|멈춰|철회|없던 ?(?:걸|일|것)|\b(?:cancel|stop|abort|drop|forget|call off)\b")
 _STOP_NOT = lazy(r"바꾼|바꿨|변경|수정|정정|방금|아까|직전|마지막|수수료|취소율|할인|부가세|세금|휴일|쉬는 ?날|서비스|\b(?:change|correction|last|fee|undo|discount|vat|tax|holiday)\b|\d")
@@ -44,21 +45,22 @@ def _unit(skill: Any, cid: str, value: Any, ko: bool) -> str:
     return str(item["unit"]) if item.get("unit") == "%" else "" if not ko else "개" if "개" in words else "원" if "원" in words else ""
 
 
-def _held(a: "Agent", text: str) -> List["inquiry.Job"]:
-    """The finished work `text` calls by name; none when it is also about work that is open or not there."""
-    main = a.repo.read_state("main")
-    busy = {t.skill.name for t in a.open_tasks()}
-    held = [s for s in settled.jobs(a.skills, main) if s.name not in busy and isinstance(s, SpecSkill)]
+def _held(a: "Agent", text: str, running: bool = False) -> List["inquiry.Job"]:
+    """The finished work `text` calls by name, and with `running` the work that still runs too; none when it is also about
+    other work, or work that is not there."""
+    jobs = [j for j in a._jobs() if isinstance(j.skill, SpecSkill) and (running or j.ref == "main")]
+    held = [j.skill for j in jobs]
     own = settled.owners(a.skills, text)
     own = [s for s in own if s.name in {h.name for h in held}] or own   # a quote of several items is called "견적" too
     if any(s.name not in {h.name for h in held} for s in own) or any(settled.another(text, s) for s in own):
         return []
-    named = settled.named(text, held, main) if held else []
-    if not named and not own and len(held) == 1 and not a.open_tasks() and re.search(r"(?:^|\s)(?:이거|이것|그거|이 ?결과|이 ?내용|결과|this|it|the result)", text.lower()):
+    named = [s for s, _ in settled.called(text, [(j.skill, j.state) for j in jobs])]
+    alone = running or not a.open_tasks()
+    if not named and not own and len(held) == 1 and alone and re.search(r"(?:^|\s)(?:이거|이것|그거|이 ?결과|이 ?내용|결과|this|it|the result)", text.lower()):
         named = held
-    if not named and not own and held and not a.open_tasks() and _HAND.search(text.lower()):   # what was done last
-        named = sorted(held, key=lambda s: max((notes.request_of(c.from_) for c in main if s.names(c.id)), default=0))[-1:]
-    return [inquiry.Job(s, main, "main") for s in named]
+    if not named and not own and held and alone and _HAND.search(text.lower()):   # what was done last
+        named = [j.skill for j in sorted(jobs, key=lambda j: max((notes.request_of(c.from_) for c in j.state if j.skill.names(c.id)), default=0))[-1:]]
+    return [j for s in named for j in jobs if j.skill is s]
 
 
 def _values(job: "inquiry.Job", say: "inquiry._Words") -> Tuple[List[str], List[str]]:
@@ -86,6 +88,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return None
     say = inquiry._Words(a.lang)
     if _STOP.search(t) and not _STOP_NOT.search(t):
+        if listing.of_item(a, t):
+            return None
         kind = "stop"
     elif _WRITE.search(t) and not re.search(r"\d", t):
         kind = "write"
@@ -93,7 +97,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         kind = "check"
     else:
         return None
-    jobs = _held(a, text)
+    jobs = _held(a, text, kind != "stop")
     if not jobs:
         return None
     if kind != "stop" and inquiry._spoken(t, jobs[0].skill, jobs[0].state) and kind == "check":
@@ -112,9 +116,11 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             until = say(" 유효 기간은 말씀하신 적이 없어 정해져 있지 않습니다.", " No expiry date was ever given for it.") if re.search(r"유효|valid", t) else ""
             out.append(f"{title}: {verdict}{until}\n" + say("조건: ", "Conditions: ") + ", ".join(given) + "\n" + say("결과: ", "Results: ") + ", ".join(got))
         else:
+            if job.ref != "main":   # before the text, not in it: the text is copied as it is
+                out.append(say(*inquiry._OPEN_NOW))
             out.append(say(f"{title} 문구입니다. 그대로 복사해 쓰세요.\n\n안녕하세요.\n요청하신 {title} 내용을 보내 드립니다.\n\n", f"Here is the text for the {title}, ready to copy.\n\nHello,\n\nHere is the {title} you asked for.\n\n")
                        + "\n".join(f"- {x}" for x in [*given, *got]) + say("\n\n확인하시고 궁금한 점은 회신해 주세요.\n감사합니다.", "\n\nPlease reply if you have any questions.\n\nBest regards,"))
-    return notes.tell(a, text, n, kind, "\n\n".join(out))
+    return notes.tell(a, text, n, kind, "\n\n".join(out), jobs[0].ref)
 
 
 # --- a change without a value ------------------------------------------------------------------------------------------------

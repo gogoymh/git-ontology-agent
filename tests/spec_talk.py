@@ -3,6 +3,7 @@
 The specs are read from goa/specs, so a new one is covered without touching a test."""
 import json
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -35,6 +36,21 @@ class Talk:
         self.agent = Agent(self.path, lang=lang)
         for m in messages:
             self.say(m)
+
+    def packed(self):
+        """The same conversation in one file instead of a hundred, to be copied many times with `again`."""
+        subprocess.run(["git", "-C", self.path, "repack", "-adq"], check=True, capture_output=True)
+        return self
+
+    def again(self, case):
+        """Another conversation that has come as far as this one, opened from a copy of its folder."""
+        copy = object.__new__(Talk)
+        folder = tempfile.mkdtemp(prefix="goa-talk-")
+        case.addCleanup(shutil.rmtree, folder, True)
+        copy.path, copy.lang = folder + "/c", self.lang
+        shutil.copytree(self.path, copy.path)
+        copy.agent = Agent(copy.path, lang=self.lang)
+        return copy
 
     def submit(self, text):
         return " ".join(a.text for a in self.agent.submit(text))

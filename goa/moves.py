@@ -56,6 +56,25 @@ _LEADS = lazy(r"^\W*(?:(?:그리고|아|음|참|오늘|어제|방금|아까|지�
 _ASKED_LEFT = lazy(r"(?:얼마|몇|뭐)[가-힣 ]{0,8}(?:남|있|야|돼|되)|\b(?:how many|how much|what)\b[a-z ]*\b(?:left|now|remain\w*)\b")
 
 
+_HAPPENED = lazy(rf"^\W*\d[\d,]*\s?{_COUNTS}?\s*(?:이|가|은|는|을|를|정도)?\s*(?:더\s*|또\s*)?(?:불량|하자|파손|반품|분실|팔았|팔렸|판매했|나갔|출고했|깨졌|망가졌|잃어버렸|상했)[가-힣 ]{{0,8}}\W*$"
+                  r"|^\W*(?:we |i )?(?:sold|lost|broke|shipped) \d[\d,]*(?: more)?(?: units?| pieces?| of them)?\W*$|^\W*\d[\d,]*(?: units?| pieces?| of them)? (?:were|was|are|is|came back|got) (?:defective|broken|damaged|sold|lost|returned|missing|faulty)\W*$")
+
+
+def happened(text: str) -> bool:
+    """Whether `text` ("3개 불량 났어") tells how many went, which is no new value of work that counts nothing in stock."""
+    return len(text) <= 80 and bool(_HAPPENED.search(text.lower()))
+
+
+def untold(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """The answer to that beside work that counts nothing in stock: a quantity of the quote is not how many were sold."""
+    jobs = [j for j in a._jobs() if j.skill.settled]
+    if not happened(text) or not jobs or any(j.skill.owns(text) for j in jobs):
+        return None
+    say = inquiry._Words(a.lang)
+    return notes.tell(a, text, n, "talk", say(f"‘{text.strip()}’라고 하신 것은 지금 업무의 값이 아니라서 반영하지 않았습니다. 수량을 고치려면 바꿀 값을 ‘수량 …개로 바꿔줘’처럼 말씀해 주세요.",
+                                              f"“{text.strip()}” is no value of the work there is, so I changed nothing. To change a quantity, say the new one: “change the quantity to …”."))
+
+
 class Move(NamedTuple):
     item: int          # the place of the item in the names asked about; -1 for one that is not there
     by: Any            # a number, or ALL or HALF of what there is

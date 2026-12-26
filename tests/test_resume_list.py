@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from goa import recent
 
@@ -107,6 +108,19 @@ class ResumeList(unittest.TestCase):
         recent.remember(os.path.join(self.tmp, "x"))
         with open(recent.path()) as f:
             self.assertEqual(list(json.load(f)), [os.path.join(self.tmp, "x")])
+
+
+class TheUsersOwnList(unittest.TestCase):
+    def test_a_conversation_in_the_temporary_folder_is_not_put_on_it(self):
+        """Checks strip GOA_* and run `goa ask` in the temp folder; 200 of those once pushed every real conversation off the list."""
+        with tempfile.TemporaryDirectory(prefix="goa-own-list-") as home:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GOA_") and k != "XDG_CONFIG_HOME"}
+            with mock.patch.dict(os.environ, {**env, "HOME": home, "USERPROFILE": home}, clear=True):
+                recent.remember(os.path.join(tempfile.gettempdir(), "goa-check", "c"))
+                self.assertFalse(os.path.exists(recent.path()))
+                recent.remember(os.path.join(os.path.dirname(os.path.realpath(tempfile.gettempdir())), "work", "c"))
+                self.assertTrue(recent.path().startswith(home))
+                self.assertEqual(len(recent._load()), 1)
 
 
 if __name__ == "__main__":
