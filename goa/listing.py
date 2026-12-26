@@ -404,6 +404,8 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
     kind, new, unclear = skill.kind, [], []
     for part in lists._PART.split(said):
         x = lists.item(strip(part or ""), kind)
+        if x is None and kind == lists.SPLIT and part and not re.search(r"\d", said):
+            x = item_in(part, skill)   # someone who paid nothing
         if x is None:
             if strip(part or ""):
                 return None
