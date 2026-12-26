@@ -4,7 +4,7 @@
   "yields": ["퇴직금", "severance", "임대 수익률"],
   "triggers": ["payslip", "payroll", "급여", "월급"],
   "inputs": [
-    {"id": "payroll.base", "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "type": "Constraint", "label": {"en": "base pay", "ko": "기본급"}, "default": 3000000, "parse": "number", "keywords": ["base pay", "base", "won", "기본급", "원"], "min": 0, "max": 10000000000},
+    {"id": "payroll.base", "short": [50, 100000], "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "type": "Constraint", "label": {"en": "base pay", "ko": "기본급"}, "default": 3000000, "parse": "number", "keywords": ["base pay", "base", "won", "기본급", "원"], "min": 0, "max": 10000000000},
     {"id": "payroll.overtime", "type": "Constraint", "label": {"en": "overtime hours", "ko": "연장 근무 시간"}, "default": 0, "parse": "number", "keywords": ["overtime hours", "overtime", "hours", "시간"], "min": 0, "max": 300},
     {"id": "payroll.tax", "unit": "%", "type": "Constraint", "label": {"en": "income tax rate (%)", "ko": "소득세율(%)"}, "default": 3, "parse": "number", "keywords": ["tax", "%", "세율"], "min": 0, "max": 100},
     {"id": "payroll.bonus", "type": "Constraint", "label": {"en": "bonus", "ko": "보너스"}, "parse": "number", "keywords": ["bonus", "보너스", "상여금", "상여", "성과급"], "currency": "KRW", "min": 0, "max": 10000000000},

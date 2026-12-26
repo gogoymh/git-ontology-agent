@@ -143,7 +143,9 @@ def mark(message: str, jobs: List[Any]) -> Said:
     for m in _DAY.finditer(left):
         spots.append((*m.span(), NUM, Number(_DAY_WORDS[m.group()], "time", m.group(), False)))
         left = left[:m.start()] + "·" * (m.end() - m.start()) + left[m.end():]
-    for n in specskill._tokens(left):
+    every = specskill._tokens(left)
+    apart = [n for n, _ in specskill._raw_tokens(left)] if any(n.value is None for n in every) else []   # "10부터 50까지" is two numbers here
+    for n in [x for x in every if x.value is not None] + [x for x in apart if any(y.value is None and y.start <= x.start < y.end for y in every)]:
         if n.value is None or not free(n.start, n.end) or n.value != n.value:
             continue
         u = _UNIT.match(left, n.end)

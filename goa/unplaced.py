@@ -107,15 +107,18 @@ def _abroad(text: str, keeps: Callable[[str, bool], bool]) -> str:
         k = m.group("k") or m.group("k2") or ""
         if k.lower() == "k":
             n, k = i18n.number(float(n.replace(",", "")) * 1000), ""
-        return n + k + ("원" if ko else " won")
+        return n + k + ("원" if ko else " won") + (" " if m.group()[-1:].isspace() else "")
     return _ABROAD.sub(plain, text) + f" (통화 {CODES[names.pop()]})"
+
+
+_MAN_LEFT_OUT = lazy(r"(\d)억 ?(\d{2,4}|\d,\d{3})(?=\s|$)(?!\s?(?:원|만|천))")   # "대출 1억 5000 30년": 5,000 is of 만
 
 
 def prepare(text: str, lang: str, pays: Callable[[str, int], bool], keeps: Callable[[str, bool], bool] = lambda t, won: False) -> Prepared:
     """`text` as the readers after this take it, and what the answer has to say about it. `pays` tells whether
     the wage at a place of the message is of a payslip."""
     ko = i18n.template_lang(lang) == "ko"
-    out, notes = numerals.digits(text), []
+    out, notes = _MAN_LEFT_OUT.sub(r"\1억 \2만", numerals.digits(text)), []
     for said in numerals.dotted(text)[:3]:
         meant = said.replace(".", ",")
         notes.append(f"‘{said}’은 {meant}원으로 읽었습니다." if ko else f"I read “{said}” as {meant} won.")

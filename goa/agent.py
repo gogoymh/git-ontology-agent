@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -850,8 +850,10 @@ class Agent:
                 return aside if aside is not None else self._clarified(text)
             self._relink()
             if self.offline:
-                text = self._prepared(text)
+                text = self._not_that(self._prepared(text))
                 changed = edits.answer(self, text) if self.n else None
+                if changed is None and self.n:
+                    changed = confirm.answer(self, text)
                 if changed is not None:
                     return changed
                 text = phrased.full(self, text)
@@ -893,6 +895,16 @@ class Agent:
             _log.error("req.%d failed: %s", self.n, http.masked(str(e))[:300])
             self._tell_failed(e)
             raise
+
+    def _not_that(self, text: str) -> str:
+        """"구독 말고 손익분기점 알려줘: ..." without the work it says not to do, when another one owns the rest."""
+        m = re.match(r"\s*([^\d\s,.:]{1,12}(?: [^\d\s,.:]{1,8})?) (?:말고|아니고|아니라) (?=\S+)|\s*(?:not |don['’]?t want )(?:a |the )?([a-z ]{2,20}?)[,;] (?=[a-z])", text) if len(text) < 1000 else None
+        if m is None:
+            return text
+        left = settled.owners(self.skills, (m.group(1) or m.group(2)))
+        rest = text[m.end():]
+        kept = [s for s in settled.owners(self.skills, rest) if s not in left]
+        return Message(rest, whole(text), getattr(text, "redacted", False)) if kept and (left or ":" in rest) else text
 
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""

@@ -3,7 +3,7 @@
   "title": {"en": "Loan repayment", "ko": "대출 상환"},
   "triggers": ["loan", "mortgage", "대출"],
   "inputs": [
-    {"id": "loan.amount", "type": "Constraint", "label": {"en": "principal", "ko": "대출금"}, "default": 300000000, "parse": "number", "keywords": ["principal", "won", "대출금", "원"], "min": 0, "max": 1000000000000},
+    {"id": "loan.amount", "phrases": ["₩ (을)? (대출|빌리|빌려|빌릴)", "(대출|대출 원금) ₩", "(borrow|loan of) ₩"], "type": "Constraint", "label": {"en": "principal", "ko": "대출금"}, "default": 300000000, "parse": "number", "keywords": ["principal", "won", "대출금", "원"], "min": 0, "max": 1000000000000},
     {"id": "loan.rate", "unit": "%", "type": "Constraint", "label": {"en": "interest rate", "ko": "금리"}, "default": 4, "parse": "number", "keywords": ["interest rate", "interest", "percent", "%", "금리", "이율"], "min": 0, "max": 100},
     {"id": "loan.years", "convert": {"개월": [1, 12], "months": [1, 12], "month": [1, 12]}, "type": "Constraint", "label": {"en": "term", "ko": "상환 기간"}, "default": 30, "parse": "number", "keywords": ["years", "year", "년"], "min": 1, "max": 100}
   ],

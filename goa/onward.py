@@ -142,7 +142,12 @@ def _first(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["A
 
 def _checked(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Answer"]]:
     """Work it out again from its conditions alone, and show the sums."""
-    if not _CHECK.match(t) or len(t) > 60:
+    return checked(a, text, n, jobs) if _CHECK.match(t) and len(t) <= 60 else None
+
+
+def checked(a: "Agent", text: str, n: int, jobs: Any) -> Optional[List["Answer"]]:
+    """The sums of the newest work of `jobs`, worked out again from its inputs, and whether they came out the same."""
+    if not jobs:
         return None
     job, say = jobs[0], inquiry._Words(a.lang)
     skill, held = job.skill, inquiry._finish(job.skill, job.state.copy())

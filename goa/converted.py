@@ -57,7 +57,7 @@ def _phrase(text: str, far: bool = False) -> Any:
 
 def _is_money(n: Any, t: str) -> bool:
     """Whether a number can only be money: it says so, or is counted in 만 and nothing else."""
-    return bool(n.currency or re.match(r"\s?(?:원|won\b|krw\b)", t[n.end:]) or re.search(r"^₩|[천만억]$", t[n.start:n.end])
+    return bool(n.currency or type(n.value) is int and n.value >= 10 ** 6 and not re.match(r"\s?[%a-z]", t[n.end:]) or re.match(r"\s?(?:원|won\b|krw\b)", t[n.end:]) or re.search(r"^₩|[천만억]$", t[n.start:n.end])
                 and not re.match(r"\s?(?:%|[가-힣]?(?:개|명|건|시간|년|일)(?![가-힣]))", t[n.end:]))
 
 

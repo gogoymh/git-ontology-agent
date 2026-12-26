@@ -3,7 +3,7 @@
   "title": {"en": "Severance pay", "ko": "퇴직금"},
   "triggers": ["severance", "퇴직금"],
   "inputs": [
-    {"id": "severance.pay", "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "currency": "KRW", "type": "Constraint", "label": {"en": "monthly pay", "ko": "월급"}, "default": 3000000, "parse": "number", "keywords": ["monthly pay", "monthly salary", "pay", "월급", "월 급여", "월평균 임금", "평균 임금"], "min": 0, "max": 10000000000000},
+    {"id": "severance.pay", "short": [50, 100000], "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "currency": "KRW", "type": "Constraint", "label": {"en": "monthly pay", "ko": "월급"}, "default": 3000000, "parse": "number", "keywords": ["monthly pay", "monthly salary", "pay", "월급", "월 급여", "월평균 임금", "평균 임금"], "min": 0, "max": 10000000000000},
     {"id": "severance.years", "ways": ["service"], "type": "Constraint", "label": {"en": "years of service", "ko": "근속 연수"}, "default": 3, "parse": "number", "keywords": ["years of service", "of service", "years", "근속 연수", "근속", "근무 기간", "년"], "min": 0, "max": 60, "convert": {"개월": [1, 12], "months": [1, 12]}}
   ],
   "claims": [

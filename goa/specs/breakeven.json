@@ -3,8 +3,8 @@
   "title": {"en": "Subscription break-even", "ko": "구독 손익분기"},
   "triggers": ["break-even", "breakeven", "break even", "손익분기"],
   "inputs": [
-    {"id": "breakeven.price", "phrases": ["(월|구독료|매달|한 달에) #", "# (a|per) month"], "type": "Constraint", "label": {"en": "subscription price", "ko": "구독료"}, "default": 9900, "parse": "number", "keywords": ["price", "won", "구독료", "원"], "min": 0, "max": 1000000000},
-    {"id": "breakeven.cost", "phrases": ["(건당|인당|명당|구독자당) (원가|비용|변동비)? #"], "type": "Constraint", "label": {"en": "cost per subscriber", "ko": "구독자당 비용"}, "default": 2900, "parse": "number", "keywords": ["cost", "변동비"], "min": 0, "max": 1000000000, "currency": "KRW"},
+    {"id": "breakeven.price", "phrases": ["(월|구독료|매달|한 달에) #", "# (a|per) month"], "type": "Constraint", "label": {"en": "subscription price", "ko": "구독료"}, "default": 9900, "parse": "number", "keywords": ["price", "won", "구독료", "판매가", "판매 가격", "판가", "원"], "min": 0, "max": 1000000000},
+    {"id": "breakeven.cost", "phrases": ["(건당|인당|명당|구독자당) (원가|비용|변동비)? #"], "type": "Constraint", "label": {"en": "cost per subscriber", "ko": "구독자당 비용"}, "default": 2900, "parse": "number", "keywords": ["cost", "변동비", "원가", "unit cost"], "min": 0, "max": 1000000000, "currency": "KRW"},
     {"id": "breakeven.fixed", "phrases": ["(서버비|서버 비용|임대료|인건비|운영비|고정비) (월|매달|한 달에)? #"], "type": "Constraint", "label": {"en": "fixed costs", "ko": "고정비"}, "default": 7000000, "parse": "number", "keywords": ["fixed costs", "fixed", "고정비"], "min": 0, "max": 1000000000000, "currency": "KRW"}
   ],
   "claims": [

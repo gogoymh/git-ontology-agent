@@ -28,7 +28,7 @@ _log = log.get("edits")
 MAX_ORDERS = 12
 
 _J = r"(?:은|는|이|가|을|를|도|만|의|에|에서|에는|에도)?"
-_END = r"(?=[\s,.!~]|$)"
+_END = r"(?=[\s,.!]|~+(?:\s|$)|$)"
 _GIVE = r"(?:\s?(?:줘요?|주세요|주시겠어요\?*|주실래요\?*|줄래요?\?*|줄 ?수 ?있(?:어요?|나요|을까요)\?*|주고|주시고|둬|놔))?"
 _FIN = _GIVE + r"(?:고요?|자|요|어요?|습니다|다|서|는데|며|면서|라|야|게요?|네요?|대요?|되)?"
 _SET = r"(?:바꿔|바꾸|바뀌었|바뀌|변경 ?(?:해|하|됐|할)|수정 ?(?:해|하|할)|고쳐|고치|정정 ?(?:해|하|할)|맞춰|맞추|넣어|넣|적용 ?(?:해|하)|잡아|잡|설정 ?(?:해|하)|부탁 ?(?:해|드려|합니)|됐|되었|해|하|할)"
@@ -43,7 +43,7 @@ _THE = r"(?:the |a |an |my |our |its |their )?"
 _EN_SET = r"(?:(?:set|change|make|update|put|move|adjust|bump|raise|increase|lower|reduce|drop|cut) )?"
 _EN_NOW = r"(?: (?:each|now|instead|please|a piece|apiece|units?))?"
 
-_BETWEEN = lazy(r"(?:[\s,.!~;]|그리고|또한?(?=\s)|및(?=\s)|이고(?=[\s,])|하고(?=\s)|\band\b|\bthen\b|\balso\b|\bplease\b|\bcan you\b|\bcould you\b|\bi want to\b|(?:좀|그럼|이제|다시|혹시)(?=\s))+", re.IGNORECASE)
+_BETWEEN = lazy(r"(?:[\s,.!;]|~+(?=\s|$)|그리고|또한?(?=\s)|및(?=\s)|이고(?=[\s,])|하고(?=\s)|\band\b|\bthen\b|\balso\b|\bplease\b|\bcan you\b|\bcould you\b|\bi want to\b|(?:좀|그럼|이제|다시|혹시)(?=\s))+", re.IGNORECASE)
 
 
 class _Work:
@@ -199,6 +199,8 @@ class _Reader:
                 return False
             spot = _Spot(spot.work, cid)
             now = spot.work.now(cid)
+        if n is not None and not n.unit:
+            n = n._replace(value=spot.work.skill.in_full(spot.cid, n.value, n.word))
         up, down = g.get("up"), g.get("down")
         if (up or down) and not g.get("to"):   # by that much
             if now is None or now == 0 and up:
@@ -460,7 +462,7 @@ class _Reader:
     def own(self, rest: str) -> bool:
         """Whether what is left is a request of its own: new work, a limit, or a fact to keep."""
         held = {j.skill.name for j in self.said.jobs}
-        if limits.states(rest) or limits._TELL_ME.search(rest.lower()) or all(facts.told(rest)):
+        if limits.states(rest) or limits._TELL_ME.search(rest.lower()) or all(facts.told(rest)) and not self.a.open_tasks():
             return True
         new = [s for s in settled.owners(self.a.skills, rest) if s.name not in held]
         if len(new) != 1 or not hasattr(new[0], "unread"):
@@ -581,6 +583,11 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
         return None
     from . import listask, listing, onward
     out: List["Answer"] = []
+    if r.rest and all(facts.told(r.rest)):   # what is no part of any work is kept before the work begins again
+        a.n += 1
+        a._incoming = (f"req.{a.n}", r.rest)
+        out += facts.answer(a, Message(r.rest, whole(text)), a.n) or []
+        r.rest = "" if out else r.rest
     notices, a._notices = a._notices, []
     works = [w for w in r.works.values() if w.claims or w.items is not None or w.asks]
     for k, w in enumerate(sorted(works, key=lambda x: x.at)):

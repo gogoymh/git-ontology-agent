@@ -180,10 +180,37 @@ def _several(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words")
     return notes.keep(a, text, n, "facts", say(f"기억해 두겠습니다: {rows}.", f"I'll remember: {rows}."), claims)
 
 
+_BOOK = lazy(r"^\W*(?P<when>[^?？]*?)\s*(?P<what>(?:(?<!\S)(?!오늘|내일|모레|\S*(?:에|시|일|때) )[가-힣]{1,8} )?(?:회의|미팅|약속|면담|상담))(?: ?일정)?(?:을|를|이|가|은|는)?\s*(?:하나 ?|좀 ?)?(?:(?:잡아|예약 ?해?|만들어|추가 ?해?|넣어)\s?(?:줘|주세요|줄래|둬)|있어요?|잡혔어|잡았어)\s*(?P<after>[^?？]*?)\W*$"
+             r"|^\W*(?:please |can you )?(?:book|schedule|set up|arrange) (?:a |an |the )?(?P<en>(?:[a-z]+ )?(?:meeting|call|appointment))(?: (?:for|on|at) )?(?P<en_when>[^?]*?)\W*$", re.IGNORECASE)
+_WHEN = lazy(r"\d\s?(?:시|월|일|분|am|pm|:\d)|오늘|내일|모레|[월화수목금토일]요일|\b(?:today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.IGNORECASE)
+
+
+def _booked(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """"회의 일정 잡아줘", "내일 3시에 회의 있어": kept as what was said, or asked for when no time was."""
+    m = _BOOK.match(text) if len(text) <= 80 else None
+    if not m or re.search(r"[,:](?!\d)", text):
+        return None
+    what = (m.group("what") or m.group("en")).strip()
+    when = " ".join(x.strip() for x in (m.group("when"), m.group("after"), m.group("en_when")) if x and x.strip())
+    when = re.sub(r"(?:에|으로|로|부터)$", "", when)
+    if when and not _WHEN.search(when) or not when and re.search(r"있|잡혔|잡았", text):
+        return None
+    if not when:
+        return notes.tell(a, text, n, "facts", say(f"{i18n.josa(what, '을/를')} 언제로 잡을까요? ‘{i18n.josa(what, '은/는')} 내일 오전 10시야’처럼 날짜와 시각을 알려 주시면 기억하겠습니다. 달력 앱과는 연결되어 있지 않습니다.",
+                                                   f"When should the {what} be? Say it like “the {what} is tomorrow at 10 am” and I'll remember it. I am not connected to a calendar app."))
+    old = _find(state, what)
+    old = old if old is not None and _key(old.label) == _key(what) else None
+    return notes.keep(a, text, n, "facts", say(f"기억해 두겠습니다. {i18n.josa(what, '은/는')} {when}입니다. 달력 앱과는 연결되어 있지 않습니다.", f"I'll remember that the {what} is {when}. I am not connected to a calendar app."),
+                      [Claim(old.id if old else f"{PREFIX}{n}", ASSUMPTION, when, label=what)])
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     state, t = a.repo.read_state("main"), text.lower()
     say = inquiry._Words(a.lang)
     got = tally.answer(a, text, n, state, say) if notes.kept(state, PREFIX) else None
+    if got is not None:
+        return got
+    got = _booked(a, text, n, state, say)
     if got is not None:
         return got
     got = _changes(a, text, n, state, say)
