@@ -890,7 +890,7 @@ class Agent:
                     self._relink()   # what the part before it made, or named, is there for this one
                 self._now.sure = sure
                 try:
-                    answers.extend(self._handled(clause))
+                    answers.extend(self.offline and self._jobs() and edits.answer(self, clause) or self._handled(clause))
                 except taking.Pass:
                     if not i:
                         raise   # nothing was written: the model takes the whole message
@@ -1012,7 +1012,7 @@ class Agent:
         out = [j for t in tasks for j in inquiry.running(t.skill, held[t.branch][1], t.branch, self.skills, main)]
         for k, j in enumerate(out):   # a link to work that runs too is answered with what that work comes to now
             if links.awaited(j.skill, j.state):
-                lent = links.lent(j.skill, held[j.ref][1], [x.state for x in out if x is not j] + [main])
+                lent = links.lent(j.skill, held[j.ref][1], [x.state for x in out if x is not j] + [main], [trips.source(self, t) for t in self.open_tasks()])
                 out[k] = inquiry.running(j.skill.on(lent), lent, j.ref, self.skills, main)[0]
         busy = {j.skill.name for j in out}
         return out + [inquiry.Job(s, main, "main") for s in settled.jobs(self.skills, main) if s.name not in busy]
@@ -1177,6 +1177,8 @@ class Agent:
             if inquiry.undo_asked(text) or edits.taken_back(self, text) is not None:
                 return self._undo(text, n)
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
+            if answered is None and self._jobs():
+                answered = opening.again(self, text, n)
             if answered is not None:
                 return answered
         if not open_ and self._side == "goa":
@@ -1189,6 +1191,9 @@ class Agent:
             return self._begin(text, n, independent=self._busy_elsewhere())
         if isinstance(text, apart.Piece):   # cut from one message: beside the pieces before it, never more of one
             _log.info("%s is a piece of work of its own beside %s", req, [t.branch for t in open_])
+            return self._begin(text, n, independent=True)
+        if self.offline and opening.anew(text, self.skills, open_):
+            _log.info("%s asks for one more piece of the work that runs", req)
             return self._begin(text, n, independent=True)
         target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
         if self._side == "goa" and not getattr(self._now, "sure", False) and self._not_ours(text, open_, rel, probed):
@@ -2446,6 +2451,9 @@ class Agent:
         if isinstance(target.skill, SpecSkill) and rules.live(state):
             self._notices += rules.turned(target.skill, state, held, inquiry._Words(self.lang))
         target.skill = target.skill.on(state)  # an item that came or went changes what the work is made of
+        for cid in target.skill._items if undo is not None and isinstance(target.skill, lists.ListSkill) else ():
+            if state.get(cid) is not None:
+                state.get(cid).label = target.skill.label(cid)   # an item that has its old name again
         invalid += [c.id for c in state if c.status == INVALID and c.id not in before and c.id not in invalid]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]

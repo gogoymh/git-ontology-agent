@@ -194,7 +194,7 @@ _KINDS = ((r"교통비|교통|transport(?:ation)?|travel", r"택시|버스|지�
 _OF_KIND = lazy(r"^\W*(?:how much (?:did i spend|was spent|is|was) (?:on |for )?)?(?P<w>[가-힣]{2,4}?|[a-z]{4,14})(?:는|은|로|에|만)?\s*(?:(?:총|모두|다 ?해서|합치면|합해서)\s*)*(?:얼마[가-힣 ]{0,10}|in total)?\W*$")
 _A_DAY = lazy(r"(?:하루\s*(?:평균|에 ?평균)|일 ?평균|평균\s*하루)|\b(?:a|per|average) day\b")
 _OVER_DAYS = lazy(r"(?P<d>\d{1,3})\s?일(?:치|간|동안)?|\b(?P<d2>\d{1,3}) days\b")
-_REFUND = lazy(r"^\W*(?P<w>[가-힣A-Za-z][가-힣A-Za-z ]{0,14}?)(?:값|비|비용)?(?:은|는|이|가)?\s*(?:전부\s*|다\s*)?(?:환불(?:받|됐|했)|취소(?:됐|했|돼서)|돌려받)[가-힣 ]{0,8}\W*$|^\W*(?:the )?(?P<w2>[a-z ]{2,16}?) (?:was|were|got) (?:fully )?refunded\W*$|^\W*i got (?:a )?refund(?:ed)? (?:for|on) the (?P<w3>[a-z ]{2,16}?)\W*$")
+_REFUND = lazy(r"^\W*(?P<w>[가-힣A-Za-z][가-힣A-Za-z ]{0,14}?)(?:값|비|비용)?(?:은|는|이|가)?\s*(?:전부\s*|다\s*)?(?:환불(?:받|됐|했)|취소(?:됐|했|돼서)|돌려받)[가-힣 ]{0,8}\W*$|^\W*(?:the )?(?P<w2>[a-z ]{2,16}?) (?:was|were|got) (?:fully )?refunded\W*$|^\W*i got (?:a )?refund(?:ed)? (?:for|on) the (?P<w3>[a-z ]{2,16}?)\W*$|^\W*(?:i|we) (?:got|had) the (?P<w4>[a-z ]{2,16}?) (?:fully )?refunded\W*$|^\W*(?:i|we) got (?:the |my )?money back (?:for|on) the (?P<w5>[a-z ]{2,16}?)\W*$")
 _HALF = lazy(r"^\W*(?P<w>[가-힣][가-힣 ]{0,12}?)(?:값|비|비용)?(?:은|는|의)?\s*(?:절반|반)(?:은|을|는)?\s*[가-힣]{1,6}(?:이|가)\s*(?:냈|부담|계산했|내기로|줬)[가-힣 ]{0,8}\W*$|^\W*(?P<who>[a-z]{2,12}) paid (?:for )?half (?:of )?(?:the )?(?P<w2>[a-z ]{2,16}?)\W*$")
 _SHARED = lazy(r"^\W*(?P<w>[가-힣][가-힣 ]{0,12}?)(?:값|비|비용)?(?:은|는|을|를)?\s*(?P<k>둘|셋|넷|다섯|두 ?명|세 ?명|네 ?명|\d{1,2} ?명)(?:이서|이|으로)?\s*(?:똑같이\s*)?(?:나눠|나누어|갈라|더치)\s*(?:서\s*)?(?:냈|내기로|계산|부담|페이)[가-힣 ]{0,8}\W*$|^\W*(?:the )?(?P<w2>[a-z ]{2,16}?) was split (?:between|among|by) (?P<k2>two|three|four|five|\d{1,2})(?: (?:of us|people|ways))?\W*$|^\W*(?:we )?split (?:the )?(?P<w3>[a-z ]{2,16}?) (?:between |among )?(?P<k3>two|three|four|five|\d{1,2}) ways\W*$")
 _NO_BIGGEST = lazy(r"(?:가장|제일)\s*(?:큰|비싼|많이 ?쓴)\s*(?:거|것|항목|지출)?(?:을|를|만)?\s*(?:빼|제외하|말고)[가-힣]{0,3}\s*(?:면\s*)?(?:얼마|합계|총|모두)|\bwithout the (?:biggest|largest|most expensive)\b")
@@ -237,7 +237,7 @@ def _spend(a: "Agent", t: str) -> Got:
     for pattern in (_REFUND, _HALF, _SHARED):
         m = pattern.match(t)
         g = m.groupdict() if m else {}
-        hit = _item(items, g.get("w") or g.get("w2") or g.get("w3") or "") if m else None
+        hit = _item(items, g.get("w") or g.get("w2") or g.get("w3") or g.get("w4") or g.get("w5") or "") if m else None
         if hit is None:
             continue
         k = 0 if pattern is _REFUND else 2 if pattern is _HALF else _days((g.get("k") or g.get("k2") or g.get("k3") or "").replace("명", "").strip())

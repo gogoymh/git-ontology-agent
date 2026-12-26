@@ -112,7 +112,7 @@ class Said(NamedTuple):
 
 _TAX = lazy(r"(?<![가-힣])(?:세금|부가세액?|부가 ?가치세액?|vat)(?![가-힣]*\s*(?:율|몇 ?(?:%|퍼센트|프로)))|\b(?:tax|vat)\b(?! rate)")   # what a person calls the amount
 _TAX_NAME = lazy(r"세액|원천징수액|\btax (?:amount|withheld)\b")
-_TOTAL = lazy(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total)\b")
+_TOTAL = lazy(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total|sum)\b")
 _TOTAL_NAME = lazy(r"^합계|총액$|\btotal$")
 
 

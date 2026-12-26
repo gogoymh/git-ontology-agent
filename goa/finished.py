@@ -10,7 +10,7 @@ import re
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from . import i18n, inquiry, log, notes, settled
-from .patterns import lazy
+from .patterns import later, lazy
 from .intake import Message, whole
 from .ontology import CONFIRMED, IN_PROGRESS, INVALID
 from .specskill import SpecSkill
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("finished")
+listing = later("listing")
 
 _STOP = lazy(r"취소|그만|중단|멈춰|철회|없던 ?(?:걸|일|것)|\b(?:cancel|stop|abort|drop|forget|call off)\b")
 _STOP_NOT = lazy(r"바꾼|바꿨|변경|수정|정정|방금|아까|직전|마지막|수수료|취소율|할인|부가세|세금|휴일|쉬는 ?날|서비스|\b(?:change|correction|last|fee|undo|discount|vat|tax|holiday)\b|\d")
@@ -87,6 +88,8 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return None
     say = inquiry._Words(a.lang)
     if _STOP.search(t) and not _STOP_NOT.search(t):
+        if listing.of_item(a, t):
+            return None
         kind = "stop"
     elif _WRITE.search(t) and not re.search(r"\d", t):
         kind = "write"

@@ -400,7 +400,7 @@ class _Reader:
         x = self.pick(m.group("item"))
         new = m.group("new").strip()
         work = self.work(x.job) if x is not None else None
-        if work is None or work.job.ref != "main" or any(new == y.lower() for _, y in work.rows()):
+        if work is None or any(new == y.lower() for _, y in work.rows()):
             return False
         old = dict(work.rows())[x.item]
         work.items = [(i, new if i == x.item else y) for i, y in work.rows()]

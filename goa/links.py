@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequenc
 
 from . import i18n, log, rules
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, INVALID, IN_PROGRESS, Claim, State, link_id, same_value
-from .patterns import lazy
+from .patterns import later, lazy
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
@@ -130,15 +130,20 @@ def settle(state: State, skills: Sequence[Any]) -> None:
 
 
 # --- a source that still runs ------------------------------------------------------------------------------------------------
+_TRIP = "trip.cost"     # the total of a trip, which only its plan can say (goa.trips)
+trips = later("trips")
+
+
 def awaited(skill: Any, state: State) -> List[Tuple[str, str]]:
     """(input, source) of every link of `skill` whose result `state` has not got yet."""
     return [(cid, source) for cid, source in live(state).items() if cid in getattr(skill, "_items", ())
             and (state.get(source) is None or state.get(source).status != CONFIRMED)]
 
 
-def lent(skill: Any, state: State, others: Sequence[State]) -> State:
+def lent(skill: Any, state: State, others: Sequence[State], wait: Sequence[str] = ()) -> State:
     """`state` with the results its links wait for, as the work they come from has them now, and without the links whose
-    work was stopped: to answer with, not to store."""
+    work was stopped: to answer with, not to store. A trip that is still being planned
+    (`wait`) has no total to lend."""
     want = [source for _, source in awaited(skill, state)]
     out = state
     for source in want:
@@ -147,7 +152,7 @@ def lent(skill: Any, state: State, others: Sequence[State]) -> State:
             out = state.copy() if out is state else out
             out.put(c.clone())
     for cid, source in awaited(skill, out):
-        if all(x.get(source) is None for x in others):
+        if source not in wait and all(x.get(source) is None for x in others):
             out = state.copy() if out is state else out
             _unlink(out, skill, cid)
     return out
@@ -165,11 +170,17 @@ def feed(a: "Agent", task: Any, state: State) -> Optional[List["Answer"]]:
     if not want:
         return None
     main, say = a.repo.read_state("main"), inquiry._Words(a.lang)
+    planned = {s for _, s in want if s.startswith(_TRIP) and any(trips.source(a, t) == s for t in a.open_tasks())}
+    for s in (s for _, s in want if s.startswith(_TRIP) and s not in planned):
+        total = trips.total(a, main, s)
+        if total is not None and main.get(s) is None:
+            main = main.copy()
+            main.put(total)
     running = {t.skill.name for t in a.open_tasks() if t is not task for cid in [s for _, s in want] if cid in t.skill.produces or cid in getattr(t.skill, "_items", ())}
     taken, off = [], []
     for cid, source in want:
         owner = _owner_of(source, a.skills)
-        if owner is not None and owner.name in running:
+        if source in planned or owner is not None and owner.name in running:
             continue
         r = main.get(source)
         if r is not None and r.status == CONFIRMED:
@@ -182,7 +193,7 @@ def feed(a: "Agent", task: Any, state: State) -> Optional[List["Answer"]]:
         elif r is None and state.get(link_id(cid)).from_ in task.requests:
             off.append((cid, str(state.get(link_id(cid)).value)))
     if not taken and not off:
-        return [] if len(want) and running else None
+        return [] if running or planned else None
     for x in taken:
         state.put(main.get(x).clone())
     for cid, _ in off:
@@ -315,8 +326,31 @@ def _find(key: str, jobs: Sequence[Any], inputs: bool = False) -> List[_End]:
     return out
 
 
+def _not_yet(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """A question for a result that waits for the total of a trip: what it waits for is said, and no part of it as the whole."""
+    from . import i18n, inquiry, notes, settled
+    t, say = text.lower(), inquiry._Words(a.lang)
+    if settled.CHANGE.search(t) or not inquiry._asks(t):
+        return None
+    for j in a._jobs() if any(trips.source(a, x) for x in a.open_tasks()) else ():
+        left = [(cid, s) for cid, s in awaited(j.skill, j.state) if s.startswith(_TRIP)]
+        if not left:
+            continue
+        results = [cid for cid in j.skill.produces if j.state.get(cid) is None or j.state.get(cid).status != CONFIRMED]
+        named = inquiry._TOTAL.search(t) or any(settled._at(x.lower(), t) for cid in results for x in [j.skill.label(cid)])
+        if results and named and (j.skill.owns(t) or len(a._jobs()) == 1):
+            what, of = j.skill.label(results[0]), j.skill.label(left[0][0])
+            known = [f"{c.label or c.id} {i18n.number(c.value)}" for i in j.skill.inputs for c in [j.state.get(i["id"])] if c is not None and c.status == CONFIRMED and type(c.value) in (int, float)]
+            return notes.tell(a, text, n, "link", say(f"{i18n.josa(what, '은/는')} {i18n.josa(of, '이/가')} 정해진 뒤에 계산합니다. 출장 일정은 아직 짜는 중입니다.", f"The {what} is worked out once the {of} is known; the trip is still being planned.")
+                              + (say(f" 지금까지 정한 값은 {', '.join(known)}입니다.", f" Settled so far: {', '.join(known)}.") if known else ""), j.ref)
+    return None
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     from . import inquiry, lists, settled
+    waits = _not_yet(a, text, n) if len(text) <= 120 else None
+    if waits is not None:
+        return waits
     if len(text) > 120 or "=" in text or re.search(r"[?？]", text):
         return None
     puts, sets = _match([*_PUT_KO, *_PUT_EN], text), _match([*_SET_KO, *_SET_EN], text)

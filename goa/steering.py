@@ -12,7 +12,7 @@ from .correction import REQUEST_ID
 from .intake import Message, whole
 from .lists import PLAN, ListSkill
 from .ontology import ASSUMPTION, CONFIRMED, Claim, State
-from .patterns import lazy
+from .patterns import later, lazy
 from .skills import CITIES, TripSkill, UnownedSkill
 
 if TYPE_CHECKING:
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 _log = log.get("steering")
 
 # --- stopping ----------------------------------------------------------------------------------------------------------------
+listing = later("listing")
 _HALT = lazy(r"(?:취소|중단|중지|스톱|스탑)(?:를|을|시켜)?\s?(?:좀\s?)?(?:부탁(?:해|드려|합니다|드립니다)?|시켜\s?(?:줘|주세요)?|바랍니다|바람|할게|할래|하자|하고|했으면\s?(?:해|좋겠어)|합니다|합시다|하세요|해라|해도\s?(?:돼|됩니다|될\s?것\s?같아)|해(?:\s?(?:줘|주세요|줄래|주실래|주라|줄\s?수\s?있어|주시겠어|주시면\s?(?:돼|됩니다)|둬|버려))?|됐(?:어|다|대|네|습니다)|돼서)?(?:요)?"
              r"|그만(?:\s?(?:해|하자|할게|할래|하고|둬|두자|둘게|둘래|두고|하세요|하셔도\s?돼|하면\s?돼|해도\s?(?:돼|됩니다))(?:\s?(?:줘|주세요|줄래|주실래))?)?(?:요)?"
              r"|멈(?:춰|추)(?:\s?(?:줘|주세요|줄래|주실래|자|세요|고|라|둬|버려))?(?:요)?|(?:관|접)(?:둬|두자|둘래|어|자|을래|을게|고)(?:\s?(?:줘|주세요|둬))?(?:요)?|때려\s?(?:쳐|치자)|없던\s?(?:걸로|일로)(?:\s?(?:해|하자|할게))?(?:\s?(?:줘|주세요))?"
@@ -92,6 +93,8 @@ def _halts(rest: str) -> bool:
 def _stop(a: "Agent", text: str, open_: List["Task"], works: List[targets.Work]) -> Optional[List["Answer"]]:
     if not (_HALT.search(text.lower()) or _ENOUGH.search(text.lower())):
         return None
+    if listing.of_item(a, text.lower()):
+        return None   # "택시 취소해줘": one item goes, and the list goes on
     after, said = "", targets.read(text, works)
     if said.how == targets.NONE or not _halts(said.rest):
         # "급여는 취소하고 수량은 30개로": one clause stops, and the others are read by themselves

@@ -60,6 +60,26 @@ def keep(a: "Agent", text: str, n: int, kind: str, said: str, claims: Sequence[C
     return [a._record_answer("interim", said, req, "", 1.0, "main", sha, user_text=text, extra={"Keeps": kind})]
 
 
+def on_branch(a: "Agent", task: Any, text: str, n: int, kind: str, said: str, claims: Sequence[Claim],
+              rewrite: Optional[Callable[[State], None]] = None) -> List["Answer"]:
+    """`keep` for work that still runs: one commit on its branch, which no result has to be found again for."""
+    req, state = f"req.{n}", a.repo.read_state(task.branch)
+    a.clock += 1
+    state.put(Claim(req, REQUEST, whole(text), req, label=" ".join(text.split())[:40], at=a.clock))
+    put(state, [_said(c, req, a.clock) for c in claims], ())
+    if rewrite is not None:
+        rewrite(state)
+    task.requests.append(req)
+    task.skill = task.skill.on(state)
+    subject = f"{req}: keep {kind} ({', '.join(c.id for c in claims)})"
+    sha = a.repo.commit_state(task.branch, state, subject, {"Request": req, "Relation": "k2 correction", "Branch": task.branch, "Base": a.repo.short(task.base), "Keeps": kind})
+    a._cancel_inflight(task.branch, f"{req} {kind}")
+    a._step(task.branch, subject)
+    a._incoming = None
+    _log.info("%s keeps %s on %s", req, kind, task.branch)
+    return [a._record_answer("interim", said, req, "k2", 1.0, task.branch, sha, user_text=text, extra={"Keeps": kind})]
+
+
 def store(a: "Agent", text: str, n: int, kind: str, claims: Sequence[Claim] = (), drop: Sequence[str] = (),
           rewrite: Optional[Callable[[State], None]] = None, snap: Any = False, undoes: str = "") -> str:
     """The commits of `keep` without an answer; the merge commit."""

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 from . import arith, earlier, heard, i18n, inquiry, log, negation, notes, orders, settled, speech, tripmore
 from .history import Correction
-from .ontology import CONFIRMED, CONFLICT, FINDING, Claim, State
+from .ontology import CONFIRMED, CONFLICT, FINDING, IN_PROGRESS, Claim, State
 from .patterns import lazy
 from .skills import CITIES, TripSkill, parse_money
 
@@ -444,30 +444,50 @@ def _named_now(a: "Agent", text: str, about: str, all_: List[Trip]) -> Optional[
 _PUT = lazy(r"(?:에|에다|에다가)\s*(?:추가|넣|더해|포함|반영)|\b(?:add|put|include)\b.{0,60}\b(?:to|in|into)\b")
 
 
+def source(a: "Agent", task: "Task") -> str:
+    """The id the total of the trip `task` plans has once it is on main; "" when it plans none."""
+    if not isinstance(task.skill, TripSkill):
+        return ""
+    cid = next(iter(task.skill.work))
+    return cid if "@" in cid or not _beside(a.repo.read_state(task.branch), task) else f"{cid}@{task.n}"
+
+
+def total(a: "Agent", main: State, cid: str) -> Optional[Claim]:
+    """The total of a trip main holds, as the number other work can take over under `cid`."""
+    of = cid.partition("@")[2]
+    x = next((x for x in trips(a) if x.task is None and str(x.skill.of or "") == of), None)
+    got = x.skill.costs(main)["total"] if x is not None else None
+    return None if got is None else Claim(cid, FINDING, got, "", CONFIRMED, [f"plan.total@{of}" if of else "plan.total"], x.skill.label(cid))   # type: ignore[union-attr]
+
+
 def _linked(a: "Agent", text: str, t: str, among: List[Trip]) -> Optional[List["Answer"]]:
     """"출장 합계를 지출에 넣어줘": the list gets an item that follows the total of the trip."""
     from . import links, listing, lists
     if not _PUT.search(t) or not re.search(_TRIP, t) or speech.asks(t):
         return None
     made = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill) and j.skill.takes_amounts and (j.skill.owns(t) or settled.named(t, [j.skill], j.state))]
-    if len(made) != 1 or len(among) != 1 or among[0].task is not None or made[0].ref != "main":
+    if len(made) != 1 or len(among) != 1:
         return None
     x, job, say = among[0], made[0], inquiry._Words(a.lang)
-    total = x.skill.costs(x.state)["total"]
+    total = x.skill.costs(x.state)["total"] if x.task is None else None
     a.n += 1
     a._incoming = (f"req.{a.n}", text)
-    if total is None:
+    if total is None and x.task is None:
         return notes.tell(a, text, a.n, "link", say("출장 합계가 정해지지 않아 넣지 않았습니다.", "The trip has no total yet, so I added nothing."))
-    source, end = next(iter(x.skill.work)), f"plan.total@{x.skill.of}" if x.skill.of else "plan.total"
-    if source in links.live(job.state).values():
+    source_, end = source(a, x.task) if x.task is not None else next(iter(x.skill.work)), f"plan.total@{x.skill.of}" if x.skill.of else "plan.total"
+    if source_ in links.live(job.state).values():
         return notes.tell(a, text, a.n, "link", say(f"{_title(x)} 합계는 이미 목록에 있습니다.", f"The total of the {_title(x)} is in the list already."))
     name = _title(x).replace(" 일정", "").replace(" plan", "")
     k = listing.next_item(job)
     to, label = f"{job.skill.name}.a{k}", f"{name} {say('금액', 'amount')}"
     a._notices.append(say(f"{name} 금액은 이제 출장 합계를 따라갑니다.", f"The amount of the {name} now follows the trip total."))
+    if x.task is not None:
+        a._notices.append(say("일정이 정해지면 합계를 넣어서 계산합니다.", "I'll put it in as soon as the trip is planned."))
+    given = [Claim(to, "Assumption", None, "", IN_PROGRESS, [source_], label)] if x.task is not None else [
+        Claim(source_, FINDING, total, "", CONFIRMED, [end], x.skill.label(source_)), Claim(to, "Assumption", total, "", CONFIRMED, [source_], label)]
     return listing._commit(a, text, a.n, job, [*job.skill.items, (k, name)],
-                           [Claim(source, FINDING, total, "", CONFIRMED, [end], x.skill.label(source)), Claim(to, "Assumption", total, "", CONFIRMED, [source], label),
-                            Claim(links.link_id(to), "Constraint", f"{_title(x)} {say('합계', 'total')}", "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=source)])
+                           [*given,
+                            Claim(links.link_id(to), "Constraint", f"{_title(x)} {say('합계', 'total')}", "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=source_)])
 
 
 # --- questions ----------------------------------------------------------------------------------------------------------------
