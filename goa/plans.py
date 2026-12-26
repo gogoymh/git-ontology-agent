@@ -163,6 +163,11 @@ def _go(a: "Agent", text: str, n: int, plan: Claim, main: State, say: "inquiry._
                 back = back._replace(before=rows) if rows else None
             if back is not None:
                 found.append(back)
+    if not found and had and not had & ({s.name for s in settled.jobs(a.skills, main)} | busy):
+        s = next(s for s in a.skills if s.name in had) if any(s.name in had for s in a.skills) else settled.jobs(a.skills, then)[0]
+        ko, en = (next((w for w in getattr(s, "triggers", ()) if w.isascii() is plain), s.title_on("", then)) for plain in (False, True))
+        return notes.tell(a, text, n, "plans", say(f"{plan.label}을 저장한 작업은 지금 없습니다. 멈춘 작업이면 ‘{ko} 다시 살려줘’라고 말씀해 주세요. 바꾼 것은 없습니다.",
+                                                   f"The work {plan.label} was saved from is not there now. If it was stopped, say “bring back the {en}”. Nothing was changed."))
     if not found:
         return notes.tell(a, text, n, "plans", say(f"지금 값이 이미 {i18n.josa(plan.label, '과/와')} 같습니다. 바꾼 것은 없습니다.", f"The values are those of {plan.label} already, so nothing was changed."))
     if len(found) > 1:

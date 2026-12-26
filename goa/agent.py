@@ -3015,7 +3015,7 @@ class Agent:
             text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
-        offered = offers.take(sha) if extra and extra.get("Inquiry") else ""
+        offered = offers.take(sha, self.repo.rev) if extra and extra.get("Inquiry") else ""
         if (offered or extra and extra.get("Inquiry") == "what-if" and whatif.CLOSED not in extra) and not getattr(self._now, "weighed", False):   # the one gate behind every what-if
             refused = whatif.refused(self, user_text)
             if refused:

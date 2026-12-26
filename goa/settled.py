@@ -20,7 +20,8 @@ _log = log.get("settled")
 CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|(?<!할)인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가|\d\s?[가-힣]{0,3} ?더 ?필요(?:해|하다|합니다)"
                     r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bbump\b|\bcut\b|\badd\b"
                     r"|\b(?:take|knock)\b[^.,;]{0,24}\boff\b|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
-                    r"|\bmake (?:it|that|them|the [a-z]{3,12}) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
+                    r"|\bmake (?:it|that|them|the [a-z]{3,12}) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)"
+                    r"|\bmake (?!an? |me |us |it |up )[a-z]{2,16}(?: [a-z]{2,16})? \d[\d,.]*(?: [a-z]{1,10})?\W*$")
 # "아 30개요", "그럼 30개로": nothing but one amount, so it is the new value of what is counted that way.
 _ONLY_AMOUNT = lazy(r"^\W*(?:(?:아|어|음|앗|그럼|그러면|아니|아니다|네|넵|응|그냥|정정|그거|그건|그것은?|이거|이건|저거|oh|ok|okay|no|sorry|actually|then|make it|that)[\s,]+)*[₩$]?\d[\d,.]*\s?(?:천만|백만|십만|만|천|억|k|m)?\s?"
                           r"(?:[가-힣]{1,3}?|%|[a-z]+)(?:으로|로|요|이요|예요|이에요|입니다|이야|야)?(?:\s*(?:할게요?|해 ?(?:줘|주세요)|부탁[가-힣]*|please))?\W*$")

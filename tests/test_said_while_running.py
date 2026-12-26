@@ -70,6 +70,16 @@ class Asked(Case):
         for lang, begin, told in (("ko", QUOTE, "3개 불량 났어"), ("ko", QUOTE, "5개 더 팔았어"), ("en", "Quote: 8 units at 25,000 won each", "3 units were defective")):
             self.everywhere((begin, told), {"invoice.qty": 8, "invoice.total": 220000}, lang=lang)
 
+    def test_a_discount_someone_asks_for_is_taken_up(self):
+        self.everywhere((QUOTE, "거래처가 5% 깎아달라는데", "그렇게 해줘"), {"invoice.discount": 5, "invoice.total": 209000})
+
+    def test_a_stage_is_made_longer(self):
+        self.everywhere(("Schedule: research 3 days, build 10 days, test 2 days, start 2027-03-01", "make build 12 days"), {"list1.end": "2027-03-17"}, lang="en")
+
+    def test_a_plan_of_stopped_work_is_not_called_the_same(self):
+        _, said = self.talk(1, QUOTE, "A안으로 저장해줘", "견적 취소해줘", "A안으로 돌아가줘")
+        self.assertIn("‘견적 다시 살려줘’", said[3])
+
     def test_facts_and_to_dos_are_kept_beside_running_work(self):
         self.everywhere((QUOTE, "회의 결정사항: 출시일은 5월 2일, 담당자는 민수"), {"fact.2x2": "민수", "invoice.total": 220000})
         self.everywhere(("할 일: 전화하기, 메일 보내기", QUOTE, "청소도 추가해줘"), {"todo.3_1": "청소", "invoice.total": 220000})
