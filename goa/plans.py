@@ -1,7 +1,7 @@
 """Values kept under a name to come back to: "지금 값을 A안으로 저장해줘", "A안이랑 B안 비교해줘", "A안으로 돌아가줘".
 
-A plan is one Assumption claim (`plan.<n>`) that holds its name and the commit of main it stands for; the values stay in
-that commit. Going back is one new k2 correction of the inputs that differ, so only what depends on them is computed
+A plan is one Assumption claim (`plan.<n>`) that holds its name and the commit of main it stands for, and the head of each
+request that was open ("a1b2+c3d4"); the values stay in those commits, and what was not worked out yet comes from them. Going back is one new k2 correction of the inputs that differ, so only what depends on them is computed
 again, and history keeps both. Plans belong to their conversation, like everything else in its Git."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
 from . import history, i18n, inquiry, log, notes, ownformula, settled
 from .patterns import lazy
-from .ontology import ASSUMPTION, CONFIRMED, Claim, State, same_value
+from .ontology import ASSUMPTION, CONFIRMED, PROGRESS, REQUEST, Claim, State, same_value
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -51,7 +51,33 @@ def _named(m: "re.Match[str]") -> str:
 
 
 def _state_of(a: "Agent", c: Claim) -> State:
-    return a.repo.read_state(str(c.value))
+    main, *open_ = str(c.value).split("+")
+    return _over(a, a.repo.read_state(main), [a.repo.read_state(x) for x in open_])
+
+
+def _over(a: "Agent", main: State, open_: Sequence[State]) -> State:
+    """`main` with the work of open requests on it as it will be with the conditions they hold: one state to save, to
+    compare and to go back to, whether the work is done or not."""
+    if not open_:
+        return main
+    out = main.copy()
+    for state in open_:
+        for c in state:
+            old = main.get(c.id)
+            if c.type not in (REQUEST, PROGRESS) and (old is None or old.status != c.status or not same_value(old.value, c.value)):
+                out.put(c.clone())
+        mine = {c.from_ for c in state}
+        for c in list(out):   # an item the request took out
+            if c.id.startswith("list") and state.get(c.id) is None and c.from_ in mine:
+                del out.claims[c.id]
+    for s in a.skills:
+        if s.settled and any(out.get(cid) is not None for cid in getattr(s, "_items", ())):
+            out = inquiry._finish(s, out)
+    return out
+
+
+def _now(a: "Agent", main: State) -> State:
+    return _over(a, main, [a.repo.read_state(t.branch) for t in a.open_tasks()])
 
 
 def _known(state: State, say: "inquiry._Words") -> str:
@@ -105,16 +131,15 @@ def _unknown(a: "Agent", text: str, n: int, names: Sequence[str], main: State, s
 
 
 def _save(a: "Agent", text: str, n: int, name: str, main: State, say: "inquiry._Words") -> List["Answer"]:
-    jobs = settled.jobs(a.skills, main)
-    if a.open_tasks():
-        return notes.tell(a, text, n, "plans", say(f"아직 끝나지 않은 작업이 있어 {i18n.josa(name, '을/를')} 저장하지 않았습니다. 결과가 나온 뒤 다시 말씀해 주세요.", f"Some work is still open, so I did not save {name}. Ask again once its result is in."))
+    now, open_ = _now(a, main), a.open_tasks()
+    jobs = settled.jobs(a.skills, now)
     if not jobs:
         return notes.tell(a, text, n, "plans", say("저장할 값이 아직 없습니다.", "There are no values to save yet."))
     old = _find(main, name)
     if old is None and len(_held(main)) >= MAX_PLANS:
         return notes.tell(a, text, n, "plans", say(f"안은 {MAX_PLANS}개까지 저장할 수 있습니다. 쓰지 않는 안을 지운 뒤 다시 말씀해 주세요.", f"At most {MAX_PLANS} can be saved. Delete one first."))
-    values = ", ".join(_inputs(jobs, main, say)[:inquiry.MAX_ROWS])
-    claim = Claim(old.id if old else f"{PREFIX}{n}", ASSUMPTION, a.repo.rev("main"), label=name)
+    values = ", ".join(_inputs(jobs, now, say)[:inquiry.MAX_ROWS])
+    claim = Claim(old.id if old else f"{PREFIX}{n}", ASSUMPTION, "+".join([a.repo.rev("main") or "", *(a.repo.rev(t.branch) or "" for t in open_)]), label=name)
     again = say(" 전에 저장한 같은 이름의 안은 지금 값으로 바뀌었습니다.", " It replaces the one saved under that name.") if old else ""
     return notes.keep(a, text, n, "plans", say(f"지금 값을 {i18n.josa(name, '으로/로')} 저장했습니다: {values}.{again}", f"Saved as {name}: {values}.{again}"), [claim])
 
@@ -125,14 +150,14 @@ def _inputs(jobs: Sequence[Any], state: State, say: "inquiry._Words") -> List[st
 
 
 def _go(a: "Agent", text: str, n: int, plan: Claim, main: State, say: "inquiry._Words") -> List["Answer"]:
-    if a.open_tasks():
-        return notes.tell(a, text, n, "plans", say("아직 끝나지 않은 작업이 있어 바꾸지 않았습니다. 결과가 나온 뒤 다시 말씀해 주세요.", "Some work is still open, so I changed nothing. Ask again once its result is in."))
+    open_ = [t for t in a.open_tasks() if t.skill.settled]
+    busy = {t.skill.name for t in open_}
     then, own = _state_of(a, plan), {s.name for s in settled.owners(a.skills, text)}
     had = {s.name for s in settled.jobs(a.skills, then)}
     found = []
-    for s in settled.jobs(a.skills, main):
+    for s, state, ref in [*((t.skill.on(st), st, t.branch) for t in open_ for st in [a.repo.read_state(t.branch)]), *((s, main, "main") for s in settled.jobs(a.skills, main) if s.name not in busy)]:
         if s.name in had and (not own or s.name in own):
-            back = history.first_values(a.repo, s, main, then, "main")
+            back = history.first_values(a.repo, s, state, then, ref)
             if back is not None and s.name == ownformula.NAME:  # a formula made since stays
                 rows = [r for r in back.before if r[1] is not None]
                 back = back._replace(before=rows) if rows else None
@@ -141,21 +166,25 @@ def _go(a: "Agent", text: str, n: int, plan: Claim, main: State, say: "inquiry._
     if not found:
         return notes.tell(a, text, n, "plans", say(f"지금 값이 이미 {i18n.josa(plan.label, '과/와')} 같습니다. 바꾼 것은 없습니다.", f"The values are those of {plan.label} already, so nothing was changed."))
     if len(found) > 1:
-        titles = [b.skill.title_on("", main) for b in found]
+        titles = [b.skill.title_on("", then) for b in found]
         return notes.tell(a, text, n, "which", say(f"{plan.label}과 다른 작업이 여럿입니다: {', '.join(titles)}. ‘{titles[0]} {plan.label}으로 바꿔줘’처럼 하나를 말씀해 주세요. 바꾼 것은 없습니다.",
                                                    f"Several pieces of work differ from {plan.label}: {i18n.join(titles, 'en')}. Name one, like “{titles[0]}: go back to {plan.label}”. Nothing was changed."))
     back = found[0]
     _log.info("req.%d goes back to %s: %s", n, plan.id, [cid for cid, _ in back.before])
     claims = [c.clone() for _, c in back.before if c is not None and c.value is not None]
-    return a._correct_main(settled.Reading(back.skill, claims, []), text, n, False, back)
+    task = next((t for t in open_ if t.branch == back.branch), None)
+    if task is not None:
+        return a._correct_open(task, claims, text, n, {}, back)
+    return a._correct_main(settled.Reading(back.skill, claims, []), text, n, bool(a.open_tasks()), back)
 
 
 def _compare(a: "Agent", text: str, n: int, plans: Sequence[Claim], main: State, say: "inquiry._Words") -> List["Answer"]:
+    now = _now(a, main)
     cols: List[Tuple[str, State]] = [(p.label, _state_of(a, p)) for p in plans]
     if len(cols) < 2:
-        cols.append((say("지금", "now"), main))
+        cols.append((say("지금", "now"), now))
     rows, words, same = [], [], []
-    for s in settled.jobs(a.skills, main):
+    for s in settled.jobs(a.skills, now):
         if not isinstance(s, SpecSkill):
             continue
         for cid in [*(i["id"] for i in s.inputs), *s.produces]:
