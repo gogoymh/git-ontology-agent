@@ -162,5 +162,43 @@ class CutOff(Folder):
         self.assertTrue(git(self.ws, "rev-parse", self.m.kept_ref(1)))
 
 
+class Keeping(Folder):
+    def kept(self):
+        return git(self.ws, "for-each-ref", "--format=%(refname)", "refs/goa").split()
+
+    def test_what_is_kept_is_never_swept(self):
+        self.m.discard(self.edit(a="kept\n"))
+        self.m.merge(self.edit(2, a="applied\n"))
+        req, done = self.m.kept_ref(1), self.m.done_ref(2)
+        self.assertEqual(sorted(self.kept()), sorted([req, done]))
+        shutil.rmtree(self.m.repo_dir)
+        with mock.patch.object(landing, "DONE_DAYS", -1), mock.patch("goa.worktree.landing.DONE_DAYS", -1, create=True):
+            self.m = self.manager()
+            self.m.create(1)
+        self.assertEqual(self.kept(), [req])
+        self.assertEqual(git(self.ws, "show", req + ":a.txt"), "kept")
+
+    def test_a_branch_of_an_earlier_version_stays(self):
+        git(self.ws, "branch", "goa/req/1")
+        self.m.merge(self.edit(a="x\n"))
+        self.assertIn("goa/req/1", git(self.ws, "branch"))
+
+    def test_an_edit_whose_folder_is_gone_comes_back_from_what_was_kept(self):
+        wt = self.edit(a="half\n")
+        self.m.discard(wt)
+        self.assertFalse(os.path.exists(wt.root))
+        again = self.manager().restore(1, base=wt.base)
+        with open(os.path.join(again.workdir, "a.txt")) as f:
+            self.assertEqual(f.read(), "half\n")
+        self.assertEqual(self.m.merge(again).status, "clean")
+        self.assertEqual(self.read("a.txt"), "half\n")
+
+    def test_a_work_folder_that_is_gone(self):
+        wt = self.edit(a="x\n")
+        shutil.rmtree(wt.root)
+        self.assertEqual(self.m.merge(wt).status, "lost")
+        self.assertEqual(self.read("a.txt"), LINES)
+
+
 if __name__ == "__main__":
     unittest.main()

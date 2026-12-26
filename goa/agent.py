@@ -46,7 +46,7 @@ from .skills import (CITIES, _LEFT, Skill, TripSkill, UnownedSkill, _merge_creat
                      workspace)
 from .specskill import DEFAULT, SpecSkill
 from .proclock import ConversationLock
-from .worktree import Worktree, WorktreeManager
+from .worktree import NOTES, Worktree, WorktreeManager
 
 _log = log.get("agent")
 apart, brief, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "brief", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
@@ -346,7 +346,7 @@ class Agent:
             self._discard_pending.clear()
             for t in self.tasks:
                 t.worktree = None
-            self.worktrees.cleanup_all(active_wts)
+            self.worktrees.cleanup_all(active_wts)   # what they hold is kept in the user's repository
             archived = recent.archive(self.repo.path)
             settings_bytes: Optional[bytes] = None
             settings_path = tuning.path(self.repo)
@@ -366,7 +366,7 @@ class Agent:
                 shutil.rmtree(git_dir)
             elif os.path.isfile(os.path.join(self.repo.path, "HEAD")):
                 for name in ("HEAD", "config", "description", "hooks", "info", "logs", "objects",
-                             "packed-refs", "refs", "index", "COMMIT_EDITMSG", tuning.FILE):
+                             "packed-refs", "refs", "index", "COMMIT_EDITMSG", tuning.FILE, NOTES):
                     target = os.path.join(self.repo.path, name)
                     if os.path.isdir(target):
                         shutil.rmtree(target)
@@ -473,6 +473,7 @@ class Agent:
             if self.repo.rev(branch):
                 raise ValueError(f"branch {branch!r} is already open")
             self.repo.close(cancelled_ref, branch)
+            self._discard_pending.pop(n, None)   # its last step is still ending: the work folder is taken up as it is
             base = self.repo.merge_base("main", branch) or self.repo.rev("main") or sha
             restored = self._restore_task(n, branch, base, status="open")
             if restored is None:
