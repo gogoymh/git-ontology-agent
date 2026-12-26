@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
-apart, chain, daily, everyday, instant, plainsums, stats = later("apart"), later("chain"), later("daily"), later("everyday"), later("instant"), later("plainsums"), later("stats")
+apart, chain, daily, everyday, household, instant, plainsums, stats = later("apart"), later("chain"), later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats")
 
 
 class Pass(Exception):
@@ -109,7 +109,7 @@ def takes(a: "Agent", text: str) -> bool:
         return True
     if _SPAN.search(text) and plainsums.answer(text, a.lang):
         return True
-    return len(text) <= 400 and any(read(text, a.lang) for read in (daily.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer))
+    return len(text) <= 400 and any(read(text, a.lang) for read in (daily.answer, household.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer))
 
 
 def several(a: "Agent", text: str) -> bool:

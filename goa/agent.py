@@ -1741,7 +1741,7 @@ class Agent:
             still = [t.title for t in self.open_tasks()]
             if isinstance(skill, UnownedSkill):
                 _log.info("req.%d: no offline skill owns it", n)
-                self._notices.append(smalltalk.hint(text, self.skills, self.lang))
+                self._notices.append(smalltalk.hint(text, self.skills, self.lang, self._jobs()))
             start_facts = skill.start_facts(text)
             facts: Dict[str, Any] = {
                 "kind": "start",
