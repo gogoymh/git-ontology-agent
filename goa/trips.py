@@ -180,11 +180,17 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
         a.n += 1
         a._incoming = (f"req.{a.n}", text)
         return notes.tell(a, text, a.n, "trip", say("정해진 변경이 아니라서 일정은 그대로 두었습니다. 바꾸려면 ‘대구로 바꿔줘’처럼 말씀해 주세요.", "That is no decided change, so the trip stays as it is. To change it, say it like “change it to Daegu”."))
-    if not named and not (_THAT_CITY.match(t) and all_[0].skill._city(t)) and not (_ABOUT.search(t) if works or others else _ABOUT.search(t) or _TOTAL.search(t) or _SHOWN.match(t) or parse_money(t)):
+    if not named and not (_THAT_CITY.match(t) and all_[0].skill._city(t)) and not (_ABOUT.search(t) if works or others else _ABOUT.search(t) or _TOTAL.search(t) or _SHOWN.match(t) or parse_money(t) or not speech.asks(t) and _only_party(all_[0], text)):
         return None
     if others and not named and not re.search(_TRIP, t) or works and not named and not _THAT_CITY.match(t) and not re.search(rf"{_TRIP}|숙소|호텔|기차|ktx|교통|묵|\d\s?박|밤|\b(?:hotel|train|nights?)\b", t):
         return None   # "예산" of an event, "합계" of a quote
     return _begun(a, text, t, all_) or _linked(a, text, t, named or all_) or _deleted(a, text, t, named, all_) or _read(a, text, t, named, all_) or _unclear(a, text, t, named, all_)
+
+
+def _only_party(x: Trip, text: str) -> bool:
+    """"2명이 갈 거야" with nothing but a trip there: who comes along is a condition of it, whenever it is said."""
+    got = x.skill.interpret(text, "probe", x.state, 0)
+    return bool(got) and all(c.id.partition("@")[0] == "constraint.party" for c in got)
 
 
 def _unclear(a: "Agent", text: str, t: str, named: List[Trip], all_: List[Trip]) -> Optional[List["Answer"]]:
@@ -259,7 +265,7 @@ def _read(a: "Agent", text: str, t: str, named: List[Trip], all_: List[Trip]) ->
     if speech.wavers(t):
         asks, changes = [text], []
     if asks and not changes and len(all_) == 1 and all_[0].task is not None:
-        return None   # nothing of an open trip is settled yet: "How about Daegu?" proposes, and the readers of open work take it
+        return _so_far(a, text, asks, all_[0])
     order = ", ".join(changes) if asks else text if changes else ""
     x = named[0] if len(named) == 1 else all_[0] if len(all_) == 1 else None
     say = inquiry._Words(a.lang)
@@ -297,6 +303,39 @@ def _read(a: "Agent", text: str, t: str, named: List[Trip], all_: List[Trip]) ->
         a.n += 1
         a._incoming = (f"req.{a.n}", text)
     return out + notes.tell(a, " ".join(asks) if out else text, a.n, "trip", "\n".join(rows), ref)
+
+
+def _so_far(a: "Agent", text: str, asks: List[str], x: Trip) -> Optional[List["Answer"]]:
+    """A question about a trip that is still being planned: what its branch holds as settled is said, and of the rest that it
+    is being worked on. "How about Daegu?" proposes, and the readers of open work take it."""
+    say, held = inquiry._Words(a.lang), a.repo.read_state(x.task.branch)   # type: ignore[union-attr]
+    at = lambda cid: held.get(f"{cid}@{x.skill.of}" if x.skill.of else cid)  # noqa: E731
+    there = lambda cid: at(cid) is not None and at(cid).status == CONFIRMED  # noqa: E731
+    rows: List[str] = []
+    for q in asks:
+        t = q.lower()
+        if _IF.search(t) or speech.wavers(t):
+            return None
+        need = "plan.hotel" if _WHY.search(t) and re.search(r"숙소|호텔|\bhotel\b", t) else next((cid for pat, cid in _NEEDS if pat.search(t)), None)
+        if need is None:
+            return None
+        if not need or there(need):
+            said = _asked(a, q, x._replace(state=finished(x.skill, held)), [x], say)
+            if said is None:
+                return None
+            if need == "plan.hotel" and _WHERE.search(t) and not there("plan.total"):   # the total is worked out after the hotel
+                said = say(f"{at(need).value}입니다. 합계는 아직 정하는 중입니다.", f"It is {at(need).value}. The total is still being worked out.")
+            rows.append(said)
+            continue
+        label = x.skill.label(need)
+        rows.append(say(f"{i18n.josa(label, '은/는')} 아직 정하는 중입니다.", f"The {label} is still being worked out."))
+        known = [str(at(c).value) for c in ("plan.train", "plan.hotel") if c != need and there(c)]
+        if known:
+            rows.append(say(f"지금까지 정한 것은 {', '.join(known)}입니다.", f"Settled so far: {', '.join(known)}."))
+    a.n += 1
+    a._incoming = (f"req.{a.n}", text)
+    _log.info("req.%d asks about a trip that is still being planned", a.n)
+    return notes.tell(a, text, a.n, "trip", " ".join(dict.fromkeys(rows)), x.task.branch)   # type: ignore[union-attr]
 
 
 # --- changes ----------------------------------------------------------------------------------------------------------------
@@ -458,6 +497,10 @@ def _total(x: Trip, state: State, say: Any) -> str:
 
 
 _SHOWN = lazy(r"(?:일정|계획)(?:표|을|를|은|는)?\s*(?:좀\s*)?(?:다시\s*)?(?:보여|알려|말해|뭐|어때)|\b(?:show|see|give)\b.{0,20}\b(?:trip|plan|itinerary)\b", re.IGNORECASE)
+
+
+# which claim an answer to each kind of question needs; "" is what the conditions say themselves
+_NEEDS = ((_TIME, "plan.train"), (_FARE, "plan.train"), (_OTHERS, "hotel.candidates"), (_STAY_COST, "plan.hotel"), (_WHERE, "plan.hotel"), (_EXTRAS, ""), (_TOTAL, "plan.total"), (_LEFT, "plan.total"), (_SHOWN, "plan.total"), (_LONG, ""))
 
 
 _CHIPS_IN = lazy(rf"(?P<who>[가-힣]{{1,8}})(?:이|가|에서)\s*(?P<n>{arith.AMOUNT})\s?원?(?:을|를|만|은)?\s*(?:지원|내|대|부담|보태|후원|주)[가-힣 ]{{0,6}}면(?=[\s,?？]|$)|\bif (?:my |the |a )?(?P<en>[a-z]{{2,14}}) (?:pays|gives|covers|chips in|pitches in|sponsors)(?: me| us)? [₩$]?(?P<n2>{arith.AMOUNT})", re.IGNORECASE)
