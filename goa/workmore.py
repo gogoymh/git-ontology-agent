@@ -441,7 +441,7 @@ def _besides(a: "Agent", t: str, text: str) -> Got:
 
 def _got(a: "Agent", text: str) -> Got:
     t = " ".join(text.lower().split())
-    if not a.n or not t or len(t) > MAX_CHARS or a.open_tasks():
+    if not a.n or not t or len(t) > MAX_CHARS:
         return None
     for read in (_loan, _pay, _event, _spend, _plan, _stock, _settle):
         got = read(a, t)
