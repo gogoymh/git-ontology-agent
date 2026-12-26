@@ -561,6 +561,41 @@ def _kept(say: Any) -> str:
     return say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
 
 
-_HOW = {}
+def _if(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    pair = _pair(f)
+    if pair is None:
+        return None
+    ref, out = pair
+    claim, refused = _value(ref, f.values[0])
+    job, skill = ref.job, ref.job.skill
+    if claim is None:
+        return (" ".join([*refused[:1], _kept(say)]), job.ref) if refused else None
+    base = inquiry.done(job)
+    if out is None or base.get(out.cid) is None or not inquiry._number(base.get(out.cid).value):
+        said = inquiry.suppose(str(text).lower(), job, [claim], [], say)
+        return (said, job.ref) if said else None
+    name, was = _called(skill, out.cid), base.get(out.cid).value
+    label, old = _called(skill, claim.id), base.get(claim.id)
+    if base.restated(claim):
+        return say(f"{i18n.josa(name, '은/는')} {say.value(skill, out.cid, was)}입니다. 지금 {i18n.josa(label, '이/가')} 이미 {_shown(say, skill, claim.id, claim.value)}입니다.",
+                   f"The {name} is {say.value(skill, out.cid, was)}: the {label} is {_shown(say, skill, claim.id, claim.value)} already."), job.ref
+    trial = inquiry._suppose(skill, base, [claim])
+    offers.put(skill.name, job.ref, [(claim.id, claim.value)])
+    now = trial.get(out.cid)
+    if now is None or now.status != CONFIRMED or not inquiry._number(now.value):
+        return " ".join([say(f"그 값으로는 {i18n.josa(name, '을/를')} 계산할 수 없습니다.", f"There is no {name} with that value."), *skill.waiting(trial), _kept(say)]), job.ref
+    then, had = say.value(skill, out.cid, now.value), _shown(say, skill, claim.id, old.value) if old is not None and old.value is not None else say("없음", "none")
+    new = _shown(say, skill, claim.id, claim.value)
+    before = say.value(skill, out.cid, was)
+    if then == before and not same_value(now.value, was):   # rounded alike: every digit tells them apart
+        then, before = say.exact(skill, out.cid, now.value), say.exact(skill, out.cid, was)
+    lead = say(f"{i18n.josa(name, '은/는')} {then}입니다.", f"The {name} would be {then}.")
+    what = say(f"{label} {had} → {i18n.josa(new, '으로/로')} 가정한 값이고, ", f"That supposes {label} {had} → {new}; ") + (
+        say("지금과 같습니다.", "it is the same now.") if same_value(now.value, was) else say(f"지금은 {before}입니다.", f"it is {before} now."))
+    more = inquiry._difference(str(text).lower(), skill, base, {out.cid: was}, {out.cid: now.value}, [out.cid], say) if not same_value(now.value, was) else []
+    return " ".join([lead, what, *more, _kept(say), *([say.unfinished(job)] if say.unfinished(job) else [])]), job.ref
+
+
+_HOW = {"if": _if}
 
 __all__ = ["Frame", "answer", "frame", "mark"]
