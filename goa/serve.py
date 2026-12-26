@@ -110,10 +110,11 @@ class Events:
 
     def __init__(self, out: IO[str]):
         self.out, self.lock = out, threading.Lock()
+        self.escaped = not (getattr(out, "encoding", "") or "utf-8").lower().startswith("utf")   # an output that cannot hold every letter
         self.closed = False
 
     def emit(self, type_: str, *, last: bool = False, **data: Any) -> None:
-        line = json.dumps({"type": type_, **data}, ensure_ascii=False)
+        line = json.dumps({"type": type_, **data}, ensure_ascii=self.escaped)
         with self.lock:
             if self.closed:  # a step that outlived quit: its commits are in git, the next start replays them
                 _log.debug("dropped %s event after the last line", type_)

@@ -4,6 +4,7 @@
 error itself goes to the log. No text of a program error, no error body, and no key is ever part of the sentence."""
 from __future__ import annotations
 
+import errno
 import re
 import subprocess
 from typing import Any
@@ -28,6 +29,17 @@ def _where_key(llm: Any, ko: bool) -> str:
     return "API 키를 확인해 주세요" if ko else "Check the API key"
 
 
+_UNWRITABLE = {errno.EACCES, errno.EPERM, errno.EROFS}
+
+
+def unwritable(exc: BaseException, folder: str = "") -> str:
+    """The file or folder `exc` could not write, or "" when it is about something else."""
+    if isinstance(exc, OSError) and exc.errno in _UNWRITABLE | {errno.ENOSPC}:
+        return str(exc.filename or folder or "?")
+    said = str(exc).lower() if isinstance(exc, RuntimeError) else ""
+    return folder or "?" if "permission denied" in said or "insufficient permission" in said or "read-only file system" in said else ""
+
+
 def why(exc: BaseException, llm: Any = None, lang: str = "en") -> str:
     """The reason `exc` stopped the work, without a full stop at its end."""
     ko = i18n.template_lang(lang) == "ko"
@@ -42,6 +54,13 @@ def why(exc: BaseException, llm: Any = None, lang: str = "en") -> str:
         return f"모델 서버가 요청을 거절했습니다({status})" if ko else f"The model server refused the request ({status})"
     if isinstance(exc, BadReply):
         return "모델에 여러 번 다시 물었지만 답의 형식이 맞지 않아 읽지 못했습니다" if ko else "I asked the model several times and could not read any of its replies"
+    place = unwritable(exc)
+    if place and isinstance(exc, OSError):
+        full = exc.errno == errno.ENOSPC
+        return f"{place}에 쓸 수 없습니다. {'디스크 공간이 없습니다' if full else '폴더의 쓰기 권한을 확인해 주세요'}" if ko else \
+            f"I can't write to {place}. {'The disk is full' if full else 'Check that you may write to that folder'}"
+    if place:
+        return "대화 폴더에 쓸 수 없습니다. 쓰기 권한을 확인해 주세요" if ko else "I can't write to the conversation folder. Check that you may write to it"
     if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) or "timed out" in str(exc):
         return "모델 서버의 응답이 너무 늦어 멈췄습니다" if ko else "The model server took too long to answer"
     if http.dropped(exc):
@@ -52,4 +71,4 @@ def why(exc: BaseException, llm: Any = None, lang: str = "en") -> str:
     return "예상하지 못한 문제로 멈췄습니다. 자세한 내용은 GOA_LOG=info로 볼 수 있습니다" if ko else "Something unexpected went wrong. Run it with GOA_LOG=info to see the details"
 
 
-__all__ = ["why"]
+__all__ = ["unwritable", "why"]

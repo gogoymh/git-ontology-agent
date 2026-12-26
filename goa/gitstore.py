@@ -33,9 +33,15 @@ _HEX40 = re.compile(r"[0-9a-f]{40}")
 _HEX40_BYTES = re.compile(rb"[0-9a-f]{40}")
 # what git writes as the first line of packed-refs every time it rewrites the file
 _PACKED_HEADER = b"# pack-refs with: peeled fully-peeled sorted \n"
-# environment that changes where or how `git init` makes a repository: those stay git's
-_INIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_DEFAULT_HASH",
-             "GIT_DEFAULT_REF_FORMAT", "GIT_TEMPLATE_DIR")
+# environment that changes how `git init` makes a repository: those stay git's
+_INIT_ENV = ("GIT_DEFAULT_HASH", "GIT_DEFAULT_REF_FORMAT", "GIT_TEMPLATE_DIR")
+# What makes git use another repository than the one it is pointed at: `git rev-parse --local-env-vars`, the namespace, and
+# the quarantine of a push. A git hook or a shell sets these for the user's own repository, and `git -C <folder>` obeys
+# them before the folder, so no git GOA starts ever gets them.
+_PLACE_ENV = frozenset((
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_DIR", "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE", "GIT_INTERNAL_SUPER_PREFIX", "GIT_NAMESPACE", "GIT_NO_REPLACE_OBJECTS", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE"))
 
 _ENV = {
     "GIT_AUTHOR_NAME": "Git Ontology Agent", "GIT_AUTHOR_EMAIL": "goa@localhost",
@@ -55,13 +61,19 @@ def _inherited_config(key: str) -> bool:
                                               or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")))
 
 
+def user_env() -> Dict[str, str]:
+    """os.environ as it is now without what points git at another repository: for a git that works on the user's own
+    repository, which is always named by its folder. The user's settings and hooks stay."""
+    return {k: v for k, v in os.environ.items() if k not in _PLACE_ENV}
+
+
 def clean_env(hooks: bool = False, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """os.environ as it is now, without the git settings a parent shell injected through GIT_CONFIG_COUNT/KEY_n/
+    """`user_env` without the git settings a parent shell injected through GIT_CONFIG_COUNT/KEY_n/
     VALUE_n or GIT_CONFIG_PARAMETERS (a hooks path, say, that would run someone else's hooks on GOA's commits and
     add their trailers). With hooks=False, core.hooksPath points at os.devnull too, so no hook runs at all; with
     True the repository's own hooks still do. Built per call, so a later change to os.environ is seen."""
     global _logged_dropped
-    env = dict(os.environ)
+    env = user_env()
     dropped = [k for k in env if _inherited_config(k)]
     for k in dropped:
         del env[k]
