@@ -187,7 +187,7 @@ def _several(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words")
     """The facts under a heading: "회의 결정사항: 출시일은 5월 2일, 담당자는 민수"."""
     m = _NOTED.match(text)
     pairs = [] if m or a.open_tasks() or settled.owners(a.skills, text) or settled.corrections(text, a.skills, state) else _joined(text)
-    if a.open_tasks() or re.search(r"[?？]", text) or not m and not pairs:
+    if a.open_tasks() and not (m and a.offline) or re.search(r"[?？]", text) or not m and not pairs:
         return None
     for part in re.split(r",(?!\d)|[;\n]+|\.\s+", m.group("body")) if m else ():
         x = _PAIR.match(part) or _BARE.match(part)

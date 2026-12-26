@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, moves, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -1178,7 +1178,7 @@ class Agent:
                 return self._undo(text, n)
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
             if answered is None and self._jobs():
-                answered = opening.again(self, text, n)
+                answered = moves.untold(self, text, n) or opening.again(self, text, n)
             if answered is not None:
                 return answered
         if not open_ and self._side == "goa":

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from . import i18n, inquiry, lists as listed, log, notes, settled, unread
 from .patterns import lazy
+from .specskill import SpecSkill
 from .ontology import ASSUMPTION, CONSTRAINT, FINDING, Claim, State
 
 if TYPE_CHECKING:
@@ -188,7 +189,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     say = inquiry._Words(a.lang)
     state = a.repo.read_state("main")
     m = _ADD.match(text) or _ADD_TO.match(text)
-    if not m and _items(state) and not a.open_tasks() and not settled.owners(a.skills, text) and not settled.corrections(text, a.skills, state):
+    if not m and _items(state) and (not a.open_tasks() or a.offline and all(type(t.skill) is SpecSkill for t in a.open_tasks())) and not settled.owners(a.skills, text) and not settled.corrections(text, a.skills, state):
         m = _ADD_MORE.match(text)
     if m and not re.search(r"[?？]\s*$", text):
         g = m.groupdict()

@@ -66,6 +66,15 @@ class Asked(Case):
         self.assertEqual(sorted(v for k, v in talk.values().items() if k.startswith("invoice.total")), [5500, 220000])
 
 
+    def test_what_happened_to_some_units_is_no_quantity(self):
+        for lang, begin, told in (("ko", QUOTE, "3개 불량 났어"), ("ko", QUOTE, "5개 더 팔았어"), ("en", "Quote: 8 units at 25,000 won each", "3 units were defective")):
+            self.everywhere((begin, told), {"invoice.qty": 8, "invoice.total": 220000}, lang=lang)
+
+    def test_facts_and_to_dos_are_kept_beside_running_work(self):
+        self.everywhere((QUOTE, "회의 결정사항: 출시일은 5월 2일, 담당자는 민수"), {"fact.2x2": "민수", "invoice.total": 220000})
+        self.everywhere(("할 일: 전화하기, 메일 보내기", QUOTE, "청소도 추가해줘"), {"todo.3_1": "청소", "invoice.total": 220000})
+
+
 class Lists(Case):
     def test_one_item_goes_and_the_list_goes_on(self):
         self.everywhere((SPENT, "주차 취소해줘"), {"list1.items": "숙박", "list1.total": 90000})
@@ -94,6 +103,11 @@ class Plans(Case):
 
 
 class Together(Case):
+    def test_the_sum_of_the_two_there_are(self):
+        for clock in CLOCKS:
+            _, said = self.talk(clock, "Payroll: base pay 3,000,000 won", "Quote: 8 units at 25,000 won each", "Add up the two totals", lang="en")
+            self.assertIn("3,130,000", said[2])     # 2,910,000 + 220,000
+
     def test_every_supposed_value_is_taken_over(self):
         self.everywhere((QUOTE, "수량이 10개면?", "거기에 10% 할인하면?", "둘 다 해줘"), {"invoice.qty": 10, "invoice.discount": 10, "invoice.total": 247500})
 
