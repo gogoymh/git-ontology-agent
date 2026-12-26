@@ -20,7 +20,7 @@ def bare(label):
     return re.sub(r"\s*\([^)]*\)", "", label)
 
 
-class EverySpec(unittest.TestCase):
+class EverySpec:
     """Each spec takes a few of the wordings, another few than its neighbours, so all of them are met."""
 
     def of(self, turn, name, lang):
@@ -42,11 +42,6 @@ class EverySpec(unittest.TestCase):
             wanted = plain.values()
             with self.subTest(spec=name, lang=lang):
                 self.assertNotEqual(wanted, held)
-            way = ways[1 + turn % (len(ways) - 1)].format(**said)
-            with self.subTest(spec=name, said=way):
-                talk = base.again(self)
-                talk.say(way)
-                self.assertEqual(talk.values(), wanted)
             talk = base.again(self)   # questions, one after the other: none of them stores anything
             questions = [(MINE[lang], said["l"])]
             if ends:
@@ -58,12 +53,15 @@ class EverySpec(unittest.TestCase):
                 with self.subTest(spec=name, asked=question):
                     self.assertIn(expected, talk.say(question))
                     self.assertEqual(talk.values(), held)
+            way = ways[1 + turn % (len(ways) - 1)].format(**said)   # then the correction, in the same conversation
+            with self.subTest(spec=name, said=way):
+                talk.say(way)
+                self.assertEqual(talk.values(), wanted)
 
+
+class Korean(EverySpec, unittest.TestCase):   # English is in test_ways_of_saying_in_english
     def test_korean(self):
         self.check("ko")
-
-    def test_english(self):
-        self.check("en")
 
 
 class NotStored(unittest.TestCase):
