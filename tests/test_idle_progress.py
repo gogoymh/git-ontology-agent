@@ -66,11 +66,17 @@ class StillRequests(Base):
 
     def test_requests_that_only_sound_like_a_check(self):
         agent = self.finished()
-        for text in ("How is it going to affect the budget?", "Write a status report", "Write a progress report",
-                     "Check my flight status", "How far is Busan from Seoul?", "How much longer is the flight?",
-                     "프로젝트 진행 상황 보고서 써줘"):
+        for text in ("How is it going to affect the budget?", "Check my flight status", "How far is Busan from Seoul?", "How much longer is the flight?"):
             with self.subTest(text=text):
                 self.opens(agent, text)
+
+    def test_a_report_to_write_is_no_check(self):
+        agent = self.finished()
+        for text in ("Write a status report", "Write a progress report", "프로젝트 진행 상황 보고서 써줘"):
+            with self.subTest(text=text):
+                [got] = agent.submit(text)                            # offline nothing can write it, and nothing is opened
+                self.assertIn("goa login", got.text)
+                self.assertEqual(agent.repo.branches("req/"), ["req/1"])
 
     def test_request_after_a_check(self):
         agent = self.finished()

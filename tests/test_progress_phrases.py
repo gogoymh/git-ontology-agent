@@ -101,7 +101,8 @@ class EndToEnd(unittest.TestCase):
         asks = ("how is it going?", "How's it going?", "any update?")
         for text in asks:                                             # a check changes nothing, so one agent takes all
             with self.subTest(text=text):
-                self.asked(agent, text, "Now working on tomorrow's meeting.")
+                self.asked(agent, text, "- Busan trip plan: 1 of 4 steps done, hotel candidates next.\n"
+                                        "- tomorrow's meeting: 0 of 1 steps done, tomorrow's meeting next.")
         answers = agent.run()                                         # and the work goes on to the final answer
         rel_or_final = [a for a in answers if a.relation == "k3" or a.kind == "final"]
         self.assertEqual([(a.kind, a.request) for a in rel_or_final], [("interim", "req.2"), ("final", "req.1")])
