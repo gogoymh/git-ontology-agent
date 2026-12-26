@@ -128,6 +128,11 @@ class Truth(Talk):
             self.assertIn("바꾼 파일: a.txt", self.say("a.txt 고쳐줘", a_txt="x\n"))
             self.assertNotIn("파일이 없습니다", self.say("a.txt가 무슨 내용인지 설명해줘"))
 
+    def test_many_files_are_counted(self):
+        said = self.say("파일을 만들어줘", **{f"n{i}_txt": "x\n" for i in range(20)})
+        self.assertIn("외 14개", said)
+        self.assertNotIn("n19.txt", said)
+
 
 class Turning(Talk):
     def test_back_and_again_step_by_step(self):
@@ -171,6 +176,22 @@ class Turning(Talk):
         self.write(".git/MERGE_HEAD", git(self.ws, "rev-parse", "HEAD") + "\n")
         self.assertIn("병합", self.quiet("되돌려줘"))
         self.assertEqual(self.read("a.txt"), "x\n")
+
+
+class English(Talk):
+    lang = "en"
+
+    def test_discard_it_names_the_work_once(self):
+        self.claims = [{"id": "plan.x", "type": "Decision", "value": "ok", "label": "x", "depends_on": []}]
+        self.say("think of a plan")
+        self.assertNotIn("the the", self.say("discard it"))
+
+    def test_the_folder_a_name_is_read_from(self):
+        os.makedirs(os.path.join(self.ws, "pkg"))
+        self.a = self.agent("pkg")
+        self.assertIn("Added: n.txt.", self.say("create n.txt", n_txt="x\n"))
+        self.assertEqual(self.read("pkg/n.txt"), "x\n")
+        self.assertIn("n.txt was not there before", self.quiet("what was in n.txt before?"))
 
 
 if __name__ == "__main__":
