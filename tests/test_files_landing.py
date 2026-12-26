@@ -101,6 +101,27 @@ class Applying(Folder):
                 self.assertEqual(self.m.apply(1).status, "clean")
                 self.assertEqual(self.read("a.txt"), f"{name}\n")
 
+    def test_another_branch_and_a_dropped_commit(self):
+        git(self.ws, "branch", "release")
+        self.write("b.txt", "dropped\n")
+        git(self.ws, "commit", "-qam", "to drop")
+        dropped = git(self.ws, "rev-parse", "HEAD")
+        wt = self.edit(a="mine\n")
+        git(self.ws, "checkout", "-q", "release")
+        got = self.m.merge(wt)
+        self.assertEqual((got.why, got.on, got.detail), ("branch", "main", "release"))
+        git(self.ws, "checkout", "-q", "main")
+        git(self.ws, "reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.manager().apply(1).status, "clean")   # the branch is read from the commit, so after a restart too
+        self.assertEqual((self.read("a.txt"), self.read("b.txt")), ("mine\n", "bee\n"))
+        self.assertNotIn(dropped, git(self.ws, "rev-list", "HEAD"))
+
+    def test_on_no_branch(self):
+        git(self.ws, "checkout", "-q", "--detach")
+        self.assertEqual(self.m.merge(self.edit(a="x\n")).status, "clean")
+        self.assertEqual(git(self.ws, "show", "HEAD:a.txt"), "x")
+        self.assertEqual(git(self.ws, "show", "main:b.txt"), "bee")
+
     def test_a_hook_sees_the_commit_and_may_format_it(self):
         self.write(".git/hooks/pre-commit", "#!/bin/sh\ngrep -q bad a.txt && { echo 'no bad words' >&2; exit 1; }\necho formatted >> a.txt\ngit add a.txt\n")
         os.chmod(os.path.join(self.ws, ".git/hooks/pre-commit"), 0o755)

@@ -1847,6 +1847,7 @@ class Agent:
                 "Branch": task.branch, "Base": self.repo.short(base), "Invalidates": ", ".join(stale),
                 "Worktree-Branch": task.worktree.branch if task.worktree else "",
                 "Worktree-Base": task.worktree.base if task.worktree else "",
+                "Worktree-On": task.worktree.on or "" if task.worktree else "",
                 "Skill": skill.name if made or self._side == "goa" else ""})
         except BaseException as e:  # Ctrl-C too: a branch with no open commit is never worked on, merged or cancelled
             _log.error("req.%d: start failed, closing %s: %s", n, task.branch, e)
