@@ -297,6 +297,11 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | You say | What happens |
 | --- | --- |
 | "What if the quantity were 30?" | the results with 30 next to the ones now; nothing is stored |
+| "Can you set the quantity to 30?", "Oops, wrong quantity. It's 30", "Redo it with a quantity of 30" | the same correction as "change the quantity to 30", in English and in Korean, on finished and running work |
+| "What quantity gives a total of 3,300,000?", "Compare the total for a quantity of 10 and 20" | answered with the result you named; nothing is stored |
+| "How does the total depend on the quantity?" | a row for each of five quantities around the current one |
+| "What did you assume?" | the values you gave, each with its request, and the defaults |
+| "What matters most?", "Who set the VAT?", "Remind me of the total" | one short answer from the stored claims |
 | "What if the unit price goes up 10%?", "What if the quantity doubled?" | the ratio worked out on the value there is: ₩363,000 |
 | "What if the quantity were 30?", then "OK, go with that" | the value on offer becomes one ordinary correction, from the request that accepts it; if the work changed in between, it asks first |
 | "What if the quantity were 30?", "and with a 10% discount on top?", then "do both" | the second stands on the first: ₩445,500; both values go in as one correction |
