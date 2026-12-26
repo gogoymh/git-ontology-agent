@@ -18,13 +18,14 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, NamedTuple, Optiona
 
 from . import i18n, inquiry, links, lists, log, offers, seek, settled, several, specskill, speech, tables, whatif
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State, link_id, same_value
-from .patterns import lazy
+from .patterns import later, lazy
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("frames")
+entries = later("entries")     # the same for the items of a list
 MAX_CHARS = 240      # a longer message says more than one thing
 NAME, NUM, JOB = "[\ue100-\ue1ff]", "[\ue280-\ue37f]", "[\ue000-\ue03f]"
 
@@ -484,6 +485,9 @@ def _begins(a: "Agent", text: str) -> bool:
 
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """What a message in one of these wordings gets; None for any other message."""
+    got = entries.answer(a, text)
+    if got is not None:
+        return got
     m = _read(a, text)
     if m is None:
         return None
@@ -516,6 +520,8 @@ def _tell(a: "Agent", text: str, kind: str, said: str, ref: str) -> List["Answer
 
 def reads(a: "Agent", text: str) -> bool:
     """Whether `answer` would take `text` (see goa.taking)."""
+    if entries.reads(a, text):
+        return True
     m = _read(a, text)
     if m is None:
         return False

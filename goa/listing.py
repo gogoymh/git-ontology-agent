@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 from . import i18n, inquiry, listask, listkinds, listmore, lists, log, notes, numerals, settled, stages, unplaced
 from .patterns import later, lazy
 from .intake import Message, whole
-from .ontology import CONSTRAINT, Claim
+from .ontology import CONFIRMED, CONSTRAINT, INVALID, Claim
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -142,23 +142,46 @@ def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Opt
     hits = [(j, i, x) for j in _about(old.lower(), jobs) for i, x in j.skill.items if x.lower() == old.lower()]
     if not hits:
         return None
-    job, i, was = hits[0]
+    return rename(a, text, n, hits[0][0], hits[0][1], new)
+
+
+def rename(a: "Agent", text: str, n: int, job: "inquiry.Job", i: int, new: str) -> List["Answer"]:
+    """Call item `i` of the list `new`: its number and values stay, and what is told with the name of an item is told anew."""
     say, skill = inquiry._Words(a.lang), job.skill
+    was = dict(skill.items)[i]
     if any(x.lower() == new.lower() for _, x in skill.items) or "," in new:
         return notes.tell(a, text, n, "list", say(f"‘{new}’ 항목이 이미 있어 이름을 바꾸지 않았습니다.", f"There is an item “{new}” already, so I renamed nothing."))
-    head = job.state.get(skill.name + ".items")
+    head, items = job.state.get(skill.name + ".items"), [(k, new if k == i else x) for k, x in skill.items]
+    own = re.compile(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link|\.own|\.rule\d+(?:x\d+)?)?")
+    label = lambda c: new + c.label[len(was):] if own.fullmatch(c.id) and c.label.startswith(was) else c.label  # noqa: E731
+    _log.info("req.%d renames item %d of %s", n, i, skill.name)
+    if skill.kind == listkinds.LEDGER and listkinds.income(was) != listkinds.income(new) or skill.kind == lists.SPENT and lists.refund(was) != lists.refund(new):
+        kept = [job.state.get(f"{skill.name}.a{i}")]   # money that came in and not out: the sums change with the name
+        return _commit(a, text, n, job, items, [Claim(c.id, c.type, c.value, label=label(c)) for c in kept if c is not None])
 
     def rewrite(state: Any) -> None:
         for c in state:
-            if re.fullmatch(re.escape(skill.name) + rf"\.[a-z]+{i}(?:x\d+)?(?:\.link|\.own|\.rule\d+(?:x\d+)?)?", c.id) and c.label.startswith(was):
-                c.label = new + c.label[len(was):]
-    _log.info("req.%d renames item %d of %s", n, i, skill.name)
+            c.label = label(c)
+        told_anew(state, skill)
     task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
     said = say(f"‘{was}’ 이름을 ‘{new}’{i18n.josa(new, '으로/로')[len(new):]} 바꿨습니다. 값은 그대로입니다.", f"I renamed “{was}” to “{new}”. Its values are the same.")
-    renamed = [Claim(head.id, CONSTRAINT, ", ".join(new if k == i else x for k, x in skill.items), label=head.label, source_ref=head.source_ref)]
+    renamed = [Claim(head.id, CONSTRAINT, ", ".join(x for _, x in items), label=head.label, source_ref=head.source_ref)]
     if task is not None:
         return notes.on_branch(a, task, text, n, "name", said, renamed, rewrite)
     return notes.keep(a, text, n, "name", said, renamed, rewrite=rewrite, snap=True)
+
+
+def told_anew(state: Any, skill: lists.ListSkill) -> None:
+    """The results of a list that are words ("영희 90, 철수 80") again, with the names it has now; no number is computed again."""
+    now = lists.ListSkill(state, skill.name, skill.lang, skill.more)
+    texts = [cid for cid in now.produces if state.get(cid) is not None and state.get(cid).status == CONFIRMED and isinstance(state.get(cid).value, str)]
+    trial = state.copy()
+    for cid in texts:
+        trial.get(cid).status = INVALID
+    done = inquiry._finish(now, trial)
+    for cid in texts:
+        if done.get(cid) is not None and done.get(cid).status == CONFIRMED:
+            state.get(cid).value = done.get(cid).value
 
 
 def _others(a: "Agent", t: str, text: str, jobs: Sequence["inquiry.Job"]) -> bool:
@@ -407,18 +430,11 @@ _ADDS = lazy(r"\s*(?:도|을|를)?\s*(?:하나 )?(?:더\s?)?(?:추가|넣어|더
              r"\s+(?:to|on|in) (?:the|my|this) (?:list|quote|schedule|expenses|agenda|recipe|roster)\s*$|(?<=[a-z\d]) (?:too|as well)\s*$", re.IGNORECASE)
 
 
-def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:
-    say, skill = inquiry._Words(a.lang), job.skill
-    said, spot = str(text).strip().rstrip(".!"), len(skill.items)
-    m = _AFTER.match(said) if not said.isascii() else _AFTER_EN.match(said)
-    if m:
-        k = next((k for k, (_, x) in enumerate(skill.items) if x.lower() == m.group("name").strip().lower()), None)
-        if k is not None:
-            spot, said = k + (0 if re.match(r"앞|전|이전|before", m.group("at").lower()) else 1), m.group("rest")
+def new_items(said: str, skill: lists.ListSkill) -> Optional[List[lists.Item]]:
+    """The items `said` puts into the list, one a part, or None when a part of it is none. One with `unclear` words needs a question."""
     strip = lambda part: re.sub(r"\s*(?:도|을|를)?\s*(?:하나 )?(?:더\s?)?(?:추가|넣어|더해|포함해|끼워)(?:해|서)?\s?(?:줘|주세요|줄래|둬|자)?\s*$|^\W*(?:please |also |can you )*(?:add|include|insert|append)\s+(?:an?\s+(?=[a-z])|the\s+)?|\s+(?:to|in|into|on) (?:the |my )?(?:list|quote|invoice|expenses|schedule|table)$|\s+please$",
                   "", part.strip(), flags=re.IGNORECASE).strip()  # noqa: E731
-    said = re.sub(r"^(?:견적|견적서|목록|지출|일정|구독|안건|근무표|레시피)에\s*|^(?:하나 ?더|추가)\s*[:：]?\s*|^(?:one more|also)\s*[:：]\s*", "", said, flags=re.IGNORECASE)
-    kind, new, unclear = skill.kind, [], []
+    kind, new = skill.kind, []
     for part in lists._PART.split(said):
         x = lists.item(strip(part or ""), kind)
         if x is None and kind == lists.SPLIT and part and not re.search(r"\d", said):
@@ -427,27 +443,51 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
             if strip(part or ""):
                 return None
             continue
-        if x.unclear and kind != lists.PLAN:
-            unclear.append(x)
         new.append(x)
+    return new
+
+
+def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:
+    skill = job.skill
+    said, spot = str(text).strip().rstrip(".!"), len(skill.items)
+    m = _AFTER.match(said) if not said.isascii() else _AFTER_EN.match(said)
+    if m:
+        k = next((k for k, (_, x) in enumerate(skill.items) if x.lower() == m.group("name").strip().lower()), None)
+        if k is not None:
+            spot, said = k + (0 if re.match(r"앞|전|이전|before", m.group("at").lower()) else 1), m.group("rest")
+    said = re.sub(r"^(?:견적|견적서|목록|지출|일정|구독|안건|근무표|레시피)에\s*|^(?:하나 ?더|추가)\s*[:：]?\s*|^(?:one more|also)\s*[:：]\s*", "", said, flags=re.IGNORECASE)
+    new = new_items(said, skill)
     if not new or any(x.name.lower() == y.lower() for x in new for _, y in skill.items):
         return None  # "모니터 2대 추가해줘": more of what is there, a relative change of its quantity
+    return put_in(a, text, n, job, new, spot)
+
+
+def put_in(a: "Agent", text: str, n: int, job: "inquiry.Job", new: List[lists.Item], spot: int, gone: Sequence[int] = (), more: Sequence[Claim] = ()) -> List["Answer"]:
+    """Put `new` into the list before the item at `spot`, with the items numbered `gone` taken out and the values `more` in the same change."""
+    say, skill = inquiry._Words(a.lang), job.skill
+    unclear = [x for x in new if x.unclear and skill.kind != lists.PLAN]
     if unclear:
         x = unclear[0]
         return notes.tell(a, text, n, "list", say(f"‘{x.unclear}’ 값이 하나당 값인지 모두 합친 값인지 확실하지 않아 넣지 않았습니다. ‘{x.name} {x.q}개 개당 {i18n.number(x.u)}원 추가해줘’처럼 알려 주세요.",
                                                   f"I can't tell whether “{x.unclear}” is for each or for all, so I did not add it. Say it like “add {x.q} {x.name} at {i18n.number(x.u)} each”."), job.ref)
-    if len(skill.items) + len(new) > lists.MAX_ITEMS:
+    if len(skill.items) + len(new) - len(gone) > lists.MAX_ITEMS:
         return notes.tell(a, text, n, "list", say(f"한 목록에는 항목을 {lists.MAX_ITEMS}개까지 넣을 수 있어 추가하지 않았습니다.", f"A list takes {lists.MAX_ITEMS} items at most, so I added nothing."), job.ref)
-    if kind == lists.PLAN:
-        job.skill._seen(job.state)
+    items, claims = with_new(job, new, spot, gone, f"req.{n}", a.lang)
+    return _commit(a, text, n, job, items, [*more, *claims])
+
+
+def with_new(job: "inquiry.Job", new: List[lists.Item], spot: int, gone: Sequence[int], req: str, lang: str) -> Tuple[List[Tuple[int, str]], List[Claim]]:
+    """The items of the list with `new` in and `gone` out, and the claims of the new ones."""
+    skill = job.skill
+    if skill.kind == lists.PLAN:
+        skill._seen(job.state)
         new = [x._replace(d=int(x.d / 7 * 5) if skill._weekdays and re.match(r"주|week", x.unclear.lower()) else x.d, unclear="") for x in new]
-    first = next_item(job)
     claims: List[Claim] = []
     added: List[Tuple[int, str]] = []
-    for i, x in enumerate(new, first):
-        claims += lists.item_claims(x, skill.name, i, f"req.{n}", a.lang, kind)
+    for i, x in enumerate(new, next_item(job)):
+        claims += lists.item_claims(x, skill.name, i, req, lang, skill.kind)
         added.append((i, x.name))
-    return _commit(a, text, n, job, [*skill.items[:spot], *added, *skill.items[spot:]], claims)
+    return [x for x in [*skill.items[:spot], *added, *skill.items[spot:]] if x[0] not in gone], claims
 
 
 def _commit(a: "Agent", text: str, n: int, job: "inquiry.Job", items: Sequence[Tuple[int, str]], claims: List[Claim]) -> List["Answer"]:
