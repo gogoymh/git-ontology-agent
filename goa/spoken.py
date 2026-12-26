@@ -246,6 +246,10 @@ def _replan(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
             if m is None:
                 return None
             name, spot = " ".join(_got(m, "new").split()), len(items)
+            front = re.match(r"(.+?)\s*(?:앞|전|이전)에\s+(\S.*)$", name)   # "제작 앞에 도장 2일"
+            stage = _stage(front.group(1), items) if front else None
+            if front and stage is not None:
+                name, spot = front.group(2), items.index(stage)
         span = _days(_got(m, "span"), skill._weekdays) if m else 0
         held = _stage(name, items)
         if not span or not name or held is not None and beside is None or len(items) >= lists.MAX_ITEMS or "," in name:

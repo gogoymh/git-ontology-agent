@@ -29,6 +29,10 @@ _WORD_EN = lazy(rf"\b(?:({'|'.join(_EN_WORDS)})|(another|an?(?=\s\x02)))\b")
 _NUMBER = lazy(rf"[₩$]?(?P<n>{arith.AMOUNT})\s?(?P<unit>원|won\b|krw\b|%|퍼센트|프로|percent|배|{_COUNTS}|points?\b|votes?\b|units?\b|pcs\b|pieces?\b|boxes\b|bottles?\b)?", re.IGNORECASE)
 # The way an amount went. "팔고", "썼고" and "들여오고" go the way of "팔았어", "썼어" and "들어왔어".
 _KO_DOWN = lazy(r"팔|판매|나가|나갔|나감|출고|출하|쓰(?=고|며|면서|는|기)|썼|써(?=\s|버|서)|사용|소진|소모|소비|버리|버렸|버려|폐기|빠지|빠졌|없어졌|없앴|줄|깎|내리|내렸|내려|낮추|낮췄|낮춰|인하|빼|뺐|뺀|차감|감소|감점|먹|마셨|마시|잃|분실|파손|깨졌|깨뜨|상했|상해서|썩|기부|선물|취소|철회|덜")
+# What a what-if says is lost or not there ("불량이 3개면", "10명이 안 오면"); of these the user may decide only on the last kind.
+LOST = lazy(r"불량|환불|하자|파손|반품|깨지|부서지|망가지|상하|썩|분실|잃|도난|(?<![가-힣])(?:안|못)\s?(?:오|와|나오|팔리|쓰|하|사)[가-힣]{0,2}$|(?:휴가|결근)[가-힣]{0,2}(?:\s?(?:가|내|쓰))?$|빠지|나가|덜(?=\s)|\b(?:defective|defects?|broken|damaged|faulty|missing|lose|lost|break|breaks|returned|spoil(?:ed)?|absent|(?:do|does|did)(?: not|n['’]?t) (?:show up|come|turn up|sell|arrive))\b")
+CHOICE = lazy(r"빠지|나가|덜")
+BORROWS = lazy(r"빌리|빌려|대출|\bborrow\b")
 _GAVE = lazy(r"(?<!올려)(?<!내려)(?<!깎아)(?<!빼)(?<!해)(?<!해 )(?<!려 )(?<!빼 )(?:줬|주었|나눠 ?(?:줬|주))")
 _KO_UP = lazy(r"들어오|들어왔|들어옴|들여오|들여왔|들여놨|들여놓|들였|입고|(?<![가-힣])사(?=고|서|며|왔|오|옴)|샀|매입|구매|구입|채우|채웠|채워|받|추가|더하|더했|더해|보태|늘|올리|올렸|올려|인상|높이|높였|높여|생기|생겼|도착|보충|증가|가산|가점|넣|얻|주웠|만들")
 _KO_MORE = lazy(r"(?<![가-힣])더(?![가-힣])")

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify, waiting
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
+apart, brief, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "brief", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
 _DO_IT = lazy(r"(?:줘|주세요|줄래|주라|해라|하자|할래|주실래요|부탁[가-힣]*|바꿔|고쳐|줄여|늘려|빼|넣어)\W*$|^\W*(?:please |can you |could you |let['’]?s |just )?(?:make|set|change|tone|cut|lower|raise|reduce|increase|add|remove|drop|move|use|switch|keep|put|try|give|do|redo|fix|update|adjust|trim)\b|\bplease\W*$", re.IGNORECASE)
 _HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
 butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
@@ -824,6 +824,7 @@ class Agent:
             steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") else None
             if steered is not None:
                 return steered
+            text = tails.cut(text)
             if not self.shares:
                 return self._read(text)
             if taking.takes(self, text):
@@ -858,7 +859,8 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
-                waited = waiting.answer(self, text)
+                text = brief.full(self, text) if self.n else text
+                waited = waiting.answer(self, text) or (brief.answer(self, text) or whatif.answer(self, text) if self.n else None)
                 if self.n:   # about the work there is
                     waited = waited if waited is not None else reworded.answer(self, text)
                     waited = waited if waited is not None else butone.answer(self, text)
@@ -1676,6 +1678,10 @@ class Agent:
             return self._correct_main(found[0], text, n, independent)
         if self._side == "goa" and not getattr(self._now, "sure", False) and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
             raise taking.Pass()
+        if self.offline and not getattr(self._now, "waits", False):
+            unread_ = whatif.unowned(self, text, n)
+            if unread_ is not None:
+                return unread_
         if self.offline:
             talk = opening.answer(self, text, n, self._route(text, self.open_tasks() if independent else ()))
             if talk is not None:
@@ -2993,6 +2999,10 @@ class Agent:
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
         offered = offers.take(sha) if extra and extra.get("Inquiry") else ""
+        if (offered or extra and extra.get("Inquiry") == "what-if" and whatif.CLOSED not in extra) and not getattr(self._now, "weighed", False):   # the one gate behind every what-if
+            refused = whatif.refused(self, user_text)
+            if refused:
+                text, offered, extra = refused, "", {**(extra or {}), whatif.CLOSED: "yes"}
         if offered:   # what it worked out and stored nowhere, for a later "그걸로 하자"
             extra = {**(extra or {}), "Offers": offered}
         if getattr(self._now, "asks", "") and extra and extra.get("Inquiry"):   # a follow-up, written out for the next one

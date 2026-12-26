@@ -19,12 +19,19 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
-butone, reworded, workmore = later("butone"), later("reworded"), later("workmore")
+butone, reworded, whatif, workmore = later("butone"), later("reworded"), later("whatif"), later("workmore")
 apart, chain, daily, everyday, household, instant, plainsums, stats, sums = later("apart"), later("chain"), later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats"), later("sums")
 
 
 class Pass(Exception):
     """The message is none GOA does itself: the model takes it."""
+
+
+def leave(a: "Agent", words: Any) -> None:
+    """A what-if with a word GOA does not know: the model takes it when one is connected."""
+    if getattr(a._now, "side", "") == "goa":
+        _log.info("a what-if says %s, which no work here knows: the model takes it", words)
+        raise Pass()
 
 
 # A result that is code, a text, or something looked up.
@@ -109,6 +116,8 @@ def takes(a: "Agent", text: str) -> bool:
     if not text or len(text) > 2000 or written(text) and not todo.lists(text):
         return False
     if todo.lists(text):   # "할 일: 보고서 쓰기, 메일 보내기" is to be kept, not written
+        return True
+    if a.n and whatif.reads(a, text):   # "거기에 할인 10%까지 하면?", "40개는?"
         return True
     if a.waits_for_goa() or a.goa_work():
         return True

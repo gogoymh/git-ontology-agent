@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
-from . import earlier, heard, i18n, inquiry, log, negation, notes, orders, settled, speech, tripmore
+from . import arith, earlier, heard, i18n, inquiry, log, negation, notes, orders, settled, speech, tripmore
 from .history import Correction
 from .ontology import CONFIRMED, CONFLICT, FINDING, Claim, State
 from .patterns import lazy
@@ -460,8 +460,36 @@ def _total(x: Trip, state: State, say: Any) -> str:
 _SHOWN = lazy(r"(?:일정|계획)(?:표|을|를|은|는)?\s*(?:좀\s*)?(?:다시\s*)?(?:보여|알려|말해|뭐|어때)|\b(?:show|see|give)\b.{0,20}\b(?:trip|plan|itinerary)\b", re.IGNORECASE)
 
 
+_CHIPS_IN = lazy(rf"(?P<who>[가-힣]{{1,8}})(?:이|가|에서)\s*(?P<n>{arith.AMOUNT})\s?원?(?:을|를|만|은)?\s*(?:지원|내|대|부담|보태|후원|주)[가-힣 ]{{0,6}}면(?=[\s,?？]|$)|\bif (?:my |the |a )?(?P<en>[a-z]{{2,14}}) (?:pays|gives|covers|chips in|pitches in|sponsors)(?: me| us)? [₩$]?(?P<n2>{arith.AMOUNT})", re.IGNORECASE)
+_OWN = lazy(r"^(?:내|제|우리|나|저|예산|경비|돈|i|we)$")
+
+
+_OTHERS_MONEY = lazy(rf"^\W*(?:만약\s*|혹시\s*)?([가-힣]{{2,8}}?)(?:이|가|은|는)?\s+(?:{arith.AMOUNT})\s?원?이?면")
+
+
+def _is_new(word: str, x: Trip) -> bool:
+    """Whether `word` is none of the words a trip has for its money."""
+    return not re.search(rf"{_BUDGET}|합계|총|비용|경비|금액|한도|숙소|호텔|방값|교통|기차", word)
+
+
+def _chipped_in(q: str, x: Trip, say: Any) -> Optional[str]:
+    """"회사가 30만원 지원해 주면 내가 얼마 내?": somebody else's money comes off the total and is no budget of the trip."""
+    m = _CHIPS_IN.search(q)
+    who = (m.group("who") or m.group("en")) if m else ""
+    total = x.skill.costs(x.state)["total"] if m and not _OWN.match(who.lower()) else None
+    if m is None or total is None:
+        return None
+    n = arith.amount(m.group("n") or m.group("n2"))
+    left = max(0, total - n)
+    return say(f"합계 {_money(x, total)}에서 {i18n.josa(who, '이/가')} 내는 {i18n.josa(_money(x, n), '을/를')} 빼면 {_money(x, left)}입니다. 예산과 일정은 그대로입니다.",
+               f"The total of {_money(x, total)} minus {_money(x, n)} from the {who} leaves {_money(x, left)}. The budget and the plan stay as they are.")
+
+
 def _asked(a: "Agent", q: str, x: Trip, all_: List[Trip], say: Any) -> Optional[str]:
     """The answer to one question about the trip, or None."""
+    shared = _chipped_in(q, x, say) if _IF.search(q.lower()) else None
+    if shared:
+        return shared
     t, state, kept = q.lower(), x.state, ""
     if _IF.search(t) or _BESIDE.search(t) and _IF.search(t) or speech.wavers(t):
         order = re.sub(r"(?:얼마|어디|뭐|몇|어떻게)[^,]*$", "", re.sub(r"(?:으로|로)\s*(?:하면|바꾸면|가면|하는 ?거면|할까.*|올려야.*|해야.*)", "로 ", re.sub(r"이면|라면|면(?=\s|[?？,]|$)", " ", t)))
@@ -477,6 +505,10 @@ def _asked(a: "Agent", q: str, x: Trip, all_: List[Trip], say: Any) -> Optional[
                 claims.append(new)
         if not claims and not (change and change.drop):
             return None
+        other = _OTHERS_MONEY.search(t) if any(c.id.startswith("constraint.budget") for c in claims) else None
+        if other and not _OWN.match(other.group(1)) and _is_new(other.group(1), x):
+            return say(f"‘{other.group(1)}’{i18n.josa(other.group(1), '은/는')[-1]} 출장 일정에 없는 말이라 예산으로 넣어 계산하지 않았습니다. 저장된 일정은 그대로입니다.",
+                       f"“{other.group(1)}” is nothing the trip has, so I did not take it for the budget. Nothing stored was changed.")
         state = _with(x, Change(claims, change.drop if change else []))
         kept = say(" 가정한 계산이라 저장된 일정은 그대로입니다.", " Nothing stored was changed.")
     c, name = x.skill.costs(state), x.skill._hotel_name

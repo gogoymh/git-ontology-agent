@@ -380,7 +380,7 @@ def item_in(part: str, skill: lists.ListSkill) -> Optional[lists.Item]:
     """The one new item `part` puts into the list, or None."""
     part = _ADDS.sub("", part.strip().rstrip(".!")).strip()
     if skill.kind == lists.SPLIT and not re.search(r"\d", part):   # someone who paid nothing
-        name = re.sub(r"(?<=[가-힣]{2})이$", "", re.sub(r"(?:도|을|를)$", "", part))
+        name = re.sub(r"(?<=[가-힣]{2})이$", "", re.sub(r"(?<=[가-힣]{2})(?:도|을|를)$", "", part))
         return lists.Item(name, a=0) if re.fullmatch(r"[^\W\d_]{1,12}(?: [^\W\d_]{1,12})?", name) else None
     x = lists.item(part, skill.kind)
     return x if x is not None or skill.kind != lists.SPENT else None
@@ -404,6 +404,8 @@ def _put_in(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
     kind, new, unclear = skill.kind, [], []
     for part in lists._PART.split(said):
         x = lists.item(strip(part or ""), kind)
+        if x is None and kind == lists.SPLIT and part and not re.search(r"\d", said):
+            x = item_in(part, skill)   # someone who paid nothing
         if x is None:
             if strip(part or ""):
                 return None

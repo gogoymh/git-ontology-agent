@@ -10,7 +10,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional
 
-from . import earlier, i18n, inquiry, log, notes, settled, timeline, unread
+from . import earlier, i18n, inquiry, log, notes, settled, timeline, unread, whatif
 from .ontology import ASSUMPTION, CONSTRAINT, Claim, same_value
 from .patterns import lazy
 
@@ -22,15 +22,20 @@ MAX_CHARS = 48
 LOOK_BACK = 40       # how many answers are looked through for an offer
 _YES = r"(?:(?:응+|어|네+|넵|예|그래요?|좋아요?|좋네요?|좋습니다|오케이|오키|ㅇㅋ|ok(?:ay)?|그럼|그러면|자|일단|아|음)[\s,.!~]+)*"
 _WHICH = rf"(?:(?P<o>{'|'.join(inquiry._ORDINAL_KO)}|\d{{1,2}})\s?(?:번째|번)|(?P<last>마지막|맨 ?끝))\s*(?:거|것|걸|값|안|조건|경우|결과)?"
-_THAT = r"(?:아까\s*|방금\s*|위에\s*|말한\s*|그\s*)*(?:그걸|그거|그것|그렇게|그대로|이걸|이거|이대로|이렇게|요걸|저걸|(?:그|이|방금|아까)\s*(?:값|조건|수량|단가|가격|금액|안|계산|결과|거|것|걸))(?:으로|로|대로)?"
+_THAT = r"(?:아까\s*|방금\s*|위에\s*|말한\s*|그\s*)*(?:그걸|그거|그것|그렇게|그대로|이걸|이거|이대로|이렇게|요걸|저걸|둘 ?다|셋 ?다|모두|전부|다 ?같이|(?:그|이|방금|아까)\s*(?:값|조건|수량|단가|가격|금액|안|계산|결과|거|것|걸))(?:으로|로|대로)?(?:\s*(?:그렇게|그대로|이대로))?"
 _DO = r"(?:하자|합시다|하죠|해\s?(?:줘요?|주세요|줄래요?|요|라)|할게요?|하겠습니다|갈게요?|가자|가죠|가 ?줘|바꿔\s?(?:줘요?|주세요|줄래)?|바꾸자|변경\s?(?:해\s?(?:줘|주세요)|하자)?|수정해\s?(?:줘|주세요)|확정(?:해\s?(?:줘|주세요)|할게요?|하자|이요|이야)?|진행\s?(?:해\s?(?:줘|주세요)|하자|할게요?|시켜\s?줘)?|적용\s?(?:해\s?(?:줘|주세요)|하자|할게요?|부탁해요?)?|반영\s?(?:해\s?(?:줘|주세요)|하자|할게요?|부탁해요?)?|저장\s?해\s?(?:줘|주세요)|부탁해요?|부탁드려요|결정(?:할게요?|하자)?)"
 _KO = lazy(rf"^\W*{_YES}(?:(?:{_THAT}|{_WHICH}(?:으로|로))\s*(?:그냥\s*|다\s*|바로\s*)?(?:{_DO})?|(?:진짜로\s*|실제로\s*|바로\s*|이제\s*)?(?P<only>적용|반영|확정|채택|진행|저장)\s*(?:해\s?(?:줘요?|주세요|줄래요?)|하자|할게요?|부탁해요?|합시다))\W*$")
 _EN = lazy(rf"^\W*(?:(?:ok(?:ay)?|yes|yeah|yep|great|good|sure|perfect|fine|alright|all right|then|so)[\s,.!]+)*(?:please )?(?:let['’]?s )?"
-           rf"(?:(?:go (?:ahead )?with|apply|use|take|do|adopt|keep|choose|pick|set|make|save) (?:(?:it|that|this|those|them|these)(?: (?:one|change|value|values|then|so|now|please|happen))*|(?:the )?(?:(?P<en>{'|'.join(inquiry._ORDINAL_EN)})|(?P<enlast>last))(?: (?:one|option|value))?)|make it so|go ahead(?: with (?:it|that))?|lock it in)(?: (?:please|then|now))*\W*$")
+           rf"(?:(?:go (?:ahead )?with|apply|use|take|do|adopt|keep|choose|pick|set|make|save) (?:(?:it|that|this|those|them|these|both(?: of (?:them|those))?|all of (?:them|those|it))(?: (?:one|change|value|values|then|so|now|please|happen))*|(?:the )?(?:(?P<en>{'|'.join(inquiry._ORDINAL_EN)})|(?P<enlast>last))(?: (?:one|option|value))?)|make it so|go ahead(?: with (?:it|that))?|lock it in)(?: (?:please|then|now))*\W*$")
 _NOT = lazy(r"지 ?마|말고|[?？]|면\b|\b(?:don['’]?t|do not|not|if)\b")
 
 
 _BARE_EN = lazy(rf"^\W*(?:the )?(?:(?P<en>{'|'.join(inquiry._ORDINAL_EN)})|(?P<enlast>last)) (?:one|option)(?: please)?\W*$")   # "the third one"
+
+
+# "수량만 반영해줘": one value of the offer. "됐어, 그냥 둬": none of it.
+_ONLY = lazy(rf"^\W*(?:그럼\s*|일단\s*)?(?P<ko>[가-힣]{{1,12}}(?: [가-힣]{{1,8}})?)만\s*(?:{_DO})\W*$|^\W*(?:just|only) (?:apply |do |change |use |take )?(?:the )?(?P<en>[a-z ]{{2,24}}?)(?: please)?\W*$|^\W*(?:apply|do|change|use|take) (?:just|only) (?:the )?(?P<en2>[a-z ]{{2,24}}?)(?: please)?\W*$")
+_NONE = lazy(r"^\W*(?:(?:아니|아니야|아니다|됐어|됐다|음|아|그럼)[\s,.!]+)*(?:그냥\s*)?(?:둬|두자|놔 ?둬|놔두자|냅둬|그대로 ?(?:둬|두자|놔둬|할게|가자)|됐어|됐습니다|하지 ?말자|안 ?(?:할래|할게|바꿀래))(?:요)?\W*$|^\W*(?:(?:no|nah|ok(?:ay)?|actually)[\s,.!]+)*(?:never ?mind|leave it(?: as it is| alone)?|forget it|keep it as it is|don['’]?t)\W*$")
 
 
 class Wish(NamedTuple):
@@ -60,6 +65,8 @@ def _offered(a: "Agent") -> Optional[Dict[str, Any]]:
         return None
     for _, body in rows:
         tr = inquiry.trailers(body)
+        if tr.get(whatif.CLOSED):
+            return None   # the question after the offer worked out nothing that can be taken up
         if tr.get("Offers"):
             try:
                 return {"request": tr.get("Request", ""), **json.loads(tr["Offers"])}
@@ -67,6 +74,29 @@ def _offered(a: "Agent") -> Optional[Dict[str, Any]]:
                 _log.warning("the offer of %s could not be read", tr.get("Request"))
                 return None
     return None
+
+
+_BOTH = lazy(r"둘 ?다|\bboth\b|(?P<three>셋 ?다)")
+
+
+def _together(a: "Agent", got: Dict[str, Any], count: int) -> Optional[Dict[str, Any]]:
+    """"둘 다 반영해줘" after what-ifs asked one by one: their values in one set, or None when two of them set the same input."""
+    row = got["sets"][0]
+    values = {cid: v for cid, v in row["values"]}
+    for _, body in a.repo.log("answers", n=count)[1:]:
+        if len(values) >= count:
+            break
+        try:
+            before = json.loads(inquiry.trailers(body).get("Offers", ""))
+        except ValueError:
+            break
+        if len(before["sets"]) != 1 or before["sets"][0]["skill"] != row["skill"]:
+            break
+        for cid, v in before["sets"][0]["values"]:
+            if cid in values and not same_value(values[cid], v):
+                return None
+            values.setdefault(cid, v)
+    return {**row, "values": [[cid, v] for cid, v in values.items()]}
 
 
 def take_up(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
@@ -81,6 +111,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     held = unread.accepted(a, text, n)
     if held is not None:
         return held
+    part = _part(a, text, n)
+    if part is not None:
+        return part
     wish = read(text)
     if wish is None:
         return _may(a, text, n)
@@ -103,7 +136,32 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if wish.which == 0 and len(sets) > 1:
         rows = "; ".join(f"{k}. {_line(a, x, say)}" for k, x in enumerate(sets, 1))
         return tell(f"어느 것으로 할까요? {rows}. ‘첫 번째 걸로 해줘’처럼 답해 주세요. 바꾼 것은 없습니다.", f"Which one? {rows}. Reply like “the first one”. Nothing was changed.")
+    both = _BOTH.search(text.lower())
+    if both and len(sets) == 1:
+        row = _together(a, got, 3 if both.group("three") else 2)
+        if row is None:
+            return tell("두 계산이 같은 항목을 다른 값으로 가정해서 함께 넣을 수 없습니다. 어느 값으로 바꿀지 알려 주세요. 바꾼 것은 없습니다.",
+                        "Those two suppose different values for the same thing, so they cannot both go in. Tell me which value to use. Nothing was changed.")
+        return _put(a, text, n, got, row, say)
     return _put(a, text, n, got, sets[wish.which - 1 if wish.which > 0 else -1 if wish.which < 0 else 0], say)
+
+
+def _part(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """One value of the last offer taken up alone, or none of it."""
+    t = " ".join(text.lower().split())
+    if len(t) > MAX_CHARS or not (a.offline and notes.last(a).get("Offers")):
+        return None
+    say = inquiry._Words(a.lang)
+    if _NONE.match(t):
+        return notes.tell(a, text, n, "which", say("알겠습니다. 가정해서 계산한 값은 넣지 않았고, 저장된 값은 그대로입니다.", "All right: nothing that was supposed is stored, and every value stays."), **{whatif.CLOSED: "yes"})
+    m, got = _ONLY.match(t), _offered(a)
+    if not m or got is None or len(got["sets"]) != 1:
+        return None
+    row = got["sets"][0]
+    job = _job(a, row)
+    ids = timeline.inputs_in(m.group("ko") or m.group("en") or m.group("en2"), job) if job is not None else []
+    kept = [x for x in row["values"] if x[0] in ids]
+    return _put(a, text, n, got, {**row, "values": kept}, say) if kept else None
 
 
 _MAY = lazy(r"^\W*(?:그럼\s*)?(?:그렇게|그걸로|그대로|그러면) ?(?:하면|되면)\s+(?P<what>.{1,30}?)(?:도|은|는|이|가)?\s*(?:돼|되나|될까|가능|할 ?수 ?있|줄 ?수 ?있|받을 ?수 ?있)[가-힣 ]*\W*$|^\W*(?:if so|then|in that case),? can (?:i|you|we) (?:also )?(?:get|give|add|have|change) (?:a |the )?(?P<en>[a-z ]{1,30}?)(?: too| as well)?\W*$")
