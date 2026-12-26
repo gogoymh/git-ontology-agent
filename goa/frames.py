@@ -187,6 +187,14 @@ _SAYS = rf"(?:{_BE}|{_TO}\s?{_REQ}?|인 ?(?:걸로|것으로|거로)\s?{_REQ}?)"
 
 _KO = [
     lazy(rf"{_LEAD}{_WHO}{_WORK}{L}(?:의)?{_J}\s?{_MID}{V}(?:{_TO}|인 ?(?:걸로|것으로|거로))\s?{_REQ}{_ENDQ}"),
+    lazy(rf"{_LEAD}{_WHO}{_WORK}{L}(?:의)?{_J}\s?{_MID}{V}(?:{_BE}|{_TO}|인 ?(?:걸로|것으로|거로)){_END}"),
+    lazy(rf"{_LEAD}{_WORK}{L}{_J}\s?{_MID}{_WRONG}[\s,.!~]+{_MID}{_AGAIN_L}{_MID}{V}{_SAYS}?{_ENDQ}"),
+    lazy(rf"{_LEAD}{_WORK}{L}{_J}\s?(?P<w>{NUM})(?:{_TO}|이라고|라고)?\s?잘못\s?[가-힣]{{1,8}}[\s,.!~]+{_MID}{_AGAIN_L}{_MID}{V}{_SAYS}?{_ENDQ}"),
+    lazy(rf"^[\s\-•*·]*{_WORK}{L}{_J}\s?(?:[-=]+>|→|➜|⇒|[:：=])\s?{V}{_SAYS}?{_END}"),
+    lazy(rf"{_LEAD}{_WORK}{L}{_J}\s?{_MID}(?P<w>{NUM})\s?(?:[-=]+>|→|➜|⇒|에서)\s?{V}{_SAYS}?{_ENDQ}"),
+    lazy(rf"{_LEAD}{_WHO}{_WORK}{L}{_J}\s?{_MID}(?P<w>{NUM}){_NOT}[\s,.]*{_MID}{V}{_SAYS}?{_ENDQ}"),
+    lazy(rf"{_LEAD}{_WHO}{_WORK}{L}{_J}\s?{_MID}{V}(?:{_BE}|{_TO}\s?{_REQ}?)?[\s,.]+(?P<w>{NUM})(?:이|가)?\s?(?:아니고요?|아니라|말고요?|아니(?:야|에요)|아닙니다|아님){_END}"),
+    lazy(rf"{_LEAD}{_WHO}{V}{_TO}\s{L}{_J}\s?{_REQ}{_ENDQ}"),
 ]
 # What the readers after this one have always read: it is left to them unless a word in it begins other work.
 _PLAIN = lazy(rf"^{NAME}(?:을|를|은|는)?\s?{NUM}(?:으로|로)?\s?(?:바꿔|변경해|수정해|고쳐|해)?\s?(?:줘|주세요)?[\s.!~]*$|^(?:please )?(?:change|set|update|make) (?:the )?{NAME} (?:to )?{NUM}(?: please)?[\s.!]*$|^(?:the )?{NAME} (?:is )?{NUM}[\s.!]*$")
