@@ -39,7 +39,7 @@ _TO_EN = lazy(r"\b(?:to|at|is|are|=)\s*(?:be\s+)?$")
 _PRICE = lazy(r"단가|가격|개당|\bprices?\b|\bunit cost\b")   # what moves is the price, whether 원 is said or not
 _LEFT = lazy(r"남|있(?:어|다|음|습)|\b(?:left|remain\w*|in stock)\b")
 _NOT = lazy(r"지 ?(?:않|안|말|마|못)|(?<![가-힣])(?:안|못) |\bnot\b|n['’]t\b|\bnever\b")
-_JOSA = r"(?:은|는|이|가|을|를|도|만|의|에|에서|에게|한테|이랑|랑|하고|과|와|꺼|쪽(?:은|에)?)?"
+_JOSA = r"(?:은|는|이|가|을|를|도|만|의|에만|에는|에|에서|에게|한테|이랑|랑|하고|과|와|꺼|쪽(?:은|에)?)?"
 _CUT_KO = lazy(r",(?!\d)|[;\n]|\.(?=\s|$)|(?<=고)\s|(?<=고요)\s|(?<=며)\s|(?<=는데)\s|(?<=면서)\s|(?<=해서)\s|\s그리고\s")
 _CUT_EN = lazy(r",(?!\d)|[;\n]|\.(?=\s|$)|\s(?:and then|and|then|but|plus)\s")
 _JOINED = lazy(rf"(?<=\d)(\s?{_COUNTS}?)(?:이랑|랑|하고|과|와)?\s(?=[^\d\x02,]{{0,3}}\x02|[^\s\d]{{1,12}}\s?\d)")

@@ -9,7 +9,7 @@ import re
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
-from . import earlier, explain, i18n, inquiry, log, measure, notes, plainsums, settled
+from . import earlier, explain, i18n, inquiry, log, measure, notes, offers, plainsums, settled
 from .ontology import CONFIRMED, Claim, State
 from .patterns import lazy
 from .specskill import SpecSkill
@@ -183,8 +183,8 @@ def _fit(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Ans
     """The unit price a total comes from. It is said, not stored: a lower price or a discount is the user's choice."""
     m = _FIT.search(t)
     got = _end(jobs) if m else None
-    if not m or got is None or not _bare(t, m) or re.search(r"몇|수량|개수|how many|quantity", t):
-        return None
+    if not m or got is None or not _bare(t, m) or re.search(r"몇|수량|개수|how many|quantity", t) or re.search(r"할인율?(?:이|을|은|는|로)\s*(?:얼마|몇|어느|어떻)|\bwhat discount\b|\bdiscount (?:would|do|should|to)\b", t):
+        return None   # a question of the discount itself is worked out backwards by `inquiry`
     job, state, c = got
     goal, price = plainsums.amount(m.group("n") or m.group("en")).value, _price(job, job.state)
     if price is None or not goal:
@@ -200,6 +200,7 @@ def _fit(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Ans
     off = next((state.get(i["id"]).value for i in job.skill.inputs if i["id"].partition("@")[0].endswith(".discount") and state.get(i["id"]) is not None), 0)
     cut = f"할인율로 맞추려면 {i18n.number(round(100 - (goal / c.value) * 100, 2))}%입니다. " if not off and goal < c.value else ""
     word = i18n.josa(price.label, "을/를")
+    offers.put(job.skill.name, job.ref, [(price.id, near)])
     return _tell(a, text, n, f"{word} {_money(state, near)}으로 하면 {c.label}이 {_money(state, makes or 0)}이 됩니다(목표 {_money(state, goal)}, 지금 {i18n.number(price.value)}). {cut}아직 바꾸지 않았습니다. ‘{word} {near}원으로 바꿔줘’라고 하면 바꿉니다.",
                  f"With a {price.label} of {_money(state, near)} the {c.label} is {_money(state, makes or 0)} (you want {_money(state, goal)}). Nothing was changed yet: say “change the {price.label} to {near}”.", job.ref)
 

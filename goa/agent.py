@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-apart, codegraph, listfollow, phrased, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "shortly", "steering"))
+apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -749,6 +749,8 @@ class Agent:
             if not open_ and self._held("main")[1].held():
                 return [raw]
         if self.offline:
+            if self.n and rewind.keeps_whole(raw):
+                return [raw]
             pieces = apart.split(raw, self.skills)
             if len(pieces) > 1 or pieces[0] != raw:
                 return pieces
@@ -1089,6 +1091,7 @@ class Agent:
         req = f"req.{n}"
         self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
         self._now.decider = ""
+        offers.clear()
         open_ = self.open_tasks()
         _log.info("submit %s (%d open): %s", req, len(open_), text)
         if not open_:
@@ -2904,6 +2907,9 @@ class Agent:
             text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
+        offered = offers.take(sha) if extra and extra.get("Inquiry") else ""
+        if offered:   # what it worked out and stored nowhere, for a later "그걸로 하자"
+            extra = {**(extra or {}), "Offers": offered}
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
             user_text=whole(user_text))

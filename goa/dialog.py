@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, beside, everyday, handover, instant, loans, onward, plainsums, several, stats = map(later, (
-    "across", "beside", "everyday", "handover", "instant", "loans", "onward", "plainsums", "several", "stats"))
+across, adopt, beside, everyday, handover, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
+    "across", "adopt", "beside", "everyday", "handover", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
 
 
 _tell = notes.tell
@@ -60,7 +60,7 @@ def _would_change(a: "Agent", text: str) -> bool:
 
 def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     """(what is left to read, None), or the message with the answer to one that only forbids, or can mean both."""
-    if len(text) > 400:
+    if len(text) > 400 or a.n and rewind.keeps_whole(text):   # what is kept there is said beside what goes back
         return text, None
     text, told = heard.without(text)
     if told:
@@ -139,8 +139,14 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
     if len(text) > 2000:
         return None
+    got = adopt.answer(a, text, n) if n > 1 and len(text) <= 60 else None
+    if got is not None:
+        return got
     if smalltalk.only_thanks(text):
         return _tell(a, text, n, *smalltalk.answer(text, a.skills, a._jobs, a.lang))  # type: ignore[misc]
+    got = rewind.change(a, text, n) or rewind.ask(a, text, n) if n > 1 else None
+    if got is not None:
+        return got
     for read in (language.answer, places.answer, heard.answer, finished.given_value, rules.answer, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:

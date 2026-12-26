@@ -17,7 +17,7 @@ from .skills import _QUESTION, _TELL, Skill
 _log = log.get("settled")
 
 # The message says it changes a value, so an unnamed or owned one is a correction and not a request of its own.
-CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가|\d\s?[가-힣]{0,3} ?더 ?필요(?:해|하다|합니다)"
+CHANGE = lazy(r"말고|아니라|아니고|바꿔|바꾸|바꿀|변경|정정|수정|고쳐|고치|낮춰|낮추|올려|올리|줄여|줄이|늘려|늘리|높여|높이|내려|내리|인상|(?<!할)인하|깎아|빼 ?(?:줘|주세요|주라|줄래|자(?![가-힣]))|하나(?:만)? ?더 ?추가|더 ?추가|\d\s?[가-힣]{0,3} ?더 ?필요(?:해|하다|합니다)"
                     r"|적용(?:해|하)|반영(?:해|하)|배로|절반으로|\b(?:doubl|halv|tripl|rais|increas|decreas|lower|reduc)(?:e|ing)\b|\bbump\b|\bcut\b|\badd\b"
                     r"|\b(?:take|knock)\b[^.,;]{0,24}\boff\b|\b(?:instead|actually|change|lower|raise|increase|decrease|reduce|update|correct|switch)\b"
                     r"|\bmake (?:it|that|them) (?:to )?(?:[₩$]?\d|(?:" + numerals._EN_WORD + r")\b)")
