@@ -97,13 +97,13 @@ def takes(a: "Agent", text: str) -> bool:
     """Whether GOA reads `text` first, with a model connected."""
     if text and a.n and confirm.reads(a, text):   # "한 줄로 요약해줘" about the work there is
         return True
+    if text and a.n and spoken.reads(a, text):   # "보고서 쓰기 끝" names what was to be done, and asks for no text
+        return True
     if not text or len(text) > 2000 or written(text) and not todo.lists(text):
         return False
     if todo.lists(text):   # "할 일: 보고서 쓰기, 메일 보내기" is to be kept, not written
         return True
     if a.waits_for_goa() or a.goa_work():
-        return True
-    if a.n and spoken.reads(a, text):
         return True
     said = a.in_digits(text).text   # "1억 5천" is one number for a loan too
     if any(starts(x, s) for x in dict.fromkeys((str(text), str(said))) for s in settled.owners(a.goa_skills, x)) or listing.begins(text, a.goa_skills) or ownformula.read(text) is not None:

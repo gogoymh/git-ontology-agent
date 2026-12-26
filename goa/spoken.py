@@ -349,6 +349,31 @@ def _paid_too(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[Lis
     return listing._commit(a, text, n, job, items, claims)
 
 
+_ADDED = lazy(r"^\W*(?P<ko>[^?？]{3,120}?)\s*(?:도|을|를)?\s*(?:더\s*)?(?:추가|넣어|더해)(?:해)?\s?(?:줘|주세요|둬|줄래)?[\s.!]*$|^\W*(?:please )?(?:add|put in|include) (?P<en>[^?]{3,120}?)[\s.!]*$", re.IGNORECASE)
+_WITH = lazy(r"(?<=[원\d가-힣])(?:이랑|랑|하고|과|와)\s+|\s*,(?!\d)\s*(?:and\s+)?|\s+(?:및|그리고|and)\s+", re.IGNORECASE)
+
+
+def _more_items(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List["Answer"]]:
+    """"커피 4500원이랑 저녁 2만원 추가": two new amounts or more for a list of money spent."""
+    m = _ADDED.match(text) if job.skill.kind == lists.SPENT else None
+    parts = [x for x in _WITH.split(_whole(next(g for g in m.groups() if g))) if x.strip()] if m else []
+    if len(parts) < 2:
+        return None
+    rows = [_PAIR.fullmatch(x.strip()) for x in parts]
+    if not all(rows):
+        return None
+    named = [(r.group("name").strip(), _money(r.group("p"))) for r in rows if r is not None]
+    have = {x.lower() for _, x in job.skill.items}
+    if len({x.lower() for x, _ in named} | have) != len(named) + len(have) or len(named) + len(have) > lists.MAX_ITEMS:
+        return None   # more of what is there is a change of that amount
+    items, claims, new = list(job.skill.items), [], listing.next_item(job)
+    for name, v in named:
+        items.append((new, name))
+        claims += lists.item_claims(lists.Item(name, a=v), job.skill.name, new, f"req.{n}", a.lang, job.skill.kind)
+        new += 1
+    return listing._commit(a, text, n, job, items, claims)
+
+
 # --- two items side by side ----------------------------------------------------------------------------------------------------
 _THAN = lazy(r"^\W*(?P<x>[^\d,]{1,20}?)(?:이|가|은|는)\s+(?P<y>[^\d,]{1,20}?)보다\s*(?:몇\s?\S{1,3}|얼마나|얼마)\s*(?:나\s*|만큼\s*|더\s*)*(?:적|많|비싸|비쌌|싸|쌌|길|짧|작|크|커|높|낮)[가-힣]{0,6}[\s?？.]*$"
              r"|^\W*how (?:much|many) (?:more|fewer|less|cheaper|longer|shorter)(?: \w+)? (?:is|are|does|do) (?:the )?(?P<x2>[a-z ]{2,20}?) (?:cost )?than (?:the )?(?P<y2>[a-z ]{2,20}?)[\s?.]*$", re.IGNORECASE)
@@ -376,37 +401,57 @@ _TODO_ADD = lazy(rf"^\W*(?P<name>[^,]{{1,40}}?)(?:을|를|도)?\s*(?:추가|넣|
 _TODO_DONE = lazy(rf"^\W*(?P<name>[^,]{{1,40}}?)(?:은|는|을|를|도)?\s*(?:다\s*)?(?:끝냈|완료했|완료하|했|마쳤|완료)(?:고|어|음|다)?{_ENDS}|^\W*(?:mark )?(?P<name2>.{{2,40}}?) (?:is |as )?(?:done|finished){_ENDS}", re.IGNORECASE)
 
 
+_DID = (r"(?:다\s*)?(?:끝냈|끝났|끝내|끝|완료했|완료하|완료|했|마쳤|마무리했|썼|보냈|샀|챙겼|처리했|다녀왔|올렸|만들었)")
+_TODO_DID = lazy(rf"^\W*(?P<name>[^,]{{1,40}}?)(?:은|는|을|를|도)?\s*{_DID}(?:고|어요?|음|다|습니다|임)?{_ENDS}"
+                 r"|^\W*(?:i (?:have |already )?)?(?:finished|completed|did|done with|wrote|written|sent|booked|bought|called|paid|packed|made|cleaned|fixed|read|submitted|prepared|reviewed)\s+(?P<name2>.{2,40}?)[\s.!]*$", re.IGNORECASE)
+_AND_ALSO = lazy(r"(?<=[가-힣])(?:이랑|랑|하고|과|와)\s+|\s*(?:,|및|&)\s*|\s+and\s+(?=the\b|a\b|an\b|my\b)", re.IGNORECASE)
+
+
+def _todo_clauses(text: str) -> List[str]:
+    """"보고서 다 썼고 메일도 보냈어": one clause for each thing said, with an ending of its own."""
+    from . import together
+    out: List[str] = []
+    for x in together.split(text):
+        out += [y.strip() for y in _CLAUSES.sub(lambda m: (m.group(1) or "") + "\n", x).split("\n") if y.strip()]
+    return out
+
+
 def _todo_changes(a: "Agent", text: str, n: int) -> Optional[Tuple[List[Claim], List[str], List[str]]]:
-    """What a message of two changes or more does to the to-dos: the claims it makes, the ones it takes out, and how to say so."""
-    state = a.repo.read_state("main")
+    """What a message of two changes or more does to the to-dos: the claims it makes, the ones it takes out, and how to say so.
+    "뭐 남았지?" after them asks for the list every such answer ends in."""
+    state = a._held("main")[1]
     if not todo._items(state):
         return None
-    clauses = [x.strip() for x in _CLAUSES.sub(lambda m: (m.group(1) or "") + "\n", text).split("\n") if x.strip()]
-    if len(clauses) < 2 or re.search(r"[?？]", text):
+    clauses = _todo_clauses(text)
+    asked = len(clauses) > 1 and bool(todo._LIST.match(clauses[-1]))
+    clauses = clauses[:-1] if asked else clauses
+    if re.search(r"[?？]", "".join(clauses)):
         return None
     say, claims, drop = inquiry._Words(a.lang), [], []
     have = {str(c.value).lower() for c in todo._items(state)}
     done: List[str] = []
     for k, clause in enumerate(clauses, 1):
-        for kind, pat in (("drop", _TAKE), ("done", _TODO_DONE), ("add", _TODO_ADD)):
+        for kind, pat in (("drop", _TAKE), ("done", _TODO_DONE), ("done", _TODO_DID), ("add", _TODO_ADD)):
             m = pat.match(clause)
             name = _got(m, "name").strip() if m else ""
-            hits = todo._find(state, name) if name and kind != "add" else []
-            if not name or kind != "add" and len(hits) != 1 or kind == "add" and name.lower() in have:
+            names = [name] if kind != "add" and len(todo._find(state, name)) == 1 else [x for x in _AND_ALSO.split(name) if x.strip()]
+            hits = [todo._find(state, x) for x in names] if name and kind != "add" else []
+            if not name or kind != "add" and (any(len(h) != 1 for h in hits) or len({h[0].id for h in hits}) != len(hits)) or kind == "add" and name.lower() in have:
                 continue
             if kind == "add":
                 claims.append(Claim(f"{todo.PREFIX}{n}_{k}", ASSUMPTION, name, label=say("할 일", "to do")))
                 done.append(say(f"‘{name}’ 추가", f"added “{name}”"))
-            elif kind == "drop":
-                drop += [c for c in (hits[0].id, hits[0].id + ".done", hits[0].id + ".due") if state.get(c) is not None]
-                done.append(say(f"‘{hits[0].value}’ 삭제", f"took off “{hits[0].value}”"))
-            else:
-                claims.append(Claim(hits[0].id + ".done", FINDING, True, depends_on=[hits[0].id], label=say("완료", "done")))
-                done.append(say(f"‘{hits[0].value}’ 완료", f"finished “{hits[0].value}”"))
+            for (c,) in hits:
+                if kind == "drop":
+                    drop += [cid for cid in (c.id, c.id + ".done", c.id + ".due") if state.get(cid) is not None]
+                    done.append(say(f"‘{c.value}’ 삭제", f"took off “{c.value}”"))
+                else:
+                    claims.append(Claim(c.id + ".done", FINDING, True, depends_on=[c.id], label=say("완료", "done")))
+                    done.append(say(f"‘{c.value}’ 완료", f"finished “{c.value}”"))
             break
         else:
             return None
-    return claims, drop, done
+    return (claims, drop, done) if len(done) > 1 or asked and done or len(done) == 1 and re.search(r"끝[\s.!]*$", text) else None
 
 
 def _todos(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
@@ -436,7 +481,7 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
         a.n += 1
         for job in jobs:
             read = {lists.PLAN: _plan, lists.SPENT: _back, lists.SPLIT: _paid_too}.get(job.skill.kind)
-            got = (read(a, said, a.n, job) if read is not None else None) or _than(a, said, a.n, job)
+            got = (read(a, said, a.n, job) if read is not None else None) or _than(a, said, a.n, job) or _more_items(a, said, a.n, job)
             if got is not None:
                 return got
         got = _todos(a, said, a.n)

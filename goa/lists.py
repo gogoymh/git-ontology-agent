@@ -556,7 +556,7 @@ def skills(states: Sequence[State], lang: str) -> List[ListSkill]:
 def signature(states: Sequence[State]) -> Tuple[Any, ...]:
     kept = lambda c: c.id.endswith((".items", ".crit", ".base", ".budget")) or re.search(r"\.[py]\d+$", c.id) or re.search(r"\.c\d+$", c.id)  # noqa: E731 - what its spec is made of
     return tuple((c.id, c.value if kept(c) else "", c.source_ref if kept(c) else "", c.at if kept(c) else 0)
-                 for s in states for c in s if c.id.startswith("list") and _CLAIM.match(c.id) and "#" not in c.id)
+                 for s in states if "\nlist" in "\n" + "\n".join(s.claims) for cid, c in s.claims.items() if cid.startswith("list") and _CLAIM.match(c.id) and "#" not in c.id)
 
 
 # --- reading a list -----------------------------------------------------------------------------------------------------------

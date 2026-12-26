@@ -29,7 +29,7 @@ _SIDE = lazy(r"^\W*(?P<name>.{2,30}?)(?:은|는|이|가)?\s*(?:무슨|어떤|어
 _NOTED = lazy(r"^\W*(?P<head>[^:：\n\d]{0,20}(?:결정|정해진|정리|메모|공지|참고|정보|사항|합의)[^:：\n\d]{0,6}|(?:[a-z ]{0,20})(?:decisions?|decided|notes?|facts?|info|details))\s*[:：]\s*(?P<body>.{4,600})$", re.DOTALL | re.IGNORECASE)
 _PAIR = lazy(r"^\s*(?:[-*•]\s*)?(?P<name>(?:\d{1,4}\s?(?:번|호|층|차|팀)\s?)?[^\d,.?!=:]{2,30}?)(?:은|는|이|가|\s*[:=])\s+(?P<value>[^?？\n]{1,80}?)(?:이야|야|입니다|이에요|예요|이고|고)?[\s.!]*$|^\s*(?:the |our )?(?P<en>[a-z][a-z' -]{2,30}?) (?:is|are|:) (?P<value_en>[^?\n]{1,80}?)[\s.!]*$", re.IGNORECASE)
 _NO_VALUE = lazy(r"^(?:별로|그대로|좋|괜찮|안 ?돼|없|있|아니|맞|틀|뭐|어디|언제|누구|얼마|몇|not |fine|good|great|ok\b|okay|wrong|right|correct|what|too |very |so )")
-_ASKS_KO = lazy(r"^\W*(?P<name>.{2,40}?)(?:은|는|이|가|을|를)?\s*(?:뭐(?:야|였지|였어|지|예요|에요|라고 했지)?|무엇(?:이야|인가요|입니까)?|누구(?:야|지|였지|예요|인가요)?|어디(?:야|지|였지|예요|인가요)?|언제(?:야|지|였지|까지야|까지지|예요|인가요|까지인가요)?|얼마(?:야|였지|지)?|알려 ?(?:줘|주세요)|몇 ?[가-힣]{1,3}?(?:야|이야|이지|지|예요|인가요)?|기억(?:나|해|하지)|말해 ?줘)\s*[?？.!]*\s*$")
+_ASKS_KO = lazy(r"^\W*(?P<name>.{2,40}?)(?:은|는|이|가|을|를)?\s*(?:뭐(?:야|였지|였어|지|예요|에요|라고 했지)?|무엇(?:이야|인가요|입니까)?|누구(?:야|지|였지|예요|인가요)?|어디(?:야|지|였지|예요|인가요)?|언제(?:야|지|였지|까지야|까지지|예요|인가요|까지인가요)?|얼마(?:야|였지|지)?|며칠(?:이야|이지|이었지|인가요|까지야)?|알려 ?(?:줘|주세요)|몇 ?[가-힣]{1,3}?(?:야|이야|이지|지|예요|인가요)?|기억(?:나|해|하지)|말해 ?줘)\s*[?？.!]*\s*$")
 _ASKS_EN = lazy(r"^\W*(?:(?:what|who|when|where)(?:['’]?s| is| was| are)|tell me|do you remember) (?:the |our |my )?(?P<name>[a-z][a-z' -]{1,40}?)(?: again)?\s*[?.!]*\s*$")
 _FORGET = lazy(r"^\W*(?P<name>.{2,40}?)(?:은|는|을|를)?\s*(?:이제 )?(?:잊어|지워|삭제해|없애|잊어버려) ?(?:줘|주세요|버려)?\W*$|^\W*(?:please )?(?:forget|delete|remove) (?:the |our |my )?(?P<en>[a-z][a-z' -]{1,40}?)\W*$")
 
@@ -41,6 +41,29 @@ _SHIFT = lazy(r"^\W*(?P<name>.{2,30}?)(?:을|를|은|는|이|가)?\s*(?P<n>\d{1,
 _SPANS = {"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "일주일": 7, "이주일": 14, "보름": 15}
 _ONE = {"한": 1, "두": 2, "세": 3, "a": 1, "an": 1, "one": 1, "two": 2, "three": 3}
 _LEFT = lazy(r"^\W*(?P<name>.{2,30}?)(?:까지|은|는|이|가)\s*(?:앞으로\s*|이제\s*)?(?:며칠|몇 ?일|얼마나?)\s*(?:이나\s*)?(?:남|있)[가-힣 ]*\W*$|^\W*how (?:many days|long) (?:is it |are left |left )?(?:until|till|to|before) (?:the |our |my )?(?P<en>[a-z][a-z' -]{1,40}?)\W*$")
+
+
+# What a quote says and nothing is computed from: "유효기간 30일 넣어줘", "valid for 30 days".
+_TERM = lazy(r"^\W*(?:견적(?:서)?에\s*)?(?P<name>(?:견적\s?)?유효 ?기간|납기(?:일)?|납품(?:일| ?기한| ?장소)?|배송(?:일| ?예정일)|결제 ?(?:조건|기한|방법|일)|지급 ?(?:조건|기한)|보증 ?기간|(?:a/?s|무상) ?기간|계약 ?기간|담당자|연락처|비고)(?:은|는|을|를|도|이)?\s*(?P<value>[^?？\n]{1,40}?)(?:으로|로|이라고|라고|을|를|도)?\s*(?:넣어|적어|써|추가 ?해?|표시 ?해|명시 ?해|기재 ?해|해)\s?(?:줘|주세요|둬|주라)[\s.!]*$"
+             r"|^\W*(?:it is |it['’]s |the quote is |make it )?valid (?:for|until|till) (?P<until>[^?\n]{1,40}?)[\s.!]*$|^\W*(?:add |put )?(?P<en>payment terms|delivery date|warranty|validity)(?: is| are|:| of)? (?P<value_en>[^?\n]{1,40}?)[\s.!]*$", re.IGNORECASE)
+_VALID_ASKED = lazy(r"^\W*(?:how long|until when|till when) is (?:it|the quote|this|that) (?:still )?valid(?: for)?\W*$")
+
+
+def _term(a: "Agent", text: str, n: int, state: State, say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """A term of the quote: kept as a fact, and no value of the calculation."""
+    label = say("유효기간", "validity")
+    if _VALID_ASKED.match(text.lower()):
+        c = _find(state, label)
+        return notes.tell(a, text, n, "fact", say(f"{i18n.josa(label, '은/는')} {c.value}입니다({say.nth(c.from_)}).", f"It is valid for {c.value} (from {say.nth(c.from_)}).")) if c is not None else None
+    m = _TERM.match(text) if len(text) <= 80 and not a.open_tasks() and settled.jobs(a.skills, state) else None
+    if m is None:
+        return None
+    g = m.groupdict()
+    name, value = (g["name"] or g["en"] or label).strip(), (g["value"] or g["value_en"] or g["until"]).strip()
+    old = _find(state, name)
+    note = say(" 계산에는 넣지 않았습니다.", " It is not part of any calculation.")
+    return notes.keep(a, text, n, "facts", say(f"{i18n.josa(name, '을/를')} {i18n.josa(value, '으로/로')} 적어 두었습니다.", f"Noted: {name} {value}.") + note,
+                      [Claim(old.id if old else f"{PREFIX}{n}", ASSUMPTION, value, label=old.label if old else name)], snap=True)
 
 
 def _shifted(day: datetime.date, m: "re.Match[str]") -> Optional[datetime.date]:
@@ -210,7 +233,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = tally.answer(a, text, n, state, say) if notes.kept(state, PREFIX) else None
     if got is not None:
         return got
-    got = _booked(a, text, n, state, say)
+    got = _term(a, text, n, state, say) or _booked(a, text, n, state, say)
     if got is not None:
         return got
     got = _changes(a, text, n, state, say)

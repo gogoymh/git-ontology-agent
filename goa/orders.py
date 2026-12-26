@@ -14,10 +14,10 @@ from .patterns import lazy
 
 _log = log.get("orders")
 
-_DROP = (r"(?:놔 ?둬|놔두자|놔둘래|그대로 ?(?:둬|두자|놔둬|둘게|둘래|할게|가자|하자|둡시다)|내버려 ?둬|취소(?:해 ?줘|해 ?주세요|할게|하자|할래|해)?|됐어|관둬|관두자|그만두자|그만둘래"
+_DROP = (r"(?:놔 ?둬|그냥 ?(?:둬|두자|둘게)|놔두자|놔둘래|그대로 ?(?:둬|두자|놔둬|둘게|둘래|할게|가자|하자|둡시다)|내버려 ?둬|취소(?:해 ?줘|해 ?주세요|할게|하자|할래|해)?|됐어|관둬|관두자|그만두자|그만둘래"
          r"|없던 ?(?:걸|일|거|것)로(?: ?(?:해 ?줘|하자|할게|해))?|안 ?(?:바꿀래|할래|바꿀게|할게|해도 ?돼)|하지 ?말자)(?:요)?")
 _OOPS = r"(?:아니다|아니야|아냐|아니지|아니|됐어|됐다|됐고|잠깐만?|잠시만|생각해 ?보니|다시 ?생각하니)"
-_BACK = lazy(rf"(?:^|(?<=[\s,.!~;…]))(?:(?:아|어|앗|음|근데|그런데)[\s,.]+)*(?:(?P<oops>{_OOPS})[\s,.!…]*)?(?:(?:방금|그|이)\s?(?:거|건|것은?|말은?)\s*)?(?:(?P<name>[^\s,.!?\d]{{1,12}}(?: [^\s,.!?\d]{{1,12}})?)(?:은|는)\s+)?"
+_BACK = lazy(rf"(?:^|(?<=[\s,.!~;…?？]))(?:(?:아|어|앗|음|근데|그런데)[\s,.]+)*(?:(?P<oops>{_OOPS})[\s,.!…]*)?(?:(?:방금|그|이)\s?(?:거|건|것은?|말은?)\s*)?(?:(?P<name>[^\s,.!?\d]{{1,12}}(?: [^\s,.!?\d]{{1,12}})?)(?:은|는)\s+)?"
              rf"(?:그냥\s*|일단\s*|다시\s*)?{_DROP}[\s.!~]*$")
 _BACK_EN = lazy(r"(?:^|(?<=[\s,.!;…-]))(?P<oops>(?:(?:oh|hmm|wait|actually|no|nah|nope|sorry|ok|okay|on second thought)[\s,.]+)*)(?P<drop>never ?mind(?: that| it)?|forget (?:it|that|about it)|leave (?:it|that|them)(?: as (?:it |they |that )?(?:is|are)| alone| be)?"
                 r"|cancel (?:that|it)|scratch that|don['’]?t(?: do (?:it|that))?|keep (?:it|them|that)(?: as (?:it |they )?(?:is|are)| the same)?|skip (?:it|that))[\s.!]*$")
@@ -31,7 +31,7 @@ def called_off(text: str) -> Tuple[str, bool]:
         return text, False
     m = _BACK.search(t) or _BACK_EN.search(t)
     before = text[:m.start()].rstrip(" ,.!~;…-") if m else ""
-    if not m or not before or not negation._ACTS.search(before.lower()) or negation._forbids(before.lower()) and "oops" not in m.groupdict():
+    if not m or not before or not (negation._ACTS.search(before.lower()) or re.search(r"\d[^?？]{0,12}[?？]\s*$", t[:m.start()])) or negation._forbids(before.lower()) and "oops" not in m.groupdict():
         return text, False
     g = m.groupdict()
     ended = bool(re.search(r"[.!?。\n;…~]\s*$", t[:m.start()]))

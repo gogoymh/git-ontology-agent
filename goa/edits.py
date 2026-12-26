@@ -11,20 +11,22 @@ when the rules read every character of it, or when what is left is a request of 
 readers after this one get the message as it was."""
 from __future__ import annotations
 
+import datetime
 import re
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import facts, i18n, inquiry, limits, lists, log, notes, opening, settled, specskill, taking, worded
+from . import facts, i18n, inquiry, limits, lists, log, notes, opening, settled, specskill, speech, taking, worded
 from .intake import Message, whole
 from .ontology import ASSUMPTION, CONSTRAINT, Claim
-from .patterns import lazy
+from .patterns import later, lazy
 from .worded import FIELD, ITEM, JOB, NUM, RESULT, TIMES
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("edits")
+terms = later("terms")
 MAX_ORDERS = 12
 
 _J = r"(?:은|는|이|가|을|를|도|만|의|에|에서|에는|에도)?"
@@ -43,7 +45,7 @@ _THE = r"(?:the |a |an |my |our |its |their )?"
 _EN_SET = r"(?:(?:set|change|make|update|put|move|adjust|bump|raise|increase|lower|reduce|drop|cut) )?"
 _EN_NOW = r"(?: (?:each|now|instead|please|a piece|apiece|units?))?"
 
-_BETWEEN = lazy(r"(?:[\s,.!;]|~+(?=\s|$)|그리고|또한?(?=\s)|및(?=\s)|이고(?=[\s,])|하고(?=\s)|\band\b|\bthen\b|\balso\b|\bplease\b|\bcan you\b|\bcould you\b|\bi want to\b|(?:좀|그럼|이제|다시|혹시)(?=\s))+", re.IGNORECASE)
+_BETWEEN = lazy(r"(?:[\s,.!;]|~+(?=\s|$)|그리고|또한?(?=\s)|및(?=\s)|이고(?=[\s,])|인데(?=[\s,])|하고(?=\s)|\band\b|\bthen\b|\balso\b|\bplease\b|\bcan you\b|\bcould you\b|\bi want to\b|(?:좀|그럼|이제|다시|혹시)(?=\s))+", re.IGNORECASE)
 
 
 class _Work:
@@ -67,7 +69,7 @@ class _Work:
 
     def put(self, cid: str, value: Any, label: str = "", type_: str = "") -> bool:
         item = self.skill._items.get(cid)
-        if item is not None and (value is None or self.skill._outside(cid, value)):
+        if item is not None and (value is None or not isinstance(value, str) and self.skill._outside(cid, value)):
             return False
         old = self.job.state.get(cid)
         if type(value) is float and value.is_integer():
@@ -94,6 +96,7 @@ class _Reader:
         self.plain = True                  # whether all that was said is one new value for a named input
         self.named = False
         self.rest = ""
+        self.gone = False                  # whether an item was taken out: "나머지" is what is left then
 
     # what a mark stands for ------------------------------------------------------------------------------------------------
     def work(self, job: Any) -> _Work:
@@ -205,7 +208,7 @@ class _Reader:
         up, down = g.get("up"), g.get("down")
         if (up or down) and not g.get("to"):   # by that much
             if now is None or now == 0 and up:
-                return bool(up) and self.fits(spot, n) and spot.work.put(spot.cid, n.value) and self.done(m, spot)
+                return bool(up) and self.fits(spot, n) and spot.work.put(spot.cid, n.value) and self.fee(spot) and self.done(m, spot)
             pct = spot.work.skill._items.get(spot.cid, {}).get("unit") == "%"
             if type(now) not in (int, float) or pct or not (n.unit == "pct" or self.fits(spot, n)):
                 return False
@@ -213,7 +216,14 @@ class _Reader:
             return spot.work.put(spot.cid, _tidy(Decimal(str(now)) + (move if up else -move))) and self.done(m, spot)
         if not self.fits(spot, n):
             return False
-        return spot.work.put(spot.cid, n.value) and self.done(m, spot, plain=named)
+        return spot.work.put(spot.cid, n.value) and self.fee(spot) and self.done(m, spot, plain=named)
+
+    def fee(self, spot: _Spot) -> bool:
+        """Say how a cost beside the goods is counted: VAT is put on the goods alone."""
+        if spot.cid in _FEES and spot.work.claims[spot.cid].value:
+            label = spot.work.skill.label(spot.cid)
+            self.a._notices.append(inquiry._Words(self.a.lang)(f"{i18n.josa(label, '은/는')} 부가세를 붙이지 않고 합계에 그대로 더했습니다.", f"The {label} is added to the total as it is, without VAT."))
+        return True
 
     def like(self, m: "re.Match[str]") -> bool:
         """A named input gets its value from another one."""
@@ -270,8 +280,121 @@ class _Reader:
         left = [r for r in work.rows() if r[0] != x.item]
         if not left or len(left) == len(work.rows()):
             return False
-        work.items = left
+        work.items, self.gone = left, True
         return self.done(m, _Spot(work, ""))
+
+    def others(self, m: "re.Match[str]") -> bool:
+        """"책상 빼고 나머지 할인 10%": what is left is the whole quote."""
+        return self.gone
+
+    def later_start(self, m: "re.Match[str]") -> bool:
+        """"기획을 하루 늦게 시작해": the first stage begins when the schedule does, so that is what moves."""
+        x, n = self.pick(m.group("item")), self.number(m.group("n"))
+        if x is None or not isinstance(x.job.skill, lists.ListSkill) or x.job.skill.kind != lists.PLAN or n.unit not in ("time", "") or re.search(r"주|달|월|week|month", n.word) or type(n.value) is not int:
+            return False
+        work = self.work(x.job)
+        cid = f"{work.skill.name}.start"
+        if not work.rows() or work.rows()[0][0] != x.item:   # a later stage begins when the one before it ends
+            return False
+        try:
+            day = datetime.date.fromisoformat(str(work.now(cid)))
+        except ValueError:
+            return False
+        early = re.search(r"일찍|빨리|앞당|earlier|sooner", m.group())
+        return work.put(cid, (day + datetime.timedelta(-n.value if early else n.value)).isoformat()) and self.done(m, _Spot(work, cid))
+
+    def slipped(self, m: "re.Match[str]") -> bool:
+        """"개발이 3일 밀렸어": the stage takes so many days more, and what follows it moves along."""
+        x, n = self.pick(m.group("item")), self.number(m.group("n"))
+        if x is None or not isinstance(x.job.skill, lists.ListSkill) or x.job.skill.kind != lists.PLAN or n.unit not in ("time", "") or re.search(r"주|달|월|week|month", n.word) or type(n.value) is not int:
+            return False
+        work = self.work(x.job)
+        cid = f"{work.skill.name}.d{x.item}"
+        now = work.now(cid)
+        return type(now) is int and work.put(cid, now + n.value) and self.done(m, _Spot(work, cid))
+
+    def one_more(self, m: "re.Match[str]") -> bool:
+        """"의자 하나 더, 책상 하나 빼줘"."""
+        g, x, n = m.groupdict(), self.pick(m.group("item")), self.number(m.groupdict().get("n"))
+        if x is None or n is not None and n.unit != "cnt":
+            return False
+        work = self.work(x.job)
+        cid = f"{work.skill.name}.q{x.item}"
+        now, by = work.now(cid), n.value if n is not None else 1
+        return type(now) in (int, float) and (g.get("up") is not None or now > by) and work.put(cid, now + by if g.get("up") else now - by) and self.done(m, _Spot(work, cid))
+
+    def first(self, m: "re.Match[str]") -> bool:
+        """"항목 순서 바꿔서 책상 먼저 보여줘": the items in another order."""
+        x = self.pick(m.group("item"))
+        if x is None or x.job.skill.kind == lists.PLAN:
+            return False
+        work = self.work(x.job)
+        work.items = [*(r for r in work.rows() if r[0] == x.item), *(r for r in work.rows() if r[0] != x.item)]
+        return self.done(m, _Spot(work, ""))
+
+    def item_off(self, m: "re.Match[str]") -> bool:
+        """"의자는 10%, 책상은 5만원씩 깎아줘": a discount of one item, in percent or in money for each."""
+        x, n = self.pick(m.group("item")), self.number(m.group("n"))
+        if x is None or not worded.quote(x.job) or not m.group("off") and not _OFF_WORD.search(self.message[self.said.at[m.end() - 1]:]):
+            return False
+        work = self.work(x.job)
+        p = work.skill.name + "."
+        if n.unit == "pct":
+            words = terms.names("cut", x.item, work.rows())
+            return n.value <= 100 and work.put(f"{p}cut{x.item}", n.value, words["ko" if inquiry._Words(self.a.lang).ko else "en"], ASSUMPTION) and self.done(m, _Spot(work, f"{p}cut{x.item}"))
+        now = work.now(f"{p}u{x.item}")
+        if n.unit not in ("won", "") or type(now) not in (int, float) or n.value >= now:
+            return False
+        return work.put(f"{p}u{x.item}", now - n.value) and self.done(m, _Spot(work, f"{p}u{x.item}"))
+
+    def one_quote(self) -> Optional[_Work]:
+        """The quote of a single quantity and price."""
+        work = self.quote()
+        return work if work is not None and work.skill.name == "invoice" else None
+
+    def part_off(self, m: "re.Match[str]") -> bool:
+        """"20개 중 5개만 20% 할인해줘": so many of the units have a discount of their own, and the quantity stays."""
+        g, work = m.groupdict(), self.one_quote()
+        k, n, every = self.number(g["k"]), self.number(g["n"]), self.number(g.get("all"))
+        qty = work.now("invoice.qty") if work is not None else None
+        if work is None or type(qty) not in (int, float) or k.unit not in ("cnt", "") or n.unit != "pct" or not 0 < k.value < qty or every is not None and every.value != qty:
+            return False
+        self.a._notices.append(inquiry._Words(self.a.lang)(f"{i18n.number(qty)}개 가운데 {i18n.number(k.value)}개만 {i18n.number(n.value)}% 할인하고 나머지 {i18n.number(qty - k.value)}개는 정가로 계산했습니다.",
+                                                           f"{i18n.number(k.value)} of the {i18n.number(qty)} units are {i18n.number(n.value)}% off; the other {i18n.number(qty - k.value)} are at the full price."))
+        return work.put("invoice.part", k.value) and work.put("invoice.part_cut", n.value) and self.done(m, _Spot(work, "invoice.part"))
+
+    def more_off(self, m: "re.Match[str]") -> bool:
+        """"할인 5% 더 해줘": points on top of the discount there is."""
+        n, work = self.number(m.group("n")), self.quote()
+        if work is None or n.unit != "pct" or m.groupdict().get("field") and not self.is_discount(m.group("field")):
+            return False
+        cid = work.skill.name + ".discount"
+        now = work.now(cid) or 0
+        both = _tidy(Decimal(str(now)) + Decimal(str(n.value)))
+        if now:
+            twice = _tidy(100 - (100 - Decimal(str(now))) * (100 - Decimal(str(n.value))) / 100)
+            self.a._notices.append(inquiry._Words(self.a.lang)(f"할인율 {i18n.number(now)}%에 {i18n.number(n.value)}%p를 더해 {i18n.number(both)}%로 했습니다. 할인된 금액에서 {i18n.number(n.value)}%를 또 빼는 것이라면 ‘할인율 {i18n.number(twice)}%로’라고 보내 주세요.",
+                                                               f"I added {i18n.number(n.value)} points to the {i18n.number(now)}% discount, which makes {i18n.number(both)}%. If you meant {i18n.number(n.value)}% off what is left, say “discount {i18n.number(twice)}%”."))
+        return work.put(cid, both) and self.done(m, _Spot(work, cid))
+
+    def extra(self, m: "re.Match[str]") -> bool:
+        """"give them an extra 5% discount" adds to the discount there is; "take 5% off" says what it is."""
+        return bool(re.search(r"\b(?:extra|additional|further|another|more|on top)\b", m.group())) and self.more_off(m)
+
+    def free(self, m: "re.Match[str]") -> bool:
+        """"3개는 무료로 줘": so many of the units cost nothing."""
+        n, work = self.number(m.group("n")), self.one_quote()
+        qty = work.now("invoice.qty") if work is not None else None
+        if work is None or n.unit not in ("cnt", "") or type(qty) not in (int, float) or not 0 < n.value <= qty:
+            return False
+        self.a._notices.append(inquiry._Words(self.a.lang)(f"{i18n.number(qty)}개 가운데 {i18n.number(n.value)}개는 무료라 {i18n.number(qty - n.value)}개 값만 계산했습니다.", f"{i18n.number(n.value)} of the {i18n.number(qty)} units are free, so {i18n.number(qty - n.value)} are charged."))
+        return work.put("invoice.free", n.value) and self.done(m, _Spot(work, "invoice.free"))
+
+    def returned(self, m: "re.Match[str]") -> bool:
+        """"반품 2개 들어왔어": the quantity goes down by what came back."""
+        n, work = self.number(m.group("n")), self.one_quote()
+        qty = work.now("invoice.qty") if work is not None else None
+        return work is not None and n.unit in ("cnt", "") and type(qty) in (int, float) and 0 < n.value < qty and work.put("invoice.qty", qty - n.value) and self.done(m, _Spot(work, "invoice.qty"))
 
     def rename(self, m: "re.Match[str]") -> bool:
         x = self.pick(m.group("item"))
@@ -372,12 +495,14 @@ class _Reader:
         return work.put(cid, n.value, label, CONSTRAINT) and self.done(m, _Spot(work, cid))
 
     def each_off(self, m: "re.Match[str]") -> bool:
-        """"개당 500원 할인해줘": the unit price goes down."""
-        n, work = self.number(m.group("n")), self.quote()
-        if work is None or n.unit not in ("won", ""):
+        """"개당 500원 할인해줘", "하나에 300원씩 더 받자": the unit price moves, and the 1 of "1개당" counts nothing."""
+        g, n, work = m.groupdict(), self.number(m.group("n")), self.quote()
+        one = self.number(g.get("one"))
+        if work is None or n.unit not in ("won", "") or one is not None and (one.value != 1 or one.unit not in ("cnt", "")):
             return False
+        by = n.value if g.get("more") is not None else -n.value
         ids = [work.skill.name + ".price"] if work.skill.name == "invoice" else [f"{work.skill.name}.u{i}" for i, _ in work.rows() if work.now(f"{work.skill.name}.u{i}") is not None]
-        return bool(ids) and all(work.now(c) is not None and work.now(c) >= n.value and work.put(c, work.now(c) - n.value) for c in ids) and self.done(m, _Spot(work, ids[0]))
+        return bool(ids) and all(work.now(c) is not None and work.now(c) + by >= 0 and work.put(c, work.now(c) + by) for c in ids) and self.done(m, _Spot(work, ids[0]))
 
     def is_discount(self, mark: str) -> bool:
         return any(x.cid.endswith((".discount", ".cut")) for x in self.said.names.get(mark, []))
@@ -504,8 +629,27 @@ _T = rf"(?:(?P<item>{ITEM})(?:의)?\s*)?(?P<field>{FIELD})"
 _LIKE = rf"(?P<item>{ITEM})(?:의)?\s*(?P<field>{FIELD}){_J}\s*(?P<of>{ITEM})(?:의)?\s*(?P<of_field>{FIELD})?"
 _EN_T = rf"{_THE}(?:{JOB} )?(?:(?P<item>{ITEM}) )?(?P<field>{FIELD})"
 _EN_OF = rf"(?:that of |as much as )?{_THE}(?P<of>{ITEM})(?:['’]s?)?(?: (?P<of_field>{FIELD}))?"
+_EACH = rf"(?:(?:{FIELD}|가격)?{_J}\s*)?(?:개당|하나당|하나에|한 ?개(?:에|당)|단위당|각각|(?P<one>{NUM})(?:당|에))"
+_FEES = ("invoice.install", "invoice.visit", "invoice.packing", "invoice.other")
+_OFF_WORD = lazy(r"할인|깎|깍|세일|싸게|빼|\boff\b|\bdiscount", re.IGNORECASE)
+_FULL = r"(?:정가|원래 ?가격|기존 ?가격|제 ?값|그대로|할인 ?(?:없이|없음|안 ?(?:해|함)))(?:대로|으로|로)?(?:만)?"
 _RULES: List[Tuple[Any, str]] = [
     # --- Korean
+    (lazy(rf"(?P<item>{ITEM}){_J}\s*(?P<n>{NUM})(?:만큼|만)?\s*(?:더\s*)?(?:늦게|일찍|빨리)\s*시작[가-힣 ]{{0,8}}{_END}"), "later_start"),
+    (lazy(rf"(?P<item>{ITEM}){_J}\s*(?P<n>{NUM})(?:이|가)?\s*(?:밀렸|늦어졌|지연 ?됐|지연되었|더 ?걸렸|더 ?걸려){_FIN}{_END}"), "slipped"),
+    (lazy(rf"(?:{FIELD}{_J}\s*)?(?:(?P<all>{NUM})\s*중(?:에서?|에)?\s*)?(?P<k>{NUM})(?:는|은|만|에만|에는|에 ?대해서만)\s*(?:{FIELD}{_J}\s*)?(?P<n>{NUM})(?:로|을|를|만|씩)?\s*(?:{FIELD}|할인|깎아|빼)?{_J}{_DOES}(?:[\s,]*나머지(?:는|은|에는|만)?\s*(?:{_FULL}|{NUM}\s*{_FULL}){_DOES}(?:이고|이야|야|입니다)?)?{_END}"), "part_off"),
+    (lazy(rf"(?P<all>{NUM})\s*중(?:에서?|에)?\s*(?P<k>{NUM})\s*(?P<n>{NUM})\s*{FIELD}{_J}{_DOES}{_END}"), "part_off"),
+    (lazy(rf"(?:추가(?:로)?|더)\s*(?P<field>{FIELD}){_J}\s*(?P<n>{NUM})(?:로|을|를|만)?{_DOES}{_END}"), "more_off"),
+    (lazy(rf"(?P<field>{FIELD}){_J}\s*(?P<n>{NUM})(?:을|를|만)?\s*(?:더|추가(?:로)?)(?:\s*(?:{_SET}|넣어|받|추가){_FIN})?{_END}"), "more_off"),
+    (lazy(rf"(?P<n>{NUM})(?:을|를|만)?\s*(?:더|추가(?:로)?)\s*(?P<field>{FIELD}){_J}{_DOES}{_END}"), "more_off"),
+    (lazy(rf"(?:그중\s*|그 ?중에?\s*)?(?P<n>{NUM})(?:는|은|만)\s*(?:무료|공짜|서비스|덤|무상)(?:으로|로)?\s*(?:{_DOES}|(?:줘|주|드려|드리|제공|처리)\S{{0,6}}|이야|야|예요|이에요|입니다|이고){_END}"), "free"),
+    (lazy(rf"(?:반품(?:이|은)?\s*(?P<n>{NUM})(?:이|가)?\s*(?:들어왔|들어옴|있었|있어|받았|됐|나왔|생겼|처리)?\S{{0,4}}){_END}"), "returned"),
+    (lazy(rf"(?P<n>{NUM})(?:이|가|는|은)?\s*(?:반품|환불)\s?(?:됐|되었|들어왔|왔|받았|처리)\S{{0,4}}{_END}"), "returned"),
+    (lazy(rf"(?P<item>{ITEM})(?:은|는|만|에만|에)?\s*(?:(?:{FIELD}|개당|하나당|각각){_J}\s*)?(?P<n>{NUM})(?:씩|을|를|만)?(?P<off>\s*(?:{FIELD}|할인|세일|깎아|깎|깍아|빼|싸게)\s*(?:해|하)?{_FIN})?{_END}"), "item_off"),
+    (lazy(rf"(?P<item>{ITEM})(?:은|는|을|를|도)?\s*(?:하나|한 ?개|(?P<n>{NUM}))(?:만)?\s*(?:(?P<up>더(?:\s*(?:추가|넣|줘|해|사|주)\S{{0,5}})?|추가\S{{0,4}})|(?:빼|취소|줄여|줄이)\s?(?:해|하)?{_FIN}){_END}"), "one_more"),
+    (lazy(rf"(?:(?:항목|품목)?\s*순서(?:를|만)?\s*(?:바꿔서?|바꾸고|변경해서?)\s*)?(?P<item>{ITEM})(?:을|를|부터)?\s*(?:제일\s*|가장\s*|맨\s*)?(?:먼저|앞(?:에|으로)|위(?:에|로))\s*(?:보여|나오게|놓|옮겨|둬|두|올려|적어){_FIN}{_END}"), "first"),
+    (lazy(r"나머지(?:는|은|에|에는|만|를)?(?=\s)"), "others"),
+    (lazy(rf"(?P<item>{ITEM})(?:은|는|이|가)\s*[^\d,.?!\ue000-\uf8ff]{{1,16}}?(?:이라서?|라서|니까|어서|해서|아서)\s*{_GONE}{_FIN}{_END}"), "drop"),
     (lazy(rf"{_LIKE}{_J}(?:보다)?\s*(?P<times>{TIMES}){_BY}{_VERB}{_END}"), "like"),
     (lazy(rf"{_LIKE}(?:이랑|랑|과|와|하고)?\s*(?:똑같이|똑같게|같게|동일하게|같은 ?(?:값|수|금액)으로|만큼(?:으로)?|에 ?맞춰서?){_VERB}{_GIVE}{_END}"), "like"),
     (lazy(rf"{_LIKE}보다\s*(?P<n>{NUM})\s*(?:더\s*)?{_MORE}(?:게|이){_VERB}{_END}"), "like"),
@@ -513,7 +657,8 @@ _RULES: List[Tuple[Any, str]] = [
     (lazy(rf"(?:{FIELD}{_J}\s*)?(?P<n>{NUM})\s*중(?:에서?)?\s*(?P<some>{NUM}){_J}\s*(?:취소|반품|빼|제외|안)\s?\S{{0,6}}{_END}"), "count"),
     (lazy(rf"(?:{FIELD}{_J}\s*)?(?:앞의|처음|첫)?\s*(?P<first>{NUM})(?:까지)?(?:는|은|만)?\s*(?:정가|원래 ?가격|기존 ?가격|그대로)(?:으로|로)?(?:만)?(?:이고|{_DOES})[\s,]*"
           rf"(?:(?:추가|나머지|그 ?다음|초과)\s*(?P<more>{NUM})|(?:그 ?)?(?:이상|초과분|초과 ?수량|초과|넘는 ?(?:것|거|건|수량|분|만큼)|나머지)(?:부터)?){_J}\s*(?P<n>{NUM})(?:에|으로|로|을|를)?\s*(?:{FIELD}|할인)?{_J}\s*(?:줘|주세요)?{_DOES}{_END}"), "step"),
-    (lazy(rf"(?:개당|하나당|한 ?개(?:에|당)|1개당|단위당|각각)\s*(?P<n>{NUM})(?:씩|을|를)?\s*(?:더\s*)?(?:(?:{FIELD}|싸게|깎아|깍아|빼|내려|낮춰|할인)\s*(?:해|하)?{_FIN}){_END}"), "each_off"),
+    (lazy(rf"{_EACH}\s*(?P<n>{NUM})(?:씩|을|를)?\s*(?:더\s*)?(?P<more>{_UP}|비싸게\s*(?:해|하)?|(?<=더\s)받|(?<=더)받){_FIN}{_END}"), "each_off"),
+    (lazy(rf"{_EACH}\s*(?P<n>{NUM})(?:씩|을|를)?\s*(?:더\s*)?(?:(?:{FIELD}|싸게|깎아|깍아|빼|내려|낮춰|할인)\s*(?:해|하)?{_FIN}){_END}"), "each_off"),
     (lazy(rf"(?P<field>{FIELD}){_J}\s*(?P<n>{NUM}){_J}\s*비과세(?:로)?{_VERB}{_END}"), "free_meal"),
     (lazy(rf"비과세\s*(?P<field>{FIELD}){_J}\s*(?P<n>{NUM}){_J}{_VERB}{_END}"), "free_meal"),
     (lazy(rf"(?P<field>{FIELD}){_J}\s*(?:(?:무료|공짜|0원){_BY}{_VERB}|(?:취소|없던 ?걸로|없애|빼|삭제|안 ?받을게)\s*(?:해|하)?{_FIN}){_END}"), "nothing"),
@@ -524,8 +669,8 @@ _RULES: List[Tuple[Any, str]] = [
     (lazy(rf"(?P<result>{RESULT})(?:에서|에)\s*(?P<n>{NUM})(?:을|를|만)?\s*(?:더\s*)?(?:(?P<field>{FIELD})\s*(?:해|하)?|깎아|깍아|빼|덜어|할인 ?(?:해|하)|에누리 ?(?:해|하)){_FIN}{_END}"), "off"),
     (lazy(rf"(?:이거(?:는)?\s*|이건\s*|이 ?건(?:은)?\s*)?(?:전부\s*|모두\s*)?(?:면세|영세율|비과세)(?:\s*(?:상품|품목|제품|거래|대상))?(?:로|으로|을|를)?\s*(?:이야|이에요|입니다|야|예요|임|{_SET}{_FIN})?{_END}"), "untaxed"),
     (lazy(rf"(?P<field>{FIELD})(?:는|은|를|을)?\s*(?:면제|안 ?붙어|없어|없이){_VERB}{_END}"), "untaxed"),
-    (lazy(rf"{_T}{_J}\s*(?:(?P<was>{NUM})(?:에서)\s*)?(?:(?P<n>{NUM})|(?P<times>{TIMES}))(?:을|를|만)?{_BY}{_VERB}(?:이야|야|이에요|입니다)?{_END}"), "value"),
-    (lazy(rf"(?P<item>{ITEM})(?:은|는|이|가|을|를|만|도)?\s*(?:(?P<n>{NUM})|(?P<times>{TIMES}))(?:을|를|만)?{_BY}{_VERB}{_END}"), "value"),
+    (lazy(rf"{_T}{_J}\s*(?:(?P<was>{NUM})(?:에서)\s*)?(?:(?P<n>{NUM})|(?P<times>{TIMES}))(?:을|를|만|도)?{_BY}{_VERB}(?:이야|야|이에요|입니다|이고|인데|이었어|였어)?{_END}"), "value"),
+    (lazy(rf"(?P<item>{ITEM})(?:은|는|이|가|을|를|만|도)?\s*(?:(?P<n>{NUM})|(?P<times>{TIMES}))(?:을|를|만)?{_BY}{_VERB}(?:이야|야|이에요|입니다|이고|인데|이었어|였어)?{_END}"), "value"),
     (lazy(rf"(?P<item>{ITEM})(?:은|는|을|를|이|가|도)?\s*{_GONE}{_FIN}{_END}"), "drop"),
     (lazy(rf"(?P<item>{ITEM})\s*대신(?:에)?\s*(?P<new>[가-힣a-z]{{1,12}}?)(?:으로|로){_VERB}{_END}"), "rename"),
     (lazy(rf"(?:전부|모두|각각|(?:모든 ?)?(?:항목|품목)(?:을|은)?)(?:\s*다)?\s*(?P<n>{NUM}){_BY}{_VERB}{_END}"), "every"),
@@ -534,6 +679,20 @@ _RULES: List[Tuple[Any, str]] = [
     (lazy(rf"(?P<name>[가-힣][가-힣a-z ]{{0,11}}?)(?:은|는|을|를|도)?\s+(?P<k>{NUM})(?:에|을|를|씩|짜리(?:로)?)?\s*(?:(?P<n>{NUM})(?:에|을|를|씩|짜리로?)?\s*)?(?:{_UP}|넣어|넣|더 ?해){_FIN}{_END}"), "new_item"),
     (lazy(rf"(?P<name>[가-힣][가-힣a-z]{{0,11}}?)(?:을|를|도)\s*(?:추가 ?(?:해|하)|넣어|넣){_FIN}{_END}"), "new_item"),
     # --- English
+    (lazy(rf"start {_THE}(?P<item>{ITEM}) (?P<n>{NUM}) (?:later|earlier|sooner){_END}"), "later_start"),
+    (lazy(rf"{_THE}(?P<item>{ITEM}) (?:slipped|is delayed|was delayed|slips)(?: by)? (?P<n>{NUM}){_END}"), "slipped"),
+    (lazy(rf"(?:put |give )?(?P<k>{NUM})(?: of them| {FIELD})? (?:at|get|with) (?:a )?(?P<n>{NUM}) (?:off|{FIELD})(?:,? (?:and |but )?(?:the )?(?:rest|others|remainder)(?: (?:stay|are|is|remain))? (?:at )?(?:the )?(?:(?:full|regular|normal|list|original) (?:price|{FIELD})|as (?:they|it) (?:are|is)))?{_END}"), "part_off"),
+    (lazy(rf"(?:take |give |put )?(?:a )?(?P<n>{NUM}) (?:off|{FIELD}) (?:on |for )?(?:only |just )?(?P<k>{NUM})(?: of (?:the |them)?(?P<all>{NUM})?(?: (?:{FIELD}|units?|pieces?|items?))?)?{_END}"), "part_off"),
+    (lazy(rf"(?:(?:give|get|offer) (?:them|him|her|us|it|the (?:customer|client|buyer)) |add |apply |take |knock )?(?:an |a |another )?(?:extra |additional |further |more )?(?P<n>{NUM}) (?:(?P<field>{FIELD})|off)(?: more| on top)?{_END}"), "extra"),
+    (lazy(rf"(?:raise|increase|bump|lift) (?:the price of )?(?:each|every)(?: (?:one|unit|item|piece|{FIELD}))?(?: price)? by (?P<n>{NUM})(?P<more>){_END}"), "each_off"),
+    (lazy(rf"(?:charge |add )(?P<n>{NUM}) (?:more )?(?:for|to|per) (?:each|every)?(?: ?(?:one|unit|item|piece))(?P<more>){_END}"), "each_off"),
+    (lazy(rf"(?:make |give (?:them |us )?)?(?P<n>{NUM})(?: of (?:them|those))?(?: (?:are|is))? (?:for free|free(?: of charge)?|on the house|complimentary){_END}"), "free"),
+    (lazy(rf"(?:(?:we )?(?:got|had|received) )?(?P<n>{NUM}) (?:(?:were|was|got|have been) returned|returns?|came back|(?:were |was )?sent back){_END}"), "returned"),
+    (lazy(rf"(?:remove|drop|cancel|delete|take (?:out|off|away)|no|without|waive) {_THE}(?P<field>{FIELD})(?: fee| cost| charge)?{_END}"), "nothing"),
+    (lazy(rf"add (?:a |an )?(?P<n>{NUM}) (?:for|as) {_THE}(?P<field>{FIELD})(?: fee| cost| charge)?{_END}"), "value"),
+    (lazy(rf"add {_THE}(?P<field>{FIELD})(?: fee| cost| charge)?(?: of| for| at)? (?P<n>{NUM}){_END}"), "value"),
+    (lazy(rf"{_THE}(?P<item>{ITEM}) (?:at |get )?(?P<n>{NUM})(?P<off> (?:off|{FIELD})){_END}"), "item_off"),
+    (lazy(rf"(?:make|set|change) {_THE}(?P<item>{ITEM})(?: to)? (?P<n>{NUM}){_END}"), "value"),
     (lazy(rf"{_EN_SET}{_EN_T} (?:to|=|at|is|be)?\s*(?P<times>{TIMES}) {_EN_OF}{_END}"), "like"),
     (lazy(rf"{_EN_SET}{_EN_T} (?:to )?(?:be )?(?:the same as|equal to|match|to match) {_EN_OF}{_END}"), "like"),
     (lazy(rf"{_EN_SET}{_THE}(?P<field>{FIELD}) (?:of )?{_THE}(?P<item>{ITEM}) (?:to )?(?:be )?(?:the same as|equal to|match|to match) {_EN_OF}{_END}"), "like"),
@@ -575,7 +734,7 @@ def taken_back(a: "Agent", text: str) -> Optional[Any]:
 
 def reader(a: "Agent", text: str) -> Optional[_Reader]:
     """What the whole of `text` changes, or None when it is not all changes."""
-    if len(text) > worded.MAX_CHARS or re.search(r"항상|연동|자동으로|\balways\b|\blinked?\b", text.lower()) or _COLON.match(text):
+    if len(text) > worded.MAX_CHARS or re.search(r"항상|연동|자동으로|\balways\b|\blinked?\b", text.lower()) or speech.wavers(text.lower()) or _COLON.match(text):
         return None
     said = worded.read(a, text)
     if said is None:
