@@ -133,6 +133,22 @@ class Truth(Talk):
         self.assertIn("외 14개", said)
         self.assertNotIn("n19.txt", said)
 
+    def test_an_ignored_file_that_changed_is_told(self):
+        self.write(".gitignore", ".env\n")
+        self.write(".env", "KEY=1\n")
+        self.assertRegex(self.say("a.txt 고쳐줘", **{"a_txt": "x\n", "_env": "KEY=2\n"}), r"\.env.*원본에는 넣지 않")
+        self.assertEqual(self.read(".env"), "KEY=1\n")
+
+    def test_a_key_goes_in_without_a_commit_when_the_user_says_so(self):
+        key = "ghp_" + "a1B2c3D4e5" * 3
+        said = self.say("conf.py 만들어줘", conf_py=f"x = 1\nT = '{key}'\n")
+        self.assertIn("conf.py 2번째 줄", said)
+        self.assertNotIn(key, said + self.quiet("diff 보여줘"))
+        self.assertIsNone(self.read("conf.py"))
+        self.quiet("적용해줘")
+        self.assertIn(key, self.read("conf.py"))
+        self.assertNotIn(key, git(self.ws, "log", "-p", "HEAD"))
+
 
 class Turning(Talk):
     def test_back_and_again_step_by_step(self):

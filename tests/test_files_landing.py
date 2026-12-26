@@ -258,6 +258,44 @@ class Keeping(Folder):
         self.assertEqual(self.read("a.txt"), LINES)
 
 
+class Ignored(Folder):
+    def setUp(self):
+        super().setUp()
+        self.write(".gitignore", ".env\nnode_modules/\n")
+        git(self.ws, "add", "-A")
+        git(self.ws, "commit", "-qm", "ignore")
+        self.write(".env", "KEY=1\n")
+        self.write("node_modules/m/index.js", "m\n")
+
+    def test_copies_and_links(self):
+        for clones in (True, False):
+            with self.subTest(clones=clones), mock.patch.object(landing, "_clone", landing._clone if clones else lambda *a: False):
+                n = 1 if clones else 2
+                wt = self.edit(n, a=f"x{n}\n")
+                self.assertTrue(os.path.exists(os.path.join(wt.root, "node_modules/m/index.js")))
+                self.write(".env", "KEY=2\n", wt.root)
+                got = self.m.merge(wt)
+                self.assertEqual((got.status, got.files, got.ignored), ("clean", ["a.txt"], [".env"]))
+                self.assertEqual((self.read(".env"), self.read("node_modules/m/index.js")), ("KEY=1\n", "m\n"))
+                self.assertNotIn("node_modules", git(self.ws, "log", "--all", "--name-only", "--format="))
+
+    def test_goa_stays_out_of_git_status(self):
+        self.m.merge(self.edit(a="x\n"))
+        os.makedirs(os.path.join(self.ws, ".goa", ".git"), exist_ok=True)
+        subprocess.run(["git", "init", "-q", os.path.join(self.ws, ".goa")], check=True)
+        self.assertEqual(git(self.ws, "status", "--porcelain", "-uall"), "")
+        self.manager()
+        with open(os.path.join(self.ws, ".git/info/exclude")) as f:
+            self.assertEqual(f.read().count("/.goa/"), 1)
+
+    def test_a_private_file_nobody_ignores_is_in_no_commit(self):
+        self.write("prod.pem", "secret\n")
+        wt = self.edit(a="x\n")
+        self.assertTrue(os.path.exists(os.path.join(wt.root, "prod.pem")))
+        self.m.merge(wt)
+        self.assertNotIn("secret", git(self.ws, "log", "-p", "--all"))
+
+
 class Plain(Folder):
     vcs = False
 
@@ -281,6 +319,21 @@ class Plain(Folder):
             self.assertIsNone(self.m.create(1))
         self.assertTrue(self.m.say_once("too_large"))
         self.assertFalse(self.manager().say_once("too_large"))
+
+
+class Keys(unittest.TestCase):
+    def test_a_key_and_what_only_looks_like_one(self):
+        key = "sk-ant-api03-" + "Ab3dE5gH" * 6
+        self.assertEqual(_secret_line(f"x = 1\nTOKEN = '{key}'\n"), 2)
+        self.assertEqual(_secret_line("DB_PASSWORD=hunter2hunter2\n"), 1)
+        for fine in ("PASSWORD = os.environ.get('PASSWORD')", "API_KEY = your-api-key-here1", "password = load_password2()", "x = 1"):
+            self.assertEqual(_secret_line(fine), 0, fine)
+
+    def test_quick_on_long_repeated_text(self):
+        for piece in ("a.", "PASSWORD=", "sk-", "https://a:", "파일 ", "적용하기 전에 ", "eyJ", "bearer "):
+            began = time.process_time()
+            _secret_line(piece * (20000 // len(piece)))
+            self.assertLess(time.process_time() - began, 3, piece)
 
 
 if __name__ == "__main__":
