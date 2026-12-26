@@ -79,6 +79,7 @@
   "tests.test_multi_correct": 2.0,
   "tests.test_new_lists": 43.0,
   "tests.test_new_specs": 10.0,
+  "tests.test_not_yet": 6.0,
   "tests.test_number_doubts": 6.0,
   "tests.test_numbers_without_a_place": 7.0,
   "tests.test_oauth": 2.0,

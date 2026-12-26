@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify
+from . import butone, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify, waiting
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -855,6 +855,10 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
+                waited = waiting.answer(self, text)
+                waited = waited if waited is not None else butone.answer(self, text)
+                if waited is not None:
+                    return waited
                 changed = trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None
                 if changed is None and self.n:
                     changed = confirm.answer(self, text)
@@ -893,7 +897,7 @@ class Agent:
         """`_submit_one`; when it fails, the user is told before the error goes on to the caller."""
         try:
             return self._submit_one(text)
-        except (gitstore.Damaged, Cancelled, taking.Pass):
+        except (gitstore.Damaged, Cancelled, taking.Pass, waiting.Caught):
             raise
         except Exception as e:
             _log.error("req.%d failed: %s", self.n, http.masked(str(e))[:300])
@@ -1740,6 +1744,7 @@ class Agent:
     def _start(self, text: str, n: int, independent: bool, skill: Optional[Skill] = None,
                claims: Sequence[Claim] = ()) -> Tuple[Task, List[Answer]]:
         """Open req/<n> for new work. `skill` and `claims` are given for a list, which is made from the message itself."""
+        waiting.stop(self, writes=True)
         made = skill is not None
         skill = skill or self._route(text, self.open_tasks() if independent else ())
         if self._side == "goa" and isinstance(skill, UnownedSkill):
@@ -2356,6 +2361,7 @@ class Agent:
         """Correct the claims of one request on `state`, commit it to the request's branch, and return the facts
         its interim answer is written from."""
         req = trailers["Request"]
+        waiting.settle(self, state)
         # same commit and same answer whichever claim the request names first: state order, new claims by id
         pos = {c.id: i for i, c in enumerate(state)}
         claims = sorted(claims, key=lambda c: (pos.get(c.id, len(pos)), c.id))
@@ -2945,6 +2951,7 @@ class Agent:
     def _record_answer(self, kind: str, text: str, req: str, rel: str, conf: float,
                        ref: str, sha: str, user_text: str = "",
                        extra: Optional[Dict[str, str]] = None, quick: bool = False, brief: str = "") -> Answer:
+        waiting.stop(self)
         source = f"{ref}@{self.repo.short(sha)}"
         if self._notices:
             brief = " ".join([brief, *self._notices]) if brief else ""

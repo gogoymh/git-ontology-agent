@@ -12,7 +12,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, lists, log, notes, seek, settled
+from . import i18n, inquiry, lists, log, notes, seek, settled, speech
 from .patterns import lazy
 from .intake import Message, whole
 from .ontology import CONFIRMED, CONSTRAINT, DECISION, FINDING, Claim, State
@@ -39,6 +39,23 @@ _EN = (("<=", lazy(r"\b(?:not|never|cannot|can['’]?t|mustn['’]?t|shouldn['�
        ("<=", lazy(r"\b(?:at most|no more than|up to|within|under|below|or less|or under)\b|^\W*(?:please |i want to |let['’]s )*(?:limit|cap)\b.*\b(?:to|at)\b")),
        ("<", lazy(r"\b(?:less than|lower than|strictly (?:under|below))\b")),
        (">=", lazy(r"\b(?:at least|no less than|or more|above|over)\b")), (">", lazy(r"\b(?:more than|greater than|higher than)\b")))
+# "할인은 최대 10%까지만", "최소 주문 수량은 50개야", "the discount can be at most 10%": the most or the least a value may be
+_N = r"[₩$]?[\d][\d,.]*\s?(?:천만|백만|십만|만|천|억)?\s?(?:%|퍼센트|프로|원|개|명|일|시간|권|장|대|병|박스|건)?"
+_SOFT = r"(?:이에요|예요|이야|야|입니다|임|이다|다|로 ?(?:제한|한정)\S*|만 ?(?:가능|돼|됩니다)\S*)?"
+_CAPS = (("<=", lazy(rf"(?:최대(?:한|로)?|많아야|커야|기껏해야|아무리 ?많아도)\s*{_N}\s*(?:까지(?:만|야|이야|예요|입니다|가능|는)?|{_SOFT})(?:\s*(?:가능|돼|됩니다|허용|할인|줄 ?수 ?있)\S*)?[\s.!]*$|{_N}\s*까지(?:는|만|밖에|만은)?\s*(?:(?:해|깎아|빼|할인해|낮춰|내려)?\s?(?:줄|드릴|할|해줄|받을|쓸|낼|살|팔) ?수 ?(?:있|없)|(?:해|깎아|할인해)?\s?(?:줄게|드릴게|주자|줘도 ?돼|안 ?돼|못 ?(?:해|줘)))\S*[\s.!]*$|(?:상한|최대치|최대값|최댓값|최대 ?[가-힣]{{1,8}})(?:은|는|이|가)?\s*{_N}\s*{_SOFT}[\s.!]*$|{_N}\s*(?:까지만|을? ?넘기지 ?말)[\s.!]*$")),
+         (">=", lazy(rf"(?:최소(?:한|로)?|적어도)\s*{_N}\s*(?:은|는)?\s*(?:{_SOFT}|부터\S*|(?:해야|돼야|되어야|사야|주문해야|있어야|필요)\S*(?: ?(?:해|돼|한다|합니다|돼요|해요))?)[\s.!]*$|(?:하한|최소치|최소값|최솟값|최소 ?[가-힣]{{1,6}}(?: ?[가-힣]{{1,6}})?)(?:은|는|이|가)?\s*{_N}\s*(?:{_SOFT}|부터\S*)[\s.!]*$")),
+         ("<=", lazy(r"\b(?:at most|no more than|a maximum of|max(?:imum)? of|capped at|(?:up to|as much as) [\d,.]+ ?%? (?:only|at most|max))\b|\b(?:the )?(?:max(?:imum)?|highest|largest|biggest)(?: allowed| possible)? [a-z ]{2,30}? is\b|\bcan(?:not|['’]?t) (?:go|be) (?:over|above|more than|higher than)\b")),
+         (">=", lazy(r"\b(?:at least|no less than|no fewer than|a minimum of|min(?:imum)? of)\b|\b(?:the )?(?:min(?:imum)?|lowest|smallest)(?: allowed| possible)? [a-z ]{2,30}? is\b|\bcan(?:not|['’]?t) (?:go|be) (?:under|below|less than|lower than|fewer than)\b")))
+
+
+def caps(text: str) -> str:
+    """The direction of a limit told as the most or the least a value may be; "" for an order or a question."""
+    t = text.lower()
+    if len(t) > 120 or len(re.findall(r"\d[\d,.]*", t)) != 1 or re.search(r"[?？]|얼마|몇 ", t) or speech.ORDER.search(re.sub(r"줄 ?수 ?(?:있|없)", " ", t)):
+        return ""
+    return next((op for op, pat in _CAPS if pat.search(t)), "")
+
+
 _NAMED = lazy(r"^\W*(?P<name>.{1,40}?)(?:의)?\s*(?P<side>한도|상한선?|하한선?|최대치|최소치)(?:은|는|을|를)?\s*(?=[\d₩])|^\W*(?:set )?(?:a |the )?(?P<en>upper|lower|maximum|max|minimum|min)?\s?limit (?:of|on|for) (?:the )?(?P<of>[a-z ]{1,40}?) (?:is|to|at|of) ")
 _LIST = lazy(r"(?:지켜야|지킬|정해 ?둔|걸어 ?둔|정한|설정한|걸린|지금|현재|무슨|어떤)\s*[가-힣 ]{0,8}(?:조건|한도|제한|상한|하한)[가-힣 ]*(?:뭐|무엇|있|알려|보여|목록|정리|어떻게)|^\W*(?:조건|한도|제한)(?: ?목록)?(?:은|는|이|가|을|를)?\s*(?:뭐|무엇|있|알려|보여|다 ?보여)[가-힣 ]*\W*$"
                    r"|\b(?:what|which|list|show)\b.*\b(?:limits?|constraints?|conditions)\b(?!.*\d)")
@@ -148,6 +165,8 @@ def _op(t: str) -> str:
     for op, pat in _KO:
         if pat.search(t):
             return op
+    if caps(t):
+        return caps(t)
     m = _NAMED.search(t)
     if m:
         side = m.group("side") or m.group("en") or "max"
@@ -185,6 +204,8 @@ def _target(a: "Agent", t: str, at: int) -> Optional[Tuple["inquiry.Job", str]]:
         for s in inquiry._spoken(t, job.skill, state):
             if inquiry._number(state.get(s.cid).value) or state.get(s.cid).value is None:
                 hits.append((s.start, inquiry.Job(job.skill, state, job.ref), s.cid))
+    if not hits and caps(t):   # "할인은 최대 10%까지만": an input called by a word of its own
+        hits = [(s.start, job, s.cid) for job in a._jobs() for s in inquiry._by_keyword(t, job.skill, job.state)][:1]
     ids = [h for h in hits if h[0] < at] or hits
     if not ids:
         return None
@@ -264,6 +285,7 @@ def _set(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim,
     if len(numbers) != 1:
         return None
     job, cid = _target(a, t, numbers[0].start) or first
+    cid = _of_item(job, t, cid)
     if settled.another(text, job.skill) or any(s.name != job.skill.name and not any(j.skill.name == s.name for j in a._jobs()) for s in settled.owners(a.skills, text)):
         return None  # a condition of work that is only being asked for
     if cid in job.skill._items and re.search(r"예산|budget|한도|limit", job.skill.label(cid).lower()):
@@ -283,6 +305,17 @@ def _set(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim,
     if other is not None:
         said += say(f" 앞서 정한 {_show(a, job.state, other, say)} 조건과 함께 지킬 수는 없습니다.", f" It cannot hold together with the earlier limit: {_show(a, job.state, other, say)}.")
     return notes.keep(a, text, n, "limits", said, [claim])
+
+
+def _of_item(job: "inquiry.Job", t: str, cid: str) -> str:
+    """"의자는 최대 40개까지만" limits how many chairs there are, not what they come to: the unit says which value is meant."""
+    if getattr(job.skill, "kind", "") != lists.QUOTE:
+        return cid
+    names = [i for i, x in job.skill.items if x.lower() in t]
+    if len(names) != 1 or re.search(r"금액|합계|소계|총|단가|가격|수량|할인|\b(?:total|subtotal|amount|price|quantity|discount)\b", t):
+        return cid
+    count = re.search(r"\d[\d,.]*\s?(?:개|명|권|장|대|병|박스|건|units?|pieces?|pcs)", t) or not re.search(r"원|만|%|won|\$", t)
+    return f"{job.skill.name}.q{names[0]}" if count and job.state.get(f"{job.skill.name}.q{names[0]}") is not None else cid
 
 
 def _set_day(a: "Agent", text: str, n: int, main: State, held: Sequence[Tuple[Claim, Limit]], say: "inquiry._Words") -> Optional[List["Answer"]]:

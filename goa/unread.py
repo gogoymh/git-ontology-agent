@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Sequence
 
 from . import i18n, inquiry, log, notes, offers
 from .intake import Message, whole
-from .patterns import lazy
+from .patterns import later, lazy
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from .ontology import Claim, State
 
 _log = log.get("unread")
+waiting = later("waiting")
 MAX_CHARS = 400          # a longer message is read by its headings and lines, not word by word
 
 # --- Korean --------------------------------------------------------------------------------------------------------------------
@@ -43,7 +44,7 @@ _VERBS = (r"(?:바꿔|바꾸|바꿨|바꿀|바꾼|바꿈|바뀌|바뀐|바뀔|�
           r"해줘|해주|해줄|해라|해봐|해서|했어|했는|했고|했습|했네|했다|했음|했으|하자|하고|하는|하기|하면|하려|하지만|하시|하겠|하죠|합시|합니|할게|할래|할까|할거|할 ?거|할지|하니|한다|드려|드리|드릴|됐어|됐고|됐는|됐습|됐네|됐다|됐음|되었|되고|되는|되게|돼서|됩니|된거|된 ?거|돼요|"
           r"원하|원한|원해|원했|필요|좋겠|좋아|좋을|가자|갑시|가죠|갈게|가주|가줘|가요|보여|알려|말해|주세|주시|주실|주고|줄래|줄게|줬어|줬고|줬으|달래|달라|달랍|주라|줄이|있어|있고|있는|있음|있습|없어|없고|없이|없는|없음|없습|놔줘|둬줘|두자|두고|놓고|기억|확정|결정|맞습|맞아|맞는|맞을|맞고|맞지|같아|같은데|같습|같다|같네|적었|적어|적은|말했|말한|말씀|써버|들어갔|낮아|높아|내려갔|올라갔|잃|고장|파손|훼손|망가|부족|모자라|갖다|통일|뽑아|협의|협상|합의|부서|찢어|터졌|상담|논의|의논|상의|요청|승인|허락|나왔|나온|가져|갖고|사왔|사오|주워|얻었|얻어|찾았|찾은|빌려|갚았|바람|드렸|드린|모아|모았|들었|들어|결재|체결|계약|양보|교환|교체|대체|환산|재계산|다운|업시|세팅|셋팅|픽스|컨펌|오더|캔슬|오케이|오키|가능|괜찮|나을|나은|낫겠|충분|적당|딱맞|알겠|알았|봐줘|봐주|바랍|바라|바래|고맙|감사|부탁)")
 _SHORT = r"(?:해|하|했|할|한|함|됐|되|돼|된|될|됨|줘|주|줄|줬|준|받|사|산|샀|살|팔|판|써|쓰|썼|쓴|쓸|넣|빼|뺀|뺄|냈|내|낸|갈|가|갔|간|와|왔|온|올|둬|두|둘|둔|놔|놓|있|없|잡|타|탔|탄|나|났|난|늘|줄|깎)"
-_ENDS = r"(?:[어아요고자서며면니네지죠줘주시세라래다습을를게겠었았는은던데대까봐드려되기음렴구군도만버린릴야했둬놔셔셨십으신실해하쥬용욤염됐된될돼와왔올진질졌져길긴건거걸것같곤든듯로부탁좀낼냈볼보본봤달랬났난날나싶있없말썼쓰써싹치쳐히합됩냐노뒀둘두먹놨십갔가간갈겁예이니다줄준줬받럽할한함인일임중낌싼]|드립|바랍|해드|버렸|버려){0,9}"
+_ENDS = r"(?:[어아요고자서며면니네지죠줘주시세라래다습을를게겠었았는은던데대까봐드려되기음렴구군도만버린릴야했둬놔셔셨십으신실해하쥬용욤염됐된될돼와왔올진질졌져길긴건거걸것같곤든듯로부탁좀낼냈볼보본봤달랬났난날나싶있없말썼쓰써싹치쳐히합됩냐노재뒀둘두먹놨십갔가간갈겁예이니다줄준줬받럽할한함인일임중낌싼]|드립|바랍|해드|버렸|버려){0,9}"
 # nouns of the work every list or quote has, whatever its own names are
 _NOUNS = (r"(?:값|금액|가격|단가|단위|수량|갯수|개수|숫자|비용|총액|총합|합계|총계|총 ?금액|견적서?|항목|품목|물건|물품|상품|제품|간식|커피|건|거|것|걸|게|건|부분|쪽|안|내용|조건|기준|원래|처음|기존|기본|정가|제값|원가|이전|이후|이상|이하|초과분?|초과|미만|나머지|전체|전부|모두|모든|일괄|각각|각|개당|연장|비|마진|마진율|이익|이익률|판매가|연봉|월급|작업|계산|서|하나당|단위당|인당|매달|매월|매주|매일|매년|"
           r"고객사?|고객님|손님|거래처|클라이언트|업체|상대방|본사|사장님?|대표님?|팀장님?|부장님?|과장님?|상사|선생님|옆집|이웃|친구|동료|가족|부모님|동생|엄마|아빠|직원|팀원|팀|회사|우리|저희|제가|내가|나|저|본인|너|이번|지난번|다음|요청|주문|변동|변경사항|수정사항|정정|할인|할인율|할인가|세일|세금|부가세|부가세율|세율|별도|포함|제외|면세|영세율|비과세|과세|배송비?|운임|운반비|설치비|출장비|추가금|"
@@ -73,7 +74,7 @@ one two three four five six seven eight nine ten eleven twelve thirteen fourteen
 customer customers client clients buyer boss manager company team user guest guests people person persons side
 day days week weeks month months year years hour hours minute minutes am pm monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december weekend weekends holiday holidays off date dates
 said says say told tell asked ask asks agreed decided decide decides mean meant means think thought know see show look because since if when while how much many long upon
-way bit little lot much place top bottom front side box boxes set sets bottle bottles bag bags pack packs kg km g m cm mm kwh k gpa ppl x apiece altogether total's scratch never mind default standard whole entire together separately separate currently current later on's s t d re ve ll b r possible keeping unchanged always parallel run simultaneously between margin else minimum maximum orange expenses cap run mistake mistakes wrong bring brings brought damaged damage defective faulty missing found morning evening afternoon tonight night should've would've could've shouldn't wouldn't couldn't don't doesn't didn't won't can't isn't wasn't aren't weren't haven't hasn't there're
+way bit little lot much place top bottom front side box boxes set sets bottle bottles bag bags pack packs kg km g m cm mm kwh k gpa ppl x apiece altogether total's scratch never mind default standard whole entire together separately separate currently current later on's s t d re ve ll b r possible keeping unchanged always parallel run simultaneously between margin else minimum maximum orange expenses cap run p redacted secret mistake mistakes wrong bring brings brought damaged damage defective faulty missing found morning evening afternoon tonight night should've would've could've shouldn't wouldn't couldn't don't doesn't didn't won't can't isn't wasn't aren't weren't haven't hasn't there're
 typo misread mistyped miscounted meeting negotiated negotiation agreement deal offer offered offers special promo promotion sale markup bulk stock inventory warehouse store shop market supplier supplier's vendor staff colleague friend family everyone somebody someone nobody anything nothing something revise revised revision amend amended edit edited tweak shave trim trimmed boost lift hike slash plus minus till until exactly roughly approximately almost nearly per definitely probably certainly simply quickly directly immediately finally eventually unfortunately luckily honestly basically hold stay stays leave left stick sticking happen happened became become turn turned turns grew grown fell fallen rose risen climbed doubled went gone buying bringing putting doing using giving selling ordering wanting needing asking telling saying think thinking guess suppose hope sounds looks seems feels works fine okay alright cool awesome cheers ta appreciated appreciate much ever along others' both neither either whichever whatever against among within throughout during due according based agreed-upon accepted accept confirmed confirm approve approved approves final finalize finalise finalized fixed settle settled lock locked
 """.split())
 
@@ -98,12 +99,13 @@ def left(text: str, names: Iterable[str]) -> List[str]:
     """The words of `text` that are neither one of `names`, a number, nor a word a change is told with."""
     if len(text) > MAX_CHARS:
         return []
-    t = " ".join(text.lower().split())
+    t = " ".join(re.sub(r"\[[A-Z_]+\]", " ", text).lower().split())
     for w in sorted({x for x in names if x}, key=lambda x: (-len(x), x)):
-        if w not in t:
+        one = w[:-1] if w.isascii() and len(w) > 3 and w.endswith("s") else w
+        if one not in t:
             continue
         if w.isascii():
-            t = re.sub(rf"(?<![a-z]){re.escape(w)}(?:e?s)?(?![a-z])", "·", t)
+            t = re.sub(rf"(?<![a-z]){re.escape(one)}(?:e?s)?(?![a-z])", "·", t)
         elif len(w) > 1:
             t = re.sub(rf"(?<![가-힣]){re.escape(w)}" if len(w) < 3 else re.escape(w), "·", t)
         else:
@@ -143,6 +145,8 @@ def words(a: "Agent", skill: Any, state: "State", claims: Sequence["Claim"], tex
 
 def guard(a: "Agent", skill: Any, state: "State", claims: Sequence["Claim"], text: str, n: int, ref: str, undo: Any = None) -> Optional[List["Answer"]]:
     """The answer that holds a correction back because a word beside it could not be read; None when all of it was."""
+    if getattr(a._now, "waits", False):
+        waiting.stop(a, skill, claims, words(a, skill, state, claims, text) if isinstance(skill, SpecSkill) else ())
     if undo is not None or not claims or getattr(a._now, "all_read", False) or not isinstance(skill, SpecSkill) or not a.offline:
         return None
     strange = words(a, skill, state, claims, text)
