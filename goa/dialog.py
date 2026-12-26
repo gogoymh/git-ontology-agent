@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, adopt, beside, chain, daily, everyday, handover, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
-    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
+across, adopt, beside, chain, daily, everyday, handover, household, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
+    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "household", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
 
 
 _tell = notes.tell
@@ -166,7 +166,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = chain.answer(a, text, n) if n > 1 else None
     if got is not None:
         return got
-    said = None if _HEADED.match(text) else daily.answer(text, a.lang)
+    said = None if _HEADED.match(text) else daily.answer(text, a.lang) or household.answer(text, a.lang)
     if said is not None:
         return chain.tell(a, text, n, said)
     got = (across.answer(a, text, n) or handover.answer(a, text, n)) if a._jobs() else None

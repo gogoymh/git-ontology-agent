@@ -774,7 +774,7 @@ class CalendarSkill(Skill):
     produces = ("meeting.tomorrow",)
 
     # what a meeting leaves behind, where it is, and meetings of other days: the demo calendar holds none of it
-    _OTHER = re.compile(r"회의(?:록|실|자료)|회의 ?비(?:용)?|회의 (?:총비용|요약)|\bmeeting costs?\b|\bcost of (?:a|the) meeting\b|회의 ?(?:내용|결과|참석자)|미팅 ?(?:노트|내용|결과)|(?:지난|저번|어제|그제|모레|다음 ?주|다음 ?달|이번 ?달)[^.?!]{0,12}(?:회의|미팅)"
+    _OTHER = re.compile(r"[월화수목금토일]요일[^?？,]{0,20},\s?[월화수목금토일]요일|(?:회의|미팅).{0,12}(?:잡아|잡자|예약|만들어|추가)|^[^?？]*\d\s?시(?!간)[^?？]{0,14}(?:회의|미팅)[^?？]*$|^[^?？]*(?:회의|미팅)[^?？]{0,14}\d\s?시(?!간)[^?？]*$|\b(?:book|schedule|set up|arrange)\b[^?]{0,20}\bmeeting|회의(?:록|실|자료)|회의 ?비(?:용)?|회의 (?:총비용|요약)|\bmeeting costs?\b|\bcost of (?:a|the) meeting\b|회의 ?(?:내용|결과|참석자)|미팅 ?(?:노트|내용|결과)|(?:지난|저번|어제|그제|모레|다음 ?주|다음 ?달|이번 ?달)[^.?!]{0,12}(?:회의|미팅)"
                         r"|\bmeeting (?:room|notes?|minutes|summary)\b|\b(?:last|yesterday|next (?:week|month))\b[^.?!]{0,20}\bmeeting\b|\bmeeting\b[^.?!]{0,20}\b(?:yesterday|last week|next week)\b")
 
     # how long it lasts or how many there are is a sum to work out, not something the calendar holds

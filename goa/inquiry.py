@@ -925,13 +925,13 @@ class Correction(NamedTuple):
     past: List[str]                             # ids of the superseded claims the state held before it
 
 
-def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill]], skills: Sequence[Skill]) -> Optional[Correction]:
+def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill]], skills: Sequence[Skill], whole_work: bool = False) -> Optional[Correction]:
     """The latest correction that is still in effect, on an open branch (`open_`: branch, base, skill) or on main; of
-    the inputs `text` names, when it names some. One already taken back is passed over, and so is one of work that
+    the inputs `text` names, when it names some (`whole_work`: of the works `skills` are, whatever of them was changed). One already taken back is passed over, and so is one of work that
     was started again since: its values are not the ones main holds."""
     t = text.lower()
     undone: set = set()
-    named = {cid for s in skills if s.settled for cid in _names_in(t, s)}
+    named = set() if whole_work else {cid for s in skills if s.settled for cid in _names_in(t, s)}
 
     def read(sha: str, body: str, opening: bool) -> Optional[Tuple[str, List[Tuple[str, Optional[Claim]]], List[str]]]:
         tr = trailers(body)

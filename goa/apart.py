@@ -23,7 +23,7 @@ MAX_CHARS = 600
 MAX_PARTS = 6
 _BOUND = r"(?:^|(?<=[,.;:\n])|(?<=이고)|(?<=고)|(?<=그리고)|(?<=\band)|(?<=이며))\s*"
 # what ends a clause of values and holds none itself
-_TAIL = lazy(r"(?:[\s,.;!~]|그리고|\band\b|이고요?|이며|(?:으로|로)\s*(?:각각\s*)?(?=계산|만들|해|작성|뽑)|(?:이야|야|이에요|예요|입니다)(?=[\s.,!]*$)|에요"
+_TAIL = lazy(r"(?:[\s,.;!~]|그리고|\band\b|이고요?|이며|(?:으로|로)\s*(?:각각\s*)?(?=계산|만들|해|작성|뽑)|(?:이야|야|이에요|예요|입니다)(?=[\s.,!]*$)|에요|(?<=[원개%\d])(?:이고|고|하고)(?=[\s,]*$)"
              r"|(?:각각|따로(?: ?따로)?|둘 ?다|셋 ?다|넷 ?다|모두|전부|다|같이|한 ?번에|한꺼번에)?\s*(?:계산|작성|정리|처리|준비)?\s*(?:만들어|뽑아|내|해|부탁)\s?(?:줘|주세요|줄래요?|해요?|드려요|드립니다)"
              r"|\b(?:please|(?:calculate|work out|do|make) (?:both|all|them|each)(?: of them)?)\b)+$", re.IGNORECASE)
 _NUM = {"두": 2, "세": 3, "네": 4, "다섯": 5, "two": 2, "three": 3, "four": 4, "five": 5}
@@ -80,6 +80,8 @@ def _heads(text: str, skills: Sequence[Any]) -> List[_Head]:
                 continue
             pat = rf"{_BOUND}(?:(?P<name>(?:[A-Za-z][\w-]{{0,14}}|[가-힣]{{1,10}}?)(?:사|네|용)?)\s+)?{re.escape(w)}(?:서|표)?(?:\s?계산)?(?:은|는)\s+"
             out += [_Head(s, w, m.group("name") or "", m.start(), m.end()) for m in re.finditer(pat, text, re.IGNORECASE)]
+            lead = re.match(rf"\s*{re.escape(w)}(?:서|표)?(?:\s?계산)?\s*[:：]\s*", text, re.IGNORECASE)   # "견적서: 수량 20개, 단가 15000원이고 급여는 ..."
+            out += [_Head(s, w, "", *lead.span())] if lead else []
     out.sort(key=lambda h: (h.start, -h.end))
     return [h for k, h in enumerate(out) if not k or h.start >= out[k - 1].end]
 

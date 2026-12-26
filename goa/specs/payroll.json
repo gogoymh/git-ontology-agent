@@ -4,21 +4,24 @@
   "yields": ["퇴직금", "severance", "임대 수익률"],
   "triggers": ["payslip", "payroll", "급여", "월급"],
   "inputs": [
-    {"id": "payroll.base", "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "type": "Constraint", "label": {"en": "base pay", "ko": "기본급"}, "default": 3000000, "parse": "number", "keywords": ["base pay", "base", "won", "기본급", "원"], "min": 0, "max": 10000000000},
+    {"id": "payroll.base", "short": [50, 100000], "convert": {"연봉": [1, 12], "annual salary": [1, 12], "yearly salary": [1, 12]}, "type": "Constraint", "label": {"en": "base pay", "ko": "기본급"}, "default": 3000000, "parse": "number", "keywords": ["base pay", "base", "won", "기본급", "원"], "min": 0, "max": 10000000000},
     {"id": "payroll.overtime", "type": "Constraint", "label": {"en": "overtime hours", "ko": "연장 근무 시간"}, "default": 0, "parse": "number", "keywords": ["overtime hours", "overtime", "hours", "시간"], "min": 0, "max": 300},
-    {"id": "payroll.tax", "unit": "%", "type": "Constraint", "label": {"en": "income tax rate (%)", "ko": "소득세율(%)"}, "default": 3, "parse": "number", "keywords": ["tax", "%", "세율"], "min": 0, "max": 100}
+    {"id": "payroll.tax", "unit": "%", "type": "Constraint", "label": {"en": "income tax rate (%)", "ko": "소득세율(%)"}, "default": 3, "parse": "number", "keywords": ["tax", "%", "세율"], "min": 0, "max": 100},
+    {"id": "payroll.bonus", "type": "Constraint", "label": {"en": "bonus", "ko": "보너스"}, "parse": "number", "keywords": ["bonus", "보너스", "상여금", "상여", "성과급"], "currency": "KRW", "min": 0, "max": 10000000000},
+    {"id": "payroll.meal", "phrases": ["비과세 ₩"], "type": "Constraint", "label": {"en": "untaxed meal allowance", "ko": "비과세 식대"}, "parse": "number", "keywords": ["meal allowance", "식대", "식비"], "currency": "KRW", "min": 0, "max": 10000000000}
   ],
   "claims": [
     {"id": "payroll.hourly", "type": "Finding", "label": {"en": "hourly pay", "ko": "시급"}, "depends_on": ["payroll.base"], "value": {"round": {"div": [{"ref": "payroll.base"}, 209]}}},
     {"id": "payroll.overtime_pay", "type": "Finding", "label": {"en": "overtime pay", "ko": "연장 수당"}, "depends_on": ["payroll.hourly", "payroll.overtime"], "value": {"round": {"mul": [{"ref": "payroll.hourly"}, {"ref": "payroll.overtime"}, 1.5]}}},
-    {"id": "payroll.gross", "type": "Finding", "label": {"en": "gross pay", "ko": "세전 급여"}, "depends_on": ["payroll.base", "payroll.overtime_pay"], "value": {"sum": [{"ref": "payroll.base"}, {"ref": "payroll.overtime_pay"}]}},
+    {"id": "payroll.gross", "type": "Finding", "label": {"en": "gross pay", "ko": "세전 급여"}, "depends_on": ["payroll.base", "payroll.overtime_pay", "payroll.bonus"], "value": {"sum": [{"ref": "payroll.base"}, {"ref": "payroll.overtime_pay"}, {"ref": "payroll.bonus"}]}},
     {"id": "payroll.withheld", "type": "Finding", "label": {"en": "tax withheld", "ko": "원천징수액"}, "depends_on": ["payroll.gross", "payroll.tax"], "value": {"round": {"mul": [{"ref": "payroll.gross"}, {"ref": "payroll.tax"}, 0.01]}}},
-    {"id": "payroll.net", "type": "Decision", "label": {"en": "net pay", "ko": "실수령액"}, "depends_on": ["payroll.gross", "payroll.withheld"], "value": {"sub": [{"ref": "payroll.gross"}, {"ref": "payroll.withheld"}]}},
+    {"id": "payroll.net", "type": "Decision", "label": {"en": "net pay", "ko": "실수령액"}, "depends_on": ["payroll.gross", "payroll.withheld", "payroll.meal"], "value": {"sum": [{"sub": [{"ref": "payroll.gross"}, {"ref": "payroll.withheld"}]}, {"ref": "payroll.meal"}]}},
     {"id": "payroll.slip", "type": "Decision", "label": {"en": "payslip summary", "ko": "명세 요약"}, "depends_on": ["payroll.gross", "payroll.withheld", "payroll.net"], "value": {"format": {"en": "₩{g} gross, ₩{t} tax, ₩{n} net", "ko": "세전 ₩{g}, 세금 ₩{t}, 실수령 ₩{n}"}, "args": {"g": {"ref": "payroll.gross"}, "t": {"ref": "payroll.withheld"}, "n": {"ref": "payroll.net"}}}}
   ],
   "examples": [
     {"text": "급여 계산: 기본급 350만원, 연장 근무 10시간", "lang": "ko", "expect": {"payroll.base": 3500000, "payroll.overtime": 10}},
     {"text": "Payslip with base pay 4,000,000 won and 12 overtime hours", "lang": "en", "expect": {"payroll.base": 4000000, "payroll.overtime": 12}},
+    {"text": "급여 계산: 기본급 280만원, 보너스 50만원, 식대 10만원", "lang": "ko", "expect": {"payroll.base": 2800000, "payroll.bonus": 500000, "payroll.meal": 100000}},
     {"text": "월급 세율 5%로 계산해줘", "lang": "ko", "expect": {"payroll.tax": 5}},
     {"text": "Run payroll with 8 overtime hours", "lang": "en", "expect": {"payroll.overtime": 8}},
     {"text": "이번 달 급여 정리해줘", "lang": "ko", "expect": {}},

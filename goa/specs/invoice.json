@@ -107,125 +107,20 @@
    "min": 0,
    "max": 1000000000
   },
+  {"id": "invoice.cut", "phrases": ["(할인|에누리|할인액|할인 금액) ₩", "₩ (할인|에누리|깎아|깍아)", "₩ (off|discount)", "discount (of)? ₩"], "type": "Constraint", "label": {"en": "money discount", "ko": "금액 할인"}, "parse": "number", "keywords": ["money discount", "금액 할인"], "currency": "KRW", "min": 0, "max": 1000000000000},
+  {"id": "invoice.cut_total", "phrases": ["(총액|합계|총금액)에서 ₩", "₩ off the total"], "type": "Constraint", "label": {"en": "discount on the total", "ko": "합계 할인"}, "parse": "number", "keywords": ["discount on the total", "합계 할인"], "currency": "KRW", "min": 0, "max": 1000000000000},
+  {"id": "invoice.step", "type": "Constraint", "label": {"en": "units at the full price", "ko": "정가 수량"}, "parse": "number", "keywords": ["units at the full price", "정가 수량"], "min": 0, "max": 1000000000},
+  {"id": "invoice.step_cut", "unit": "%", "type": "Constraint", "label": {"en": "discount beyond them", "ko": "초과분 할인율"}, "parse": "number", "keywords": ["discount beyond them", "초과분 할인율"], "min": 0, "max": 100},
+  {"id": "invoice.step_price", "type": "Constraint", "label": {"en": "unit price beyond them", "ko": "초과분 단가"}, "parse": "number", "keywords": ["unit price beyond them", "초과분 단가"], "currency": "KRW", "min": 0, "max": 1000000000000},
+  {"id": "invoice.gross", "flag": ["(부가세 포함)", "(부가세포함)", "(vat 포함)", "(세금 포함)", "부가세 포함가", "(vat included)", "(including vat)", "(incl. vat)", "(tax included)"], "type": "Constraint", "label": {"en": "VAT in the price", "ko": "단가에 부가세 포함"}, "parse": "number", "keywords": ["vat in the price", "단가에 부가세 포함"], "min": 0, "max": 1},
   {"id": "invoice.currency", "type": "Constraint", "label": {"en": "currency", "ko": "통화"}, "parse": "choice", "options": ["USD", "EUR", "JPY", "CNY", "GBP", "KRW"]}
  ],
  "claims": [
-  {
-   "id": "invoice.subtotal",
-   "type": "Finding",
-   "label": {
-    "en": "subtotal",
-    "ko": "소계"
-   },
-   "depends_on": [
-    "invoice.qty",
-    "invoice.price"
-   ],
-   "value": {
-    "mul": [
-     {
-      "ref": "invoice.qty"
-     },
-     {
-      "ref": "invoice.price"
-     }
-    ]
-   }
-  },
-  {
-   "id": "invoice.discount_amount",
-   "type": "Finding",
-   "label": {
-    "en": "discount amount",
-    "ko": "할인액"
-   },
-   "depends_on": [
-    "invoice.subtotal",
-    "invoice.discount"
-   ],
-   "value": {
-    "mul": [
-     {
-      "ref": "invoice.subtotal"
-     },
-     {
-      "ref": "invoice.discount"
-     },
-     0.01
-    ]
-   }
-  },
-  {
-   "id": "invoice.net",
-   "type": "Finding",
-   "label": {
-    "en": "net amount",
-    "ko": "공급가액"
-   },
-   "depends_on": [
-    "invoice.subtotal",
-    "invoice.discount_amount"
-   ],
-   "value": {
-    "sub": [
-     {
-      "ref": "invoice.subtotal"
-     },
-     {
-      "ref": "invoice.discount_amount"
-     }
-    ]
-   }
-  },
-  {
-   "id": "invoice.tax",
-   "type": "Finding",
-   "label": {
-    "en": "tax amount",
-    "ko": "세액"
-   },
-   "depends_on": [
-    "invoice.net",
-    "invoice.vat"
-   ],
-   "value": {
-    "mul": [
-     {
-      "ref": "invoice.net"
-     },
-     {
-      "ref": "invoice.vat"
-     },
-     0.01
-    ]
-   }
-  },
-  {
-   "id": "invoice.total",
-   "type": "Decision",
-   "label": {
-    "en": "grand total",
-    "ko": "합계 금액"
-   },
-   "depends_on": [
-    "invoice.net",
-    "invoice.tax",
-    "invoice.shipping"
-   ],
-   "value": {
-    "sum": [
-     {
-      "ref": "invoice.net"
-     },
-     {
-      "ref": "invoice.tax"
-     },
-     {
-      "ref": "invoice.shipping"
-     }
-    ]
-   }
-  },
+  {"id": "invoice.subtotal", "type": "Finding", "label": {"en": "subtotal", "ko": "소계"}, "depends_on": ["invoice.qty", "invoice.price", "invoice.step", "invoice.step_cut", "invoice.step_price", "invoice.currency"], "value": {"cash": [{"if": [{"ref": "invoice.step"}, {"sum": [{"mul": [{"min": [{"ref": "invoice.qty"}, {"ref": "invoice.step"}]}, {"ref": "invoice.price"}]}, {"mul": [{"max": [0, {"sub": [{"ref": "invoice.qty"}, {"ref": "invoice.step"}]}]}, {"if": [{"ref": "invoice.step_price"}, {"ref": "invoice.step_price"}, {"ref": "invoice.price"}]}, {"sub": [1, {"mul": [{"sum": [{"ref": "invoice.step_cut"}, 0]}, 0.01]}]}]}]}, {"mul": [{"ref": "invoice.qty"}, {"ref": "invoice.price"}]}]}, {"ref": "invoice.currency"}]}},
+  {"id": "invoice.discount_amount", "type": "Finding", "label": {"en": "discount amount", "ko": "할인액"}, "depends_on": ["invoice.subtotal", "invoice.discount", "invoice.cut", "invoice.currency"], "value": {"cash": [{"sum": [{"mul": [{"ref": "invoice.subtotal"}, {"ref": "invoice.discount"}, 0.01]}, {"ref": "invoice.cut"}]}, {"ref": "invoice.currency"}]}},
+  {"id": "invoice.net", "type": "Finding", "label": {"en": "net amount", "ko": "공급가액"}, "depends_on": ["invoice.subtotal", "invoice.discount_amount", "invoice.gross", "invoice.vat", "invoice.currency"], "value": {"if": [{"ref": "invoice.gross"}, {"cash": [{"div": [{"mul": [{"sub": [{"ref": "invoice.subtotal"}, {"ref": "invoice.discount_amount"}]}, 100]}, {"sum": [100, {"ref": "invoice.vat"}]}]}, {"ref": "invoice.currency"}]}, {"sub": [{"ref": "invoice.subtotal"}, {"ref": "invoice.discount_amount"}]}]}},
+  {"id": "invoice.tax", "type": "Finding", "label": {"en": "tax amount", "ko": "세액"}, "depends_on": ["invoice.net", "invoice.vat", "invoice.currency", "invoice.gross", "invoice.subtotal", "invoice.discount_amount"], "value": {"if": [{"ref": "invoice.gross"}, {"sub": [{"sub": [{"ref": "invoice.subtotal"}, {"ref": "invoice.discount_amount"}]}, {"ref": "invoice.net"}]}, {"cash": [{"mul": [{"ref": "invoice.net"}, {"ref": "invoice.vat"}, 0.01]}, {"ref": "invoice.currency"}]}]}},
+  {"id": "invoice.total", "type": "Decision", "label": {"en": "grand total", "ko": "합계 금액"}, "depends_on": ["invoice.net", "invoice.tax", "invoice.shipping", "invoice.cut_total"], "value": {"sub": [{"sum": [{"ref": "invoice.net"}, {"ref": "invoice.tax"}, {"ref": "invoice.shipping"}]}, {"ref": "invoice.cut_total"}]}},
   {
    "id": "invoice.summary",
    "type": "Decision",
@@ -277,6 +172,7 @@
     "invoice.vat": 10
    }
   },
+  {"text": "견적서 수량 5개, 단가 30000원, 할인 2만원", "lang": "ko", "expect": {"invoice.qty": 5, "invoice.price": 30000, "invoice.cut": 20000}},
   {
    "text": "Quote with VAT 0",
    "lang": "en",

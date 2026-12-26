@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, spoken, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -190,6 +190,7 @@ class Agent:
             s.conversation = self.conversation
             if isinstance(s, LLMSkill):
                 s.guarded = self._guarded
+        self._worded: Any = None   # the last message goa.worded marked
         self._goa_now: List[Skill] = []      # with a model: the skills GOA computes with, made when a message needs them
         self._ids: frozenset = frozenset()
         self._shelf = ownformula.Shelf(self._skills, self.lang)
@@ -850,7 +851,12 @@ class Agent:
                 return aside if aside is not None else self._clarified(text)
             self._relink()
             if self.offline:
-                text = self._prepared(text)
+                text = self._not_that(self._prepared(text))
+                changed = spoken.answer(self, text) or edits.answer(self, text) if self.n else None
+                if changed is None and self.n:
+                    changed = confirm.answer(self, text)
+                if changed is not None:
+                    return changed
                 text = phrased.full(self, text)
                 text = shortly.full(self, text) if self.n else text   # nothing is done before the first message
             text, kept = dialog.forbidden(self, text)
@@ -891,10 +897,24 @@ class Agent:
             self._tell_failed(e)
             raise
 
+    def _not_that(self, text: str) -> str:
+        """"구독 말고 손익분기점 알려줘: ..." without the work it says not to do, when another one owns the rest."""
+        m = re.match(r"\s*([^\d\s,.:]{1,12}(?: [^\d\s,.:]{1,8})?) (?:말고|아니고|아니라) (?=\S+)|\s*(?:not |don['’]?t want )(?:a |the )?([a-z ]{2,20}?)[,;] (?=[a-z])", text) if len(text) < 1000 else None
+        if m is None:
+            return text
+        left = settled.owners(self.skills, (m.group(1) or m.group(2)))
+        rest = text[m.end():]
+        kept = [s for s in settled.owners(self.skills, rest) if s not in left]
+        return Message(rest, whole(text), getattr(text, "redacted", False)) if kept and (left or ":" in rest) else text
+
+    def in_digits(self, text: str) -> "unplaced.Prepared":
+        """`text` with its numbers written as digits, and what to tell the user about them."""
+        pay = next((s for s in (self.goa_skills if self.shares else self.skills) if s.name == "payroll"), None)
+        return unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
+
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
-        pay = next((s for s in self.skills if s.name == "payroll"), None)
-        got = unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
+        got = self.in_digits(text)
         put, typed = typos.fix(got.text, self.skills, self._jobs(), self.lang)
         self._notices += got.notices + typed
         if put == text:
@@ -984,7 +1004,9 @@ class Agent:
     def _undo(self, text: str, n: int) -> List[Answer]:
         """Take back the latest correction: a new k2 correction puts the values before it in, and history stays."""
         open_ = self.open_tasks()
-        last = inquiry.last_correction(text, self.repo, [(t.branch, t.base, t.skill) for t in open_], self.skills)
+        of = edits.taken_back(self, text) if self.offline else None
+        last = inquiry.last_correction(text, self.repo, [(t.branch, t.base, t.skill) for t in open_ if of is None or t.skill.name == of.name],
+                                       self.skills if of is None else [of], of is not None)
         req = f"req.{n}"
         if last is None:
             _log.info("%s: no correction to take back", req)
@@ -1126,7 +1148,7 @@ class Agent:
             told = dialog.answer(self, text, n)
             if told is not None:
                 return told
-            if inquiry.undo_asked(text):
+            if inquiry.undo_asked(text) or edits.taken_back(self, text) is not None:
                 return self._undo(text, n)
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
             if answered is not None:
@@ -1724,7 +1746,7 @@ class Agent:
             still = [t.title for t in self.open_tasks()]
             if isinstance(skill, UnownedSkill):
                 _log.info("req.%d: no offline skill owns it", n)
-                self._notices.append(smalltalk.hint(text, self.skills, self.lang))
+                self._notices.append(smalltalk.hint(text, self.skills, self.lang, self._jobs()))
             start_facts = skill.start_facts(text)
             facts: Dict[str, Any] = {
                 "kind": "start",

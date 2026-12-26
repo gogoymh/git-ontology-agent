@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from . import log
-from .gitstore import clean_env
+from .gitstore import clean_env, user_env
 
 _log = log.get("worktree")
 
@@ -75,7 +75,7 @@ class MergeResult:
 
 
 def _git(cwd: str, *args: str, env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
-    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env)
+    p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=user_env() if env is None else env)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -288,7 +288,7 @@ class WorktreeManager:
             # 1. Commit any uncommitted modifications or untracked files in the worktree
             # GOA's own record commit on goa/req/<n>: git settings a parent shell injected through GIT_CONFIG_*
             # (another tool's hooks path) are left out, while the repository's own hooks still run on it. The
-            # merge into the user's branch below keeps the caller's environment as it is.
+            # merge into the user's branch below keeps the user's own settings.
             rec_env = clean_env(hooks=True)
             code, status, err = _git(wt.root, "status", "--porcelain", env=rec_env)
             if code != 0:

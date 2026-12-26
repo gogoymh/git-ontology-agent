@@ -1,7 +1,7 @@
 """Values said without the name a spec gives them: "180cm 75kg", "3만원에 사서", "하루 6시간 주 5일", "2020-03-01 입사".
 
 An input of a spec may list `units` only it is counted in ("cm", "쪽"), `phrases` that point at it, with `#` where its number
-stands and `_` for a number that is not its own ("#에 사서", "_m x #m"), and `ways` it can be worked out from what is said
+stands (`₩` when only an amount of money is meant) and `_` for a number that is not its own ("#에 사서", "_m x #m"), and `ways` it can be worked out from what is said
 instead. Every conversion there is is a row of WAYS, so a spec only names them. `read` runs before anything else binds a
 number, on a message that names the work, and gives each number to one input at most; what was converted is said."""
 from __future__ import annotations
@@ -48,16 +48,22 @@ class _Way(NamedTuple):
 def _phrase(text: str, far: bool = False) -> Any:
     """`text` of a spec as a pattern over the marked message: `#` and `_` are numbers, a space is any short particle or gap
     (`far`: over a comma too), and only `(a|b)`, `(…)?` keep their meaning."""
-    put = {"#": f"({_MARK}){_WON}\\s?", "_": f"(?:{_MARK}){_WON}\\s?", " ": _GAP if far else _GAP.replace("[\\s,]", r"\s"), "(": "(?:", "|": "|", ")": ")", "?": "?"}
+    put = {"#": f"({_MARK}){_WON}\\s?", "₩": f"({_MARK}){_WON}\\s?", "_": f"(?:{_MARK}){_WON}\\s?", " ": _GAP if far else _GAP.replace("[\\s,]", r"\s"), "(": "(?:", "|": "|", ")": ")", "?": "?"}
     body = "".join(put.get(c) or re.escape(c) for c in text.lower())
     lead = r"(?<![a-z])" if re.match(r"[a-z]", text.lower()) else ""
     tail = r"(?![a-z])" if re.search(r"[a-z]$", text.lower()) else ""
     return lazy(lead + body + tail)   # opening a conversation reads every spec, and few of their phrases are asked for
 
 
+def _is_money(n: Any, t: str) -> bool:
+    """Whether a number can only be money: it says so, or is counted in 만 and nothing else."""
+    return bool(n.currency or type(n.value) is int and n.value >= 10 ** 6 and not re.match(r"\s?[%a-z]", t[n.end:]) or re.match(r"\s?(?:원|won\b|krw\b)", t[n.end:]) or re.search(r"^₩|[천만억]$", t[n.start:n.end])
+                and not re.match(r"\s?(?:%|[가-힣]?(?:개|명|건|시간|년|일)(?![가-힣]))", t[n.end:]))
+
+
 def check_phrase(text: str) -> str:
     """Why `text` is no phrase a spec can have, or ""."""
-    if text.count("#") != 1:
+    if text.count("#") + text.count("₩") != 1:
         return "a phrase needs one #"
     if len(text) > 60 or re.search(r"[\[\]{}*+^$\\.]", text):
         return "a phrase is at most 60 characters of words, (a|b) and (a)?"
@@ -243,7 +249,8 @@ def read(skill: "SpecSkill", t: str, tokens: List[Any]) -> Got:
     claims: Dict[int, List[Tuple[str, Optional[Tuple[int, int]]]]] = {}
     for item in aided:
         for phrase in item.get("phrases", ()):
-            m = next((m for m in _phrase(phrase).finditer(m_text) if ord(m.group(1)) - _FIRST not in used), None)
+            m = next((m for m in _phrase(phrase).finditer(m_text) if ord(m.group(1)) - _FIRST not in used
+                      and ("₩" not in phrase or _is_money(nums[ord(m.group(1)) - _FIRST], t))), None)
             if m and item["id"] not in got.values:
                 claims.setdefault(ord(m.group(1)) - _FIRST, []).append((item["id"], None if "_" in phrase else span(m)))
                 break

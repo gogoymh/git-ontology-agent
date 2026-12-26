@@ -346,6 +346,11 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Which is cheaper, 3 kg for 12000 or 5 kg for 18000?" | the price per unit of each, answered on the spot |
 | "What is the margin if I buy at 3000 and sell at 10000?", "Solve 2x + 5 = 17", "What time is it in London when it is 9 am in Seoul on 2026-07-01?" | 70%; x = 6; 1:00 AM, summer time included |
 | "Quote: 20 units at 15,000 won each", "Payslip: base pay 3,000,000", then "Make it 25 units and set the base pay to 2,000,000" | each value goes to the work it belongs to |
+| "Undo the quote" after changing both | only the quote goes back; the payslip keeps its new value |
+| "Take 20000 won off" | a money discount before VAT: 280,000 + 28,000 = ₩308,000, and the answer says where it was taken off |
+| "Show the total for 10 to 30 units in steps of 10" | one line per case; nothing is stored |
+| "Hmm that thingy whatsit" | says it can't read it and shows sentences that work on the job you have, such as “change quantity to 21” |
+| "What is a 20% tip on $90 split between 4 people?" | $27.00 each, answered on the spot |
 | "Cancel everything except the quote", then "Bring the payslip back" | the payslip moves to `cancelled/req/2`, then carries on where it stopped |
 | "How far along are you?" with two jobs open | one line for each: steps done and what is next |
 | "What is the difference between the net pay and the grand total?" | 2,910,000 − 330,000 = 2,580,000; nothing is stored |
@@ -365,6 +370,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
 | "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
 | "What share is lunch?", "What is the total without taxi?", "Which items are over 5000?", "Sort by amount" | 48%; 16,500; lunch and taxi; largest first. The list stays as it is |
+| "Set the desk price to the same as the chair" | 120,000, worked out this once; "Always set the desk price to the same as the chair" keeps them linked |
+| "Split a $90 dinner between 3. I paid $60 and Sam paid $30" | $30 each: the other one → I $30 |
 | "Add the quote total to the expenses", then "Change the quantity to 30" | one job follows another: only that expense and the totals are worked out again |
 | "Split the bill: Ann paid 30000, Ben paid 50000, Cho paid 10000" | 30,000 each: Cho → Ben 20,000 |
 | "Schedule: planning 3 days, build 2 weeks, test 5 days, start Jan 4, 2027, weekdays" | dates per stage, each starting after the one before; public holidays are not considered, and it says so |

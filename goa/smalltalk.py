@@ -3,8 +3,9 @@
 Help is made from the skills the conversation has, so a new spec shows up in it by itself."""
 from __future__ import annotations
 
+import datetime
 import re
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import i18n
 from .patterns import lazy
@@ -71,17 +72,66 @@ def help_text(skills: Sequence[Skill], lang: str) -> str:
     return "\n".join(filter(None, [say("이런 일을 할 수 있습니다.", "Here is what I can do."), ", ".join(shown) + more + ".", start, ways]))
 
 
-def hint(text: str, skills: Sequence[Skill], lang: str) -> str:
-    """What is possible instead of a request no skill does: the work nearest to its words, else the first few."""
+_UNITS = ("개", "명", "일", "년", "시간", "개월", "주")
+
+
+def _next(item: Dict[str, Any], value: Any, ko: bool) -> str:
+    """A value near `value` an input could be changed to, written with its unit; "" when none can be made up."""
+    if type(value) in (int, float):
+        top = item.get("max", 10 ** 15)
+        size = 10 ** max(0, len(str(int(abs(value)))) - 2)
+        to = value + 1 if abs(value) < 1000 else round(value * 1.1 / size) * size
+        if to > top:
+            to = value - 1 if value >= 1 else value / 2
+        said = i18n.number(int(to) if float(to).is_integer() else round(to, 2))
+        words = item.get("keywords", ())
+        unit = "%" if item.get("unit") == "%" else ("원" if ko else " won") if item.get("currency") == "KRW" or "원" in words else next((u for u in _UNITS if ko and u in words), "")
+        return said + unit
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return (datetime.date.fromisoformat(value) + datetime.timedelta(7)).isoformat()
+        except (ValueError, OverflowError):
+            return ""
+    return ""
+
+
+def usable(jobs: Sequence[Job], lang: str) -> List[str]:
+    """Up to three sentences about the work there is, made of its own names and values: each is read the way it is meant."""
+    say, out = _Words(lang), []
+    for job in jobs[:2]:
+        skill, state = job.skill, job.state
+        if not isinstance(skill, SpecSkill) or skill.name == "own":
+            continue
+        for item in [i for i in skill.inputs if state.get(i["id"]) is not None][:6]:
+            c = state.get(item["id"])
+            to = _next(item, c.value, say.ko)
+            name = re.sub(r"\([^)]*\)$", "", c.label or skill.label(c.id)).strip()
+            line = say(f"{i18n.josa(name, '을/를')} {i18n.josa(to, '으로/로')} 바꿔줘", f"change {name} to {to}") if to and name else ""
+            got = [x for x in skill.interpret(line, "probe", state, 0) if "#" not in x.id] if line else []
+            if [x.id for x in got] == [c.id] and got[0].value != c.value:
+                out.append(line)
+                break
+        ends = [cid for cid in skill.work if state.get(cid) is not None and _number(state.get(cid).value) and skill.names(cid)]
+        if ends:
+            out.append(say(f"{i18n.josa(state.get(ends[-1]).label or skill.label(ends[-1]), '은/는')} 얼마야?", f"what is the {state.get(ends[-1]).label or skill.label(ends[-1])}?"))
+    return out[:3]
+
+
+def hint(text: str, skills: Sequence[Skill], lang: str, jobs: Sequence[Job] = ()) -> str:
+    """What is possible instead of a request no skill does: sentences about the work there is, else the work nearest to its words."""
     say = _Words(lang)
+    lines = usable(jobs, lang)
+    if lines:
+        shown = ", ".join(f"‘{x}’" if say.ko else f"“{x}”" for x in lines)
+        return say(f"지금 하던 일에는 이렇게 말하면 됩니다: {shown}.", f"About the work there is, you can say: {shown}.")
     specs = [s for s in skills if isinstance(s, SpecSkill) and s.name != "own"]
     words = {w for w in re.findall(r"[^\W\d_]{2,}", text.lower())}
     near = [s for s in specs if any(w[:2] in m or m in w for w in words if not w.isascii() for m in s._mention_words if len(m) > 1 and not m.isascii())
             or words & {w for m in s._mention_words for w in m.split() if len(w) > 3}]
-    picked = [s.title("") for s in [*near, *specs] if s.title("")]
+    picked = [s.title("") for s in near if s.title("")]
     picked = list(dict.fromkeys(picked))[:4]
     if not picked:
-        return ""
+        return say("‘뭘 할 수 있어?’라고 물으면 할 수 있는 일을 모두 보여 드립니다.", "Ask “What can you do?” to see everything I can do.")
     return say(f"제가 할 수 있는 일은 {', '.join(picked)} 등입니다. ‘뭘 할 수 있어?’라고 물으면 모두 보여 드립니다.",
                f"What I can do: {', '.join(picked)} and more. Ask “What can you do?” for the full list.")
 

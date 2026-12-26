@@ -47,6 +47,8 @@ def write(e: Any, name: Callable[[str], str], ko: bool, rank: int = 0) -> str:
         return ""
     op = next(iter(e))
     arg = e[op]
+    if op == "cash":   # rounded to whole won: the sum it rounds is what is shown
+        return write(arg[0], name, ko, rank)
     if op == "count":
         of = write(arg, name, ko)
         return of and (f"[{of} 개수]" if ko else f"[number of {of}]")
@@ -75,6 +77,24 @@ def write(e: Any, name: Callable[[str], str], ko: bool, rank: int = 0) -> str:
     return ""
 
 
+def _without(e: Any, gone: Callable[[str], bool]) -> Any:
+    """`e` without what an input nobody gave would add, take off, or bound."""
+    if isinstance(e, list):
+        return [_without(x, gone) for x in e]
+    if not isinstance(e, dict) or "ref" in e:
+        return e
+    op = next(iter(e))
+    if op == "if" and isinstance(e[op], list) and isinstance(e[op][0], dict):   # {"if": [step given?, with steps, without]}
+        said = e[op][0].get("ref")
+        if said is not None:
+            return _without(e[op][2 if gone(said) else 1], gone)
+    if op in ("sum", "sub") and isinstance(e[op], list):
+        left = [x for x in e[op] if not (isinstance(x, dict) and gone(x.get("ref", "")))]
+        if left and len(left) < len(e[op]) and (op == "sum" or left[0] == e[op][0]):
+            return _without({op: left}, gone) if len(left) > 1 else _without(left[0], gone)
+    return {k: _without(v, gone) for k, v in e.items()} if op not in ("format", "lookup", "filter") else e
+
+
 def rule(skill: Skill, state: State, cid: str, ko: bool) -> str:
     """"공급가액 + 세액 = 300,000 + 30,000 = 330,000" for one result of `skill`, "" when words cannot say it."""
     if not isinstance(skill, SpecSkill) or cid not in skill.work or state.get(cid) is None:
@@ -94,6 +114,7 @@ def rule(skill: Skill, state: State, cid: str, ko: bool) -> str:
         return ""
     if isinstance(e, dict) and isinstance(e.get("sum"), list):   # an input nobody gave, and that has no default, is no part of it
         e = {"sum": [x for x in e["sum"] if not (isinstance(x, dict) and "ref" in x and state.get(x["ref"]) is None)]}
+    e = _without(e, lambda x: state.get(x) is None and "default" not in getattr(skill, "_items", {}).get(x, {"default": 0}))
     words = write(e, named, ko)
     value = state.get(cid).value
     if not words or not isinstance(value, (int, float)):

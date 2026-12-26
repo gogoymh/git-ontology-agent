@@ -22,7 +22,7 @@ routes, corrects, partially recomputes and merges exactly like the built-in trip
 A value is a JSON literal or one operation from a small fixed set (OPS below): constants, references, sums,
 products, differences, min/max, counts, list filters, joins, lookups, comparisons, `if`, and `format` with
 `{name}` placeholders, plus `{"div": [a, b]}`, `{"ceil": x}`, `{"round": x}` or `{"round": [x, digits]}` (half away
-from zero) and `{"pow": [a, b]}`. Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
+from zero), `{"pow": [a, b]}` and `{"cash": [amount, currency]}` (whole won, or cents). Nothing is evaluated as code: no eval, no exec, no attribute access in templates.
 A division by zero or a result that is not a finite number confirms nothing: the request waits and says why.
 
 Text a user reads (a `format` template, a `const` or literal string, a `lookup` entry) may be {"en": ..., "ko": ...}
@@ -38,7 +38,9 @@ why and the work built on it waits for a new value. `"unit": "%"` marks an input
 
 `"convert": {"개월": [1, 12]}` lets a number be said in another unit: 240개월 is 240 × 1 / 12 years. A word that stands
 before its number works too ("연봉 6000만원" for a monthly pay). `"counts": ["hours"]` names units a number may carry
-that do not find it: "workload 120 hours, 8 hours a day" has two of them. With "m" there, "5m" is 5 metres. A number in a unit an input neither has nor converts
+that do not find it: "workload 120 hours, 8 hours a day" has two of them. With "m" there, "5m" is 5 metres.
+`"metres": 100` reads "1.72m" as 172 (centimetres), `"short": [50, 100000]` reads a bare number in that range as so many 만
+won, and `"flag": ["(부가세 포함)"]` makes the input 1 when one of the texts is in the message. A number in a unit an input neither has nor converts
 ("3박스" of a quantity), money for a percentage ("할인 3만원"), a bare 0.035 for one, and two numbers for one input ("20개
 아니면 30개") are asked about.
 
@@ -76,7 +78,7 @@ import os
 import re
 import sys
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 try:
     from re import _constants as _sre, _parser as _sre_parse  # Python 3.11+
@@ -107,7 +109,7 @@ OPS: Dict[str, Tuple[str, ...]] = {
     "const": (), "ref": (), "sum": (), "mul": (), "sub": (), "min": (), "max": (), "count": (),
     "filter": ("where", "pick"), "join": ("sep",), "lookup": ("table", "default"),
     "lte": (), "gte": (), "eq": (), "if": (), "format": ("args",),
-    "div": (), "ceil": (), "round": (), "pow": (), "money": (),
+    "div": (), "ceil": (), "round": (), "pow": (), "money": (), "cash": (),
 }
 # op -> how it is computed, from its evaluated argument and the language: what only the work a conversation makes itself
 # is computed with (goa.lists, goa.ownformula). A spec file cannot name them.
@@ -284,7 +286,7 @@ def _finite(v: Any) -> bool:
 def _check_bounds(item: Dict[str, Any], fail) -> None:
     """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
     cid = item["id"]
-    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts", "units", "phrases", "ways") if k in item]
+    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts", "units", "phrases", "ways", "flag", "short", "metres") if k in item]
     if not named:
         return
     if item.get("parse") != "number":
@@ -409,7 +411,7 @@ def _check_expr(e: Any, where: str, refs: Set[str], fail, depth: int) -> None:
         return
     if op == "const":
         return
-    if op in ("sub", "lte", "gte", "eq", "div", "pow", "money") and not (isinstance(arg, list) and len(arg) == 2):
+    if op in ("sub", "lte", "gte", "eq", "div", "pow", "money", "cash") and not (isinstance(arg, list) and len(arg) == 2):
         fail(f"{where}: `{op}` takes two values")
     if op == "round" and isinstance(arg, list) and not (
             len(arg) == 2 and type(arg[1]) is int and 0 <= arg[1] <= 10):
@@ -591,6 +593,8 @@ def evaluate(e: Any, env: Dict[str, Any], lang: str = "en") -> Any:
         return _tidy(_num(val[0]) - _num(val[1]))
     if op == "money":
         return _money(val, lang)
+    if op == "cash":   # [amount, currency code or None]: there is no part of a won, and none of a cent
+        return evaluate({"round": [_num(val[0]), 0 if str(val[1] or "KRW") in ("KRW", "JPY") else 2]}, env, lang)
     if op in ("div", "pow"):
         return _calc(op, _num(val[0]), _num(val[1]))
     if op == "ceil":
@@ -863,12 +867,13 @@ def _keyword_hits(t: str, keywords: List[Tuple[str, List[str]]]) -> List[Tuple[i
     return kept
 
 
-def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tuple[_Num, str]]:
+def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]], known: Iterable[str] = ()) -> Dict[str, Tuple[_Num, str]]:
     """Input id -> (number, its words) for the number inputs `t` (lowercased) names, readable or not.
 
     A number binds to a keyword next to it in the same clause, with no other number or keyword between: a unit
     word ("명", "won") only to the number right before it, any other keyword on either side. The closest binding
-    wins; when two bindings tie and disagree, neither is read (ambiguous -> None). Each number goes to one input."""
+    wins; when two bindings tie and disagree, neither is read (ambiguous -> None). Each number goes to one input.
+    `known`: the inputs whose value was read already."""
     t = _without_dropped(t, [w for _, words in keywords for w in words])
     every = _tokens(t)
     nums = [n for n in every if n.value is not None or n.told]
@@ -902,7 +907,7 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tup
             if unit and gap:
                 continue
             rank = 0 if unit else (1 if len(gap) <= 2 else 2)
-            cands.append((rank, len(gap), ni, cid))
+            cands.append((rank, len(gap), ni, cid, int(ks >= e)))
         # "배송비 3만원": the name right before it says whose money it is, whatever input "원" alone would mean
         mine = {c[3] for c in cands if c[2] == ni and c[0] == 1}
         if len(mine) == 1 and re.match(r"\s?(?:원|won\b|krw\b)", t[e:e + 5]):
@@ -911,10 +916,15 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]]) -> Dict[str, Tup
     out: Dict[str, Tuple[_Num, str]] = {}
     used_n: Set[int] = set()
     used_i: Set[str] = set()
-    for rank, gap, ni, cid in cands:
+    for rank, gap, ni, cid, after in cands:
         if ni in used_n or cid in used_i:
             continue
-        rivals = [c for c in cands if c[:2] == (rank, gap) and c[2] not in used_n and c[3] not in used_i
+        tied = [c for c in cands if c[:3] == (rank, gap, ni) and c[3] not in used_i]
+        led = [c for c in tied if not c[4]]
+        if len(tied) == 2 and len(led) == 1 and any(x[3] in known or c[3] == x[3] and c[2] != ni and c[2] not in used_n and not c[4] for x in tied if x[4] for c in cands):
+            cid = led[0][3]   # "키 1.72m 몸무게 70kg": each name comes before its number
+            tied = led
+        rivals = [c for c in cands if not (len(tied) == 1 and c[2] == ni) and c[:2] == (rank, gap) and c[2] not in used_n and c[3] not in used_i
                   and ((c[3] == cid and nums[c[2]].value != nums[ni].value) or (c[2] == ni and c[3] != cid))]
         used_n.add(ni)
         used_i.add(cid)
@@ -1116,6 +1126,9 @@ class SpecSkill(Skill):
                     left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
                     beside.append(x.said)
             refused += said.refused
+            for item in self.inputs:
+                if any(w in t for w in item.get("flag", ())):
+                    read[item["id"]] = 1
             for cid, value in said.values.items():
                 why = self._outside(cid, value) if value is not None else ("asked", None)
                 if why:
@@ -1127,7 +1140,7 @@ class SpecSkill(Skill):
                 left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
             left, odd = self._odd(left)
             refused += odd
-            bound = bind_numbers(left, self._num_keywords)
+            bound = bind_numbers(left, self._num_keywords, said.values)
             for cid, (num, words) in bound.items():
                 if cid in said.values:   # its value was said by a unit or a phrase already: this number is nobody's
                     continue
@@ -1200,8 +1213,11 @@ class SpecSkill(Skill):
     def _in_unit(self, cid: str, num: _Num, t: str) -> Tuple[_Num, str]:
         """(the number in the unit of the input, "") or, when it is said in one the input has no use for, that unit."""
         item, after, before = self._items[cid], t[num.end:], t[max(0, num.start - 12):num.start]
+        if "metres" in item and num.value is not None and re.search(r"\dm$", t[num.start:num.end]):
+            return num._replace(value=_tidy(num.value / 10 ** 6 * item["metres"])), ""   # "1.72m" of a height in centimetres
         if "m" in item.get("counts", ()) and num.value is not None and re.search(r"\dm$", t[num.start:num.end]):
             return num._replace(value=_tidy(num.value / 10 ** 6)), ""  # "0.1m" of a thickness is a metre, not a million
+        num = num._replace(value=self.in_full(cid, num.value, t[num.start:num.end] + after[:2], num.currency))
         convert = {w.lower(): r for w, r in item.get("convert", {}).items()}
         ratio = None
         for w in sorted(convert, key=len, reverse=True):
@@ -1222,6 +1238,14 @@ class SpecSkill(Skill):
                 r"\s?(?:%|퍼센트|프로|percent|p\b)", after) and not cid.startswith("own."):
             return num, "fraction"
         return num, ""
+
+    def in_full(self, cid: str, value: Any, words: str, currency: str = "") -> Any:
+        """A pay said without its 만 ("기본급 320") in full. An input has `short` when a number in that range is no amount of won."""
+        low, high = self._items.get(cid, {}).get("short") or (1, 0)
+        if type(value) not in (int, float) or not low <= value <= high or currency or not re.fullmatch(r"[\d,.]+\s?\D?", words.strip()) or re.search(r"[원만천억]", words):
+            return value
+        _log.info("spec %s: %s is %s in units of 10,000", self.name, cid, value)
+        return _tidy(value * 10 ** 4)
 
     def _loose(self, t: str, taken: List[_Num]) -> List[Tuple[str, _Num]]:
         """The amounts of `t` no input took. A date, an ordinal and a number that is part of a name are none."""
@@ -1260,7 +1284,11 @@ class SpecSkill(Skill):
         done = {*scan.read, *(cid for cid, *_ in scan.refused), *(c.cid for c in scan.changes)}
         left = [cid for cid, _ in self._num_keywords if cid not in done]
         ids: List[str] = []
-        said = [self._no_place(x) for x in scan.strange]
+        said: List[str] = []
+        for x in scan.strange:
+            may = self._waits(x, left, ids, state) if not bare else []
+            ids += may[:1]
+            said.append(self._which(x, may))
         for words, n in scan.loose:
             money = n.currency or ("KRW" if re.search(r"원$|won$|krw$", words) else "")
             pct = bool(re.search(r"%|퍼센트|프로$|percent", words))
@@ -1290,8 +1318,33 @@ class SpecSkill(Skill):
                     said.append(f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
                                 f"I can't tell what “{_clip(words)}” is for: {names}?")
             elif not bare and not plain:
-                said.append(self._no_place(words))
+                may = self._waits(words, left, ids, state)
+                ids += may[:1]
+                said.append(self._which(words, may))
         return ids, said
+
+    def _waits(self, words: str, left: Sequence[str], ids: Sequence[str], state: State) -> List[str]:
+        """The inputs defaults would fill although `words`, which found no place, may be the value of one: nothing is settled on them."""
+        n = next((x for x in reversed(_tokens(words.lower())) if x.value is not None), None)
+        if n is None:
+            return []
+        after = words.lower()[n.end:]
+        pct = bool(re.match(r"\s?(?:%|퍼센트|프로|percent)", after))
+        cash = n.currency or ("KRW" if re.match(r"\s?(?:원|won|krw)", after) or re.search(r"[천만억]$", words[n.start:n.end]) else "")
+        unit = _UNIT_AFTER.match(words.lower(), n.end)
+        kind = converted.kind_of(after[:12]) if unit or after.strip() else ""
+        if unit and not kind and not cash and not pct and not _PARTICLE.match(after.strip()):   # "3층": what it counts is no input of this work
+            return []
+        may = [cid for cid in left if cid not in ids and state.get(cid) is None and "default" in self._items[cid] and not self._outside(cid, n.value) and (
+            self._home(cid) == cash if cash else cid in self._percents if pct else kind in converted.kinds_of(self._items[cid]) if kind else True)]
+        if may:
+            _log.info("spec %s: %s waits, %r may be its value", self.name, may[0], words[:40])
+        return may
+
+    def _which(self, words: str, may: Sequence[str]) -> str:
+        names = ", ".join(self.label(c) for c in may[:4])
+        return (f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
+                f"I can't tell what “{_clip(words)}” is for: {names}?") if len(may) > 1 else self._no_place(words)
 
     def _is_it(self, cid: str, words: str) -> str:
         """The one question about a number that can only be the value of `cid`; "응" answers it (see goa.finished)."""

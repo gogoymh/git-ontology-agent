@@ -1217,7 +1217,19 @@ def cmd_tools(args) -> int:
     return 0
 
 
+def _any_text() -> None:
+    """What the terminal cannot show is shown as another character, and a byte that is no text is read as one: neither
+    stops the work half way."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            if getattr(stream, "errors", "") != "replace":
+                stream.reconfigure(errors="replace")
+        except (AttributeError, OSError, ValueError):   # a stream of a test or another program, or one that is closed
+            pass
+
+
 def main(argv=None) -> int:
+    _any_text()
     env.auto_load()
     p = argparse.ArgumentParser(prog="goa", description="Git Ontology Agent: talk to an agent mid-task; "
                                 "git branches and an ontology merge every request into one answer. "
@@ -1373,6 +1385,13 @@ def main(argv=None) -> int:
         _log.error("%s", e)
         print(f"goa: {e}", file=sys.stderr)
         return 1
+    except (OSError, RuntimeError) as e:
+        if isinstance(e, BrokenPipeError) or not excuse.unwritable(e):
+            raise
+        _log.error("cannot write: %s", e)
+        print(f"goa: {excuse.why(e, None, i18n.detect(getattr(args, 'lang', '') or ''))}.", file=sys.stderr)
+        return 1
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -25,7 +25,7 @@ from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVA
 from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
-compare, terms = later("compare"), later("terms")
+compare, spoken, terms = later("compare"), later("spoken"), later("terms")
 
 QUOTE, SPENT, SPLIT, PLAN, TABLE = "quote", "spent", "split", "plan", "table"
 MAX_ITEMS = 40
@@ -39,15 +39,16 @@ _ISO = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 # --- what the results are computed with ---------------------------------------------------------------------------------------
 def _transfers(val: Any, lang: str) -> str:
     """[[name, what each paid], ...] -> who sends whom how much, so that all have paid the same."""
-    ko, share = lang == "ko", sum(p for _, p in val) / len(val)
-    left = [[name, paid - share] for name, paid in val]
+    code = str(val[0][2]) if len(val[0]) > 2 else ""   # another currency than won, whose cents count
+    ko, share = lang == "ko", sum(x[1] for x in val) / len(val)
+    left = [[x[0], x[1] - share] for x in val]
     out: List[str] = []
     while True:
         owes, gets = min(left, key=lambda x: x[1]), max(left, key=lambda x: x[1])
-        amount = round(min(-owes[1], gets[1]))
-        if amount < 1 or len(out) > len(val):
+        amount = round(min(-owes[1], gets[1]), 2 if code and code not in ("JPY", "KRW") else None)
+        if amount < (0.01 if code else 1) or len(out) > len(val):
             break
-        out.append(f"{owes[0]} → {gets[0]} {amount:,}" + ("원" if ko else ""))
+        out.append(f"{owes[0]} → {gets[0]} " + (f"{i18n.number(amount)} {code}" if code else f"{amount:,}" + ("원" if ko else "")))
         owes[1] += amount
         gets[1] -= amount
     return ", ".join(out) or ("보낼 돈이 없습니다" if ko else "nobody owes anything")
@@ -176,7 +177,7 @@ class ListSkill(SpecSkill):
         p, held = self._prefix, state.claims
         return [f for i, _ in self.items for f in "quadgwpoy" if f"{p}{f}{i}" in held] + [
             f"{c.id}={c.value}" for cid, c in held.items() if cid.startswith(p) and (
-                cid.startswith(p + "c") and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (
+                cid.startswith((p + "c", p + "less")) and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (
                 stages.shape(state, self._prefix, self.items) if self.kind == PLAN else terms.shape(state, self._prefix, self.items) if self._has_terms(state) else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -213,36 +214,51 @@ class ListSkill(SpecSkill):
             self._of_kind(state, inputs, ask, make)
             self._sums(state, make)
             return inputs, claims
+        code = [p + "currency"] if kind == QUOTE and state.get(p + "currency") is not None and state.get(p + "currency").status != SUPERSEDED else []
+        whole_won = (lambda e: {"cash": [e, _ref(code[0])]}) if code else (lambda e: {"round": e})
+        if code:
+            inputs.append({"id": code[0], "type": CONSTRAINT, "label": _t("currency", "통화"), "parse": "choice", "options": ["USD", "EUR", "JPY", "CNY", "GBP", "KRW"]})
         parts_of = []
         for i, name in self.items:
             if state.get(f"{p}q{i}") is not None:
                 q, u = ask("q", i, name, max=10 ** 9), ask("u", i, name, max=10 ** 12)
-                parts_of.append(make(f"s{i}", {k: f"{name} {w}" for k, w in _FIELD["s"].items()}, [q, u], {"round": {"mul": [_ref(q), _ref(u)]}}))
+                parts_of.append(make(f"s{i}", {k: f"{name} {w}" for k, w in _FIELD["s"].items()}, [q, u, *code], whole_won({"mul": [_ref(q), _ref(u)]})))
             else:
                 parts_of.append(ask("a", i, name, max=10 ** 12, **({"min": -10 ** 12} if refund(name) else {})))
         said, bare = self._terms(state, inputs, make, parts_of) if self._has_terms(state) else ([], [])
         whole = {"sum": [_ref(x) for x in parts_of]}
         if kind == SPLIT:
+            if state.get(p + "currency") is not None:
+                code = [p + "currency"]
+                inputs.append({"id": code[0], "type": CONSTRAINT, "label": _t("currency", "통화"), "parse": "choice", "options": ["USD", "EUR", "JPY", "CNY", "GBP", "KRW"]})
             total = make("total", _t("total", "합계"), parts_of, whole)
-            share = make("share", _t("share per person", "1인당 금액"), [total], {"round": {"div": [_ref(total), len(self.items)]}})
-            sent = make("transfers", _t("transfers", "보낼 돈"), parts_of, {"transfers": [[name, _ref(x)] for (_, name), x in zip(self.items, parts_of)]})
-            make("summary", _t("who pays whom", "정산 결과"), [share, sent], {"format": _t("₩{share} each: {sent}", "1인당 ₩{share}, {sent}"), "args": {"share": _ref(share), "sent": _ref(sent)}}, DECISION)
+            share = make("share", _t("share per person", "1인당 금액"), [total, *code], {"cash": [{"div": [_ref(total), len(self.items)]}, _ref(code[0])]} if code else {"round": {"div": [_ref(total), len(self.items)]}})
+            sent = make("transfers", _t("transfers", "보낼 돈"), [*parts_of, *code], {"transfers": [[name, _ref(x), *([_ref(code[0])] if code else [])] for (_, name), x in zip(self.items, parts_of)]})
+            make("summary", _t("who pays whom", "정산 결과"), [share, sent, *code], {"format": _t("{share} each: {sent}", "1인당 {share}, {sent}") if code else _t("₩{share} each: {sent}", "1인당 ₩{share}, {sent}"),
+                 "args": {"share": {"money": [_ref(share), _ref(code[0])]} if code else _ref(share), "sent": _ref(sent)}}, DECISION)
             _log.debug("split among %d, share %s", len(self.items), share)
         elif kind == QUOTE:
             inputs.append({"id": p + "discount", "type": ASSUMPTION, "label": _t("discount", "할인율"), "parse": "number", "unit": "%", "keywords": ["discount", "할인율", "할인", "%"], "min": 0, "max": 100})
             inputs.append({"id": p + "vat", "type": ASSUMPTION, "label": _t("VAT", "부가세율"), "parse": "number", "unit": "%", "keywords": ["vat", "tax", "부가세율", "부가세"], "min": 0, "max": 100})
             total = make("sum", _t("subtotal", "소계 합"), parts_of, whole)
-            off = make("off", _t("discount amount", "할인액"), [total, p + "discount"], {"round": {"div": [{"mul": [_ref(total), _ref(p + "discount")]}, 100]}})
+            by: Any = whole_won({"div": [{"mul": [_ref(total), _ref(p + "discount")]}, 100]})
+            less = [c for c in (p + "less", p + "lesstotal") if state.get(c) is not None and state.get(c).status != SUPERSEDED]
+            for c, words in ((p + "less", _t("money discount", "금액 할인")), (p + "lesstotal", _t("discount on the total", "합계 할인"))):
+                if c in less:
+                    inputs.append({"id": c, "type": CONSTRAINT, "label": words, "parse": "number", "currency": "KRW", "keywords": [*words.values()], "min": 0, "max": 10 ** 12})
+            off = make("off", _t("discount amount", "할인액"), [total, p + "discount", *code, *(x for x in less if x == p + "less")], {"sum": [by, _ref(p + "less")]} if p + "less" in less else by)
             net = make("net", _t("net amount", "공급가액"), [total, off], {"sub": [_ref(total), _ref(off)]})
             taxed: Any = _ref(net)
             if bare:   # the discount of the whole quote takes its part of what bears no VAT too
                 taxed = {"sub": [taxed, {"round": {"div": [{"mul": [{"sum": [_ref(x) for x in bare]}, {"sub": [100, _ref(p + "discount")]}]}, 100]}}]}
-            tax = make("tax", _t("tax amount", "세액"), [net, p + "vat", *([*bare, p + "discount", *(x for x, _, _ in said if ".novat" in x)] if bare else [])], {"round": {"div": [{"mul": [taxed, _ref(p + "vat")]}, 100]}})
-            make("total", _t("grand total", "합계 금액"), [net, tax], {"sum": [_ref(net), _ref(tax)]})
-            args = {"net": _ref(net), "total": _ref(p + "total"), **{f"t{k}": _ref(x) for k, (x, _, _) in enumerate(said)}}
+            tax = make("tax", _t("tax amount", "세액"), [net, p + "vat", *code, *([*bare, p + "discount", *(x for x, _, _ in said if ".novat" in x)] if bare else [])], whole_won({"div": [{"mul": [taxed, _ref(p + "vat")]}, 100]}))
+            whole = {"sum": [_ref(net), _ref(tax)]}
+            make("total", _t("grand total", "합계 금액"), [net, tax, *(x for x in less if x == p + "lesstotal")], {"sub": [whole, _ref(p + "lesstotal")]} if p + "lesstotal" in less else whole)
+            coin = "" if code else "₩"
+            args = {"net": {"money": [_ref(net), _ref(code[0])]} if code else _ref(net), "total": {"money": [_ref(p + "total"), _ref(code[0])]} if code else _ref(p + "total"), **{f"t{k}": _ref(x) for k, (x, _, _) in enumerate(said)}}
             told = {lang: " (" + ", ".join(w[lang].replace("{}", f"{{t{k}}}") for k, (_, _, w) in enumerate(said)) + ")" if said else "" for lang in ("en", "ko")}
-            make("summary", _t("quote summary", "견적 요약"), [net, p + "total", *(x for x, _, _ in said)],
-                 {"format": _t("₩{net} before VAT, ₩{total} with VAT" + told["en"], "공급가액 ₩{net}, 부가세 포함 ₩{total}" + told["ko"]), "args": args}, DECISION)
+            make("summary", _t("quote summary", "견적 요약"), [net, p + "total", *code, *(x for x, _, _ in said)],
+                 {"format": _t(coin + "{net} before VAT, " + coin + "{total} with VAT" + told["en"], "공급가액 " + coin + "{net}, 부가세 포함 " + coin + "{total}" + told["ko"]), "args": args}, DECISION)
         else:
             make("total", _t("total", "총액" if kind == TABLE else "합계"), parts_of, whole, DECISION)
         if kind == SPENT:
@@ -584,7 +600,7 @@ _KO_ITEM = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?P<q>\d[\d,]*(?:\.\d+)?)\s?{_COUNT
 _KO_PRICE_FIRST = lazy(rf"^{_LEAD_NAME}\s*[:：]?\s*(?:{_EACH}\s*)?(?P<p>{_A})(?:짜리|씩|에)?\s*(?:x|X|×|\*)?\s*(?<!\d)(?P<q>\d[\d,]*)\s?{_COUNT}$", re.IGNORECASE)
 _EN_ITEM = lazy(rf"^(?P<q>\d[\d,]*(?:\.\d+)?)\s*(?:x\s+)?{_LEAD_NAME}\s+(?:(?P<e1>at|@|for|x|of)\s*)?(?P<p>{_A})\s*(?P<e2>{_EACH}|{_ALL_OF})?$", re.IGNORECASE)
 _AMOUNT = lazy(rf"^{_LEAD_NAME}\s*(?:[:：=]|에|이|가|은|는|으로|로|\bpaid|\bspent|\bput in|\bfor|\bwas|\bis)?\s*(?P<p>{_A})\s*(?:을|를)?\s*(?:냈\w*|썼\w*|결제\w*|지출\w*|지불\w*|paid|spent)?$", re.IGNORECASE)
-_STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주간?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
+_STAGE = lazy(r"^(?P<name>[^\d:：]{1,40}?)\s*[:：]?\s*(?:for\s+)?(?P<d>\d{1,4}(?:\.\d)?)\s?(?P<unit>일간?|주(?:일|간)?|days?|weeks?)(?:\s*(?:동안|걸려|소요))?$", re.IGNORECASE)
 _FINISH = lazy(r"종료|마감|까지|끝|완료|역산|거꾸로|납기|\b(?:end|finish|done|due|by|deadline|backwards?)\b")
 _START = lazy(r"시작|부터|착수|\bstart(?:s|ing)?\b|\bfrom\b|\bbegin")
 _WEEKDAYS = lazy(r"평일|영업일|주말(?:은|을)? ?(?:제외|빼)|\b(?:weekdays|working days|business days)\b", re.IGNORECASE)
@@ -649,6 +665,9 @@ def past_day(y: Any, m: Any, d: Any, today: Optional[datetime.date] = None) -> O
     return min(found, key=lambda x: abs((x - today).days)) if found else None
 
 
+_DIGIT_NAME = lazy(r"^\s*[A-Za-z]{1,4}-?\d{1,4}(?=\s?[A-Za-z가-힣])(?!\s?(?:원|won))")   # "A4용지 10박스"
+
+
 def item(part: str, kind: str, each: str = "") -> Optional[Item]:
     """One item of a list, or None: also for an amount too large to count with."""
     try:
@@ -660,7 +679,8 @@ def item(part: str, kind: str, each: str = "") -> Optional[Item]:
         if kind in KINDS:
             got = listkinds.entry(part, kind, 0)
             return Item(_braced(got[0])[:30], **got[1]) if got else None
-        return _item(part, kind, each)
+        got = _item(_DIGIT_NAME.sub(lambda m: m.group().translate(_NOT_DIGITS), part), kind, each)
+        return got._replace(name=got.name.translate(_DIGITS), unclear=got.unclear.translate(_DIGITS)) if got else None
     except arith.ParseError:
         return None
 
@@ -709,7 +729,27 @@ _ASKED_EN = lazy(r"^(?:please\s+)?(?:(?:make|give me|write|prepare|create|i need
 _PRICE_OF = lazy(r"(?<=[^\W\d_]),\s*(?=(?:단가|개당|대당|하나당|unit price|price)\b)", re.IGNORECASE)
 
 
+_ASKS_FIRST = lazy(r"^\s*(?P<head>(?:견적서?|청구서|인보이스)(?:를|을)?\s*(?:좀\s*)?(?:부탁|내|뽑아|작성|만들어|써)?[가-힣 ]{0,8})[.!]\s+(?=\S)|^\s*(?P<bare>견적서?|청구서|인보이스)\s+(?=[가-힣a-z]+ ?\d)", re.IGNORECASE)
+_TIMES = lazy(rf"(?<=\d)(\s?{_COUNT})\s?[x×*]\s?(?=[₩$]?\d)", re.IGNORECASE)
+_IN_BRACKETS = lazy(rf"\(\s*({_EACH}\s*{_A})\s*\)", re.IGNORECASE)
+_NEXT_ITEM = lazy(rf"(?<=\d)(\s?[천백]?만?\s?원?)\s+(?=[가-힣a-z][가-힣a-z ]{{0,14}}?\s?\d+\s?{_COUNT}\s?개당)", re.IGNORECASE)
+
+
+def _spelled(text: str) -> str:
+    """"의자4개x12만 책상2개x30만" and "모니터 2대 (대당 30만원)" the way items are written: "의자4개 개당 12만, 책상2개 개당 30만"."""
+    if len(text) > 1000 or not re.search(r"견적|청구서|인보이스|quot|invoice", text, re.IGNORECASE):
+        return text
+    m = _ASKS_FIRST.match(text)
+    if m:
+        text = f"{(m.group('head') or m.group('bare')).strip()}: {text[m.end():]}"
+    if _TIMES.search(text) and re.search("[가-힣]", text):
+        text = _NEXT_ITEM.sub(r"\1, ", _TIMES.sub(r"\1 개당 ", text))
+        text = re.sub(r"(?<=[가-힣])(?=\d+\s?개? ?개당)", " ", text)
+    return _IN_BRACKETS.sub(r"\1", text)
+
+
 def _body(text: str) -> Tuple[str, str]:
+    text = _spelled(text)
     m = _COLON.match(text.strip()) or _LINE.match(text.strip())
     if m:
         return m.group("head").lower(), m.group("body")
@@ -733,9 +773,15 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     its own inputs: "견적서: 수량 20개, 단가 15000원" is a quote of one item, which that spec makes."""
     if len(text) > 4000:
         return None
+    said = spoken.first(text)
+    if said is not None:
+        return said
     head, body = _body(text)
-    if not re.search(r"\d", text) and not (head and KINDS[listkinds.ROSTER].head.search(head)):
+    if not re.search(r"\d", text) and not (head and (KINDS[listkinds.ROSTER].head.search(head) or KINDS[listkinds.SHOPPING].head.search(head) and "," in body and ":" in text)):
         return None
+    if re.search(r"일정|스케줄|\bschedule\b", head) and re.search(r"일주일|한 ?주|두 ?주|하루|이틀|사흘|나흘|닷새|열흘", body):
+        for word, n in (("일주일", 7), ("한 ?주", 7), ("두 ?주", 14), ("하루", 1), ("이틀", 2), ("사흘", 3), ("나흘", 4), ("닷새", 5), ("열흘", 10)):
+            body = re.sub(rf"(?<![가-힣])(?:{word})(?![가-힣])", f"{n // 7}주" if n % 7 == 0 else f"{n}일", body)
     got = _read_kind(head, body, known)
     if got is not None:
         return got
@@ -754,6 +800,9 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
     items: List[Item] = []
     options: Dict[str, Any] = {}
     unread: List[str] = []
+    money = re.search(r"\s*\(통화 ([A-Z]{3})\)\s*$", body) if kind == QUOTE else None   # put there by goa.unplaced
+    if money:
+        options["currency"], body = money.group(1), body[:money.start()]
     said = _ISO.search(dates(head)) if kind == PLAN and _START.search(head) else None
     if said:  # "오늘부터 일정 짜줘: ..."
         options["start"] = said.group()
@@ -777,6 +826,10 @@ def read(text: str, known: Sequence[str] = (), each: str = "") -> Optional[Read]
         m = re.search(r"(?:할인율?|discount)\D{0,8}(\d+(?:\.\d+)?)\s?(?:%|퍼센트|percent)|(\d+(?:\.\d+)?)\s?(?:%|퍼센트|percent) ?(?:할인|discount|off)", low)
         if kind == QUOTE and m:
             options["discount"] = float(m.group(1) or m.group(2))
+            continue
+        m = re.fullmatch(rf"\W*(?:할인|에누리|discount)(?:은|는|액은?)?\s*(?:of )?(?P<a>{_A})\W*|\W*(?P<b>{_A})\s*(?:할인|에누리|off|discount)\W*", low)
+        if kind == QUOTE and m:   # an amount of money off the whole quote
+            options["less"] = _money(m.group("a") or m.group("b"))
             continue
         m = re.search(r"(?:부가세율?|세율|vat|tax)\D{0,6}(\d+(?:\.\d+)?)\s?(?:%|퍼센트|percent)", low)
         if kind == QUOTE and (m or re.search(r"(?:부가세|vat).{0,4}(?:없이|없음|제외|면제)|\bno vat\b|\bwithout vat\b", low)):
@@ -873,6 +926,12 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
     if r.kind == QUOTE:
         for key, default, label in (("discount", 0, _t("discount", "할인율")), ("vat", 10, _t("VAT", "부가세율"))):
             out.append(Claim(f"{name}.{key}", ASSUMPTION, r.options.get(key, default), req, label=label["ko" if ko else "en"], source_ref="" if key in r.options else "default"))
+        if "less" in r.options:
+            out.append(Claim(name + ".less", CONSTRAINT, r.options["less"], req, label="금액 할인" if ko else "money discount"))
+        if "currency" in r.options:
+            out.append(Claim(name + ".currency", CONSTRAINT, r.options["currency"], req, label="통화" if ko else "currency"))
+    if r.kind == SPLIT and "currency" in r.options:
+        out.append(Claim(name + ".currency", CONSTRAINT, r.options["currency"], req, label="통화" if ko else "currency"))
     if r.kind == PLAN:
         if r.options.get("finish") and not r.options.get("start"):
             out.append(Claim(name + ".finish", CONSTRAINT, r.options["finish"], req, label="맞출 종료일" if ko else "finish by"))
