@@ -346,6 +346,12 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Should I maybe raise the price to 20,000? not sure" | shown as a what-if; a doubt changes nothing |
 | "Split it between 5 people", "What if I pay it over 4 months?", "How much more is it if I order 12?" | worked out from the stored total; nothing is stored |
 | "Double check that" | everything is worked out again from its inputs, with each formula |
+| "Change the quantity to 30 once the client approves", then "the client approved" | kept as waiting, nothing changes; the second message makes the change |
+| "Change the quantity to 30 zorp" | it could not read "zorp", so the quantity stays; "yes" makes the change |
+| "5% off for 50 or more, 10% off for 100 or more", then "change the quantity to 60" | kept as rules on the quantity: 5% applies, ₩940,500 |
+| "Tomorrow's meeting is at 3 pm", then "What time is tomorrow's meeting?" | 3 pm, as you told it; what you say comes before the built-in sample calendar, timetable and hotels, and an answer made of sample data says so |
+| "Rent is 700 and internet is 50 a month, how much a year?" | 9,000, answered on the spot |
+| "Loan: 300000000 won, 30 years, 4%", then "how long would it take at 2000000 a month?" | 17 years and 5 months; the stored plan stays |
 | "Quote: 20 units at $15 each" | stays in dollars, $330 with VAT; currencies are mixed only at a rate you give |
 | "Which is cheaper, 3 kg for 12000 or 5 kg for 18000?" | the price per unit of each, answered on the spot |
 | "What is the margin if I buy at 3000 and sell at 10000?", "Solve 2x + 5 = 17", "What time is it in London when it is 9 am in Seoul on 2026-07-01?" | 70%; x = 6; 1:00 AM, summer time included |
@@ -370,6 +376,10 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "How much is the trip?" | ₩700,000, with the fare, the hotel and the extras |
 | "Switch to hotel B" | the hotel you pick is a condition of its own: ₩540,000 |
 | "Set the budget to 300,000 won" | no hotel fits, so no total is settled; it names the cheapest plan, ₩460,000 |
+| "keep the hotel under 100000 won a night" | a limit apart from the budget: hotel A, ₩460,000 |
+| "add 50000 won for gifts" | a cost of its own, so only the total is worked out again: ₩750,000 |
+| "how much for two people?" | ₩820,000, and how it was counted; nothing is stored |
+| "can I fly instead?" | there are no flight times or fares, so it says that and the plan stays |
 | "Also plan a trip to Daegu", then "Set the budget to 500,000 won" | both trips stay on `main`; it asks which one the budget is for |
 
 **Lists of named items** · each item has claims of its own, so changing one recomputes that item and the totals only
@@ -378,6 +388,9 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | --- | --- |
 | "Quote: 4 chairs at 120,000 won each, 2 desks at 300,000 won each" | ₩1,080,000 before VAT, ₩1,188,000 with VAT; "Add 3 lamps at 20,000 won each" and "Remove the desks" follow |
 | "10% off the chairs only", "No VAT on shipping" | the condition belongs to that item, so only that item and the totals are worked out again |
+| "one more of each" | 5 chairs and 3 desks, one commit: ₩1,650,000 with VAT |
+| "Expenses: lunch 12000, taxi 8500", then "the taxi was refunded" | the taxi counts 0: 12,000 |
+| "Stock: pens 50, notebooks 20", then "sold 10 pens and 3 were returned" | 43 pens |
 | "Quote: 3 laptops 1,500,000 won" | asks whether that is for each one or in total |
 | "Quote: 4 chairs and 2 desks", then "chairs are 120,000 won and desks 300,000 won" | the prices left out are asked for, then worked out: ₩1,188,000 with VAT |
 | "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
@@ -389,6 +402,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Split the bill: Ann paid 30000, Ben paid 50000, Cho paid 10000" | 30,000 each: Cho → Ben 20,000 |
 | "Schedule: planning 3 days, build 2 weeks, test 5 days, start Jan 4, 2027, weekdays" | dates per stage, each starting after the one before; public holidays are not considered, and it says so |
 | "Delay build by 2 days", "Do build and test at the same time", "It must be finished by 2027-01-27" | moves what comes after; overlaps the two; holds back a change that would end later |
+| "add a 2-day design stage between planning and build" | goes where you put it, and every stage after it moves |
 | "January 11 is a holiday" | that day is skipped and every stage after it moves |
 | "When do we have to start to finish by 2027-01-29?", "What are we doing on January 8?" | the latest first day; the stage of that day |
 | "Scores: Kim 80, Lee 90, Park 70", "Stock: apples 10, pears 5", "Budget: income 3000000, rent 500000, food 400000" | "Who is first?" answers Lee; "Sold 3 apples and received 2 pears" leaves 7 of each; ₩2,100,000 left. Votes, grades, weighted averages, cash flow and vendor scorecards work the same way |
@@ -397,6 +411,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Agenda: budget 20 minutes, hiring 30 minutes", "Subscriptions: Netflix 17000, YouTube 14900", "Portfolio: stocks 6000000, bonds 3000000, cash 1000000" | "If we start at 10 am, when does it end?" answers 10:50; ₩382,800 a year; 60%, 30% and 10%. Risks, rosters, goals, cost sheets, unit prices and checklists work the same way |
 | "Laptop comparison: Alto price 1500000 weight 1.4 kg, Brio price 1200000 weight 1.9 kg" | a table with one claim per cell; "Which one is the lightest?" answers Alto |
 | "Show it as a bar chart" | a text chart at most 60 columns wide |
+| "Todo: write the report, send the mail, book a room", then "everything but the report is done" | the other two are marked done |
 | "To-do: write the report, send the mail", then "Write the report is done" | a to-do list for this conversation; done is a commit |
 
 A conversation whose Git files got damaged opens at its newest readable state, puts the damaged files aside and tells you which requests were lost.
