@@ -753,6 +753,54 @@ def _mine(a: "Agent", text: str, f: Frame, say: Any) -> Got:
     return ("\n\n".join(out), jobs[0].ref) if out else None
 
 
-_HOW = {"if": _if, "many": _many, "goal": _goal, "along": _along, "mine": _mine}
+def _key(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    jobs = _works(a, f)
+    if f.asked:
+        jobs = [j for j in jobs if any(r.job.skill.name == j.skill.name for r in f.asked)]
+    rows = [(j, r) for j in jobs[:inquiry.MAX_JOBS] for r in [tables._impact(str(text).lower(), j, say)] if r]
+    return ("\n".join(r for _, r in rows), rows[0][0].ref) if rows else None
+
+
+def _who(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    called = {j.skill.name for j in f.jobs}
+    refs = [r for r in f.names if not called or r.job.skill.name in called]
+    if len({(r.job.skill.name, r.cid) for r in refs}) != 1 or not _readable(refs[0].job):
+        return None
+    ref = refs[0]
+    label = ref.job.skill.label(ref.cid)
+    said = inquiry._why(f"{label} 어디서 나온 값이야?" if say.ko else f"where did the {label} come from?", ref.job, say)
+    return (said, ref.job.ref) if said else None
+
+
+def _held(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    called = {j.skill.name for j in f.jobs}
+    refs = [r for r in f.asked or () if not called or r.job.skill.name in called]
+    refs = [r for r in refs if not r.given] or refs
+    if len({r.job.skill.name for r in refs}) != 1 or not _readable(refs[0].job) or len(refs) > 3:
+        return None
+    job, skill, state = refs[0].job, refs[0].job.skill, inquiry.done(refs[0].job)
+    rows = []
+    for cid in dict.fromkeys(r.cid for r in refs):
+        c = state.get(cid)
+        if c is None or c.status != CONFIRMED or c.value is None:
+            return None
+        rows.append((_called(skill, cid) if len(refs) == 1 else skill.label(cid), say.exact(skill, cid, c.value) + (_unit(skill, cid) if inquiry._number(c.value) else "")))
+    return " ".join(say(f"{i18n.josa(name, '은/는')} {v}입니다.", f"The {name} is {v}.") for name, v in rows), job.ref
+
+
+def _leave(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    """A value that is not to be stored: what there is stays, and one that is wrong is asked for."""
+    pair = _pair(f)
+    now = pair[0].job.state.get(pair[0].cid) if pair is not None else None
+    if pair is None or now is None or now.value is None:
+        return None
+    ref, skill = pair[0], pair[0].job.skill
+    label, shown = _called(skill, ref.cid), _shown(say, skill, ref.cid, now.value)
+    if f.kind == "wrong" and same_value(_as_said(ref, f.values[0]), now.value):
+        return say(f"{i18n.josa(label, '은/는')} 지금 {shown}입니다. 맞는 값을 알려 주시면 바꾸겠습니다.", f"The {label} is {shown} now. Tell me the right value and I will change it."), ref.job.ref
+    return say(f"{i18n.josa(label, '은/는')} {shown} 그대로입니다. 바꾼 것은 없습니다.", f"The {label} is still {shown}. Nothing was changed."), ref.job.ref
+
+
+_HOW = {"leave": _leave, "wrong": _leave, "if": _if, "many": _many, "goal": _goal, "along": _along, "mine": _mine, "key": _key, "who": _who, "value": _held}
 
 __all__ = ["Frame", "answer", "around", "frame", "mark"]
