@@ -113,7 +113,7 @@ def find_en(t: str) -> List[Word]:
     out = []
     for m in _EN_RUN.finditer(t):
         words = [w for w in re.split(r"[\s-]+", m.group()) if w != "and"]
-        if words == ["one"] or words[0] in _EN_BIG or not (_EN_COUNTED.match(t, m.end()) or re.search(r"\b(?:to|make (?:it|that|them))\s$", t[:m.start()]) and re.match(
+        if words == ["one"] or words[0] in _EN_BIG or not (_EN_COUNTED.match(t, m.end()) or re.search(r"\b(?:to|make (?:it|that|them)|(?:quantity|count|discount|guests?|people|headcount)(?: is| of|:)?)\s$", t[:m.start()], re.IGNORECASE) and re.match(
                 r"\s*(?:[.!,]|$|please)", t[m.end():])):
             continue
         total = part = 0

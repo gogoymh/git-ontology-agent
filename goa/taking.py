@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import butone, calculator, confirm, listask, listing, log, opening, ownformula, settled, spoken, texts, todo
+from . import butone, calculator, confirm, listask, listing, log, opening, ownformula, reworded, settled, spoken, texts, todo
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -96,6 +96,8 @@ def _strange(clause: str, skill: Any) -> bool:
 def takes(a: "Agent", text: str) -> bool:
     """Whether GOA reads `text` first, with a model connected."""
     if text and a.n and confirm.reads(a, text):   # "한 줄로 요약해줘" about the work there is
+        return True
+    if text and a.n and reworded.reads(a, text):   # "의자랑 책상 둘 다 하나씩 추가"
         return True
     if text and a.n and butone.reads(a, text):   # "회의 준비 빼고 다 했어"
         return True

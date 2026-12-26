@@ -113,6 +113,7 @@
   "tests.test_restated_supplement": 2.0,
   "tests.test_resume": 6.0,
   "tests.test_resume_list": 11.0,
+  "tests.test_reworded": 10.0,
   "tests.test_rules_and_rounding": 5.0,
   "tests.test_said_in_passing": 5.0,
   "tests.test_said_the_way_people_talk": 3.0,

@@ -377,7 +377,8 @@ def guard(a: "Agent", skill: Any, state: State, claims: Sequence[Claim], text: s
     base = inquiry._finish(skill, state.copy())
     trial = _trial(skill, state, claims, undo)
     broken = [(c, x) for c, x in held if trial.get(x.target) is not None and trial.get(x.target).status == CONFIRMED
-              and x.off(trial.get(x.target).value) > (x.off(base.get(x.target).value) if base.get(x.target) is not None else 0)]
+              and (any(k.id == x.target for k in claims) and not x.holds(trial.get(x.target).value)   # a value said outright keeps the limit, however far off it was
+                   or x.off(trial.get(x.target).value) > (x.off(base.get(x.target).value) if base.get(x.target) is not None else 0))]
     if not broken:
         return None
     say = inquiry._Words(a.lang)
