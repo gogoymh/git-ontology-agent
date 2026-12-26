@@ -1010,6 +1010,10 @@ class Agent:
         self._read_states = held   # the states of the refs asked about now, and no others
         main = held["main"][1]
         out = [j for t in tasks for j in inquiry.running(t.skill, held[t.branch][1], t.branch, self.skills, main)]
+        for k, j in enumerate(out):   # a link to work that runs too is answered with what that work comes to now
+            if links.awaited(j.skill, j.state):
+                lent = links.lent(j.skill, held[j.ref][1], [x.state for x in out if x is not j] + [main])
+                out[k] = inquiry.running(j.skill.on(lent), lent, j.ref, self.skills, main)[0]
         busy = {j.skill.name for j in out}
         return out + [inquiry.Job(s, main, "main") for s in settled.jobs(self.skills, main) if s.name not in busy]
 
@@ -1466,7 +1470,8 @@ class Agent:
                 elif self._awaits_selection(task) or (self.pending and self.pending["target"] is task):
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 elif task.skill.waiting(state):
-                    out += self._hold(task, state, task.skill.waiting(state), main_head or "")
+                    fed = links.feed(self, task, state) if isinstance(task.skill, SpecSkill) else None
+                    out += fed if fed is not None else self._hold(task, state, task.skill.waiting(state), main_head or "")
                 else:
                     gate_err = self._check_completion_gate(task, state)
                     if gate_err is not None:
@@ -2459,7 +2464,7 @@ class Agent:
         if target.skill.owns(text) and any(c.type == ASSUMPTION for c, _ in fixed):
             target.title = target.skill.title(text)
         # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
-        added = [c for c, old in zip(claims, olds) if old is None and not links.beside(c.id)]
+        added = [c for c, old in zip(claims, olds) if old is None and not links.beside(c.id) and c.value is not None]
         if added and not fixed:
             _log.debug("correction on %s only adds %s", target.branch, [c.id for c in added])
             return self._supplement_facts(target, state, added, same, invalid)

@@ -11,7 +11,7 @@ import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import i18n, log, rules
-from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, INVALID, Claim, State, link_id, same_value
+from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, INVALID, IN_PROGRESS, Claim, State, link_id, same_value
 from .patterns import lazy
 
 if TYPE_CHECKING:
@@ -68,9 +68,6 @@ def within(a: "Agent", text: str, n: int, job: Any, to: str, source: str, by: An
     from . import inquiry, notes, settled
     say, skill, state = inquiry._Words(a.lang), job.skill, job.state
     label, name = (state.get(x).label if state.get(x) is not None and state.get(x).label else skill.label(x) for x in (to, source))
-    busy = _busy(a, text, n, [job], say)
-    if busy is not None:
-        return busy
     ring = _ring(a, state, [to], source)
     if ring:
         return _refuse_ring(a, text, n, state, ring, say)
@@ -84,7 +81,16 @@ def within(a: "Agent", text: str, n: int, job: Any, to: str, source: str, by: An
     a._notices.append(say(f"{i18n.josa(label, '은/는')} 이제 {name}{'의 ' + i18n.number(by) + '배' if by != 1 else ''}{'를' if by != 1 else i18n.josa(name, '을/를')[len(name):]} 따라갑니다.",
                           f"The {label} now follows the {name}{' times ' + i18n.number(by) if by != 1 else ''}."))
     _log.info("req.%d links %s to %s x %s", n, to, source, by)
-    return a._correct_main(settled.Reading(skill, [Claim(to, skill._items[to]["type"], value, "", CONFIRMED, [source], label), link], []), text, n, bool(a.open_tasks()))
+    return _commit(a, text, n, job, [Claim(to, skill._items[to]["type"], value, "", CONFIRMED, [source], label), link])
+
+
+def _commit(a: "Agent", text: str, n: int, job: Any, claims: List[Claim]) -> List["Answer"]:
+    """`claims` on the work of `job`: on the branch it runs on, or as a correction of what main holds."""
+    from . import settled
+    task = next((t for t in a.open_tasks() if t.branch == job.ref), None)
+    if task is not None:
+        return a._correct_open(task, claims, text, n, {})
+    return a._correct_main(settled.Reading(job.skill, claims, []), text, n, bool(a.open_tasks()))
 
 
 def due(skill: Any, state: State) -> Tuple[List[Claim], List[Tuple[str, str]]]:
@@ -121,6 +127,96 @@ def settle(state: State, skills: Sequence[Any]) -> None:
         for s in skills:
             if hasattr(s, "_items"):
                 heal(s, state)
+
+
+# --- a source that still runs ------------------------------------------------------------------------------------------------
+def awaited(skill: Any, state: State) -> List[Tuple[str, str]]:
+    """(input, source) of every link of `skill` whose result `state` has not got yet."""
+    return [(cid, source) for cid, source in live(state).items() if cid in getattr(skill, "_items", ())
+            and (state.get(source) is None or state.get(source).status != CONFIRMED)]
+
+
+def lent(skill: Any, state: State, others: Sequence[State]) -> State:
+    """`state` with the results its links wait for, as the work they come from has them now, and without the links whose
+    work was stopped: to answer with, not to store."""
+    want = [source for _, source in awaited(skill, state)]
+    out = state
+    for source in want:
+        c = next((x.get(source) for x in others if x.get(source) is not None and x.get(source).status == CONFIRMED), None)
+        if c is not None:
+            out = state.copy() if out is state else out
+            out.put(c.clone())
+    for cid, source in awaited(skill, out):
+        if all(x.get(source) is None for x in others):
+            out = state.copy() if out is state else out
+            _unlink(out, skill, cid)
+    return out
+
+
+def feed(a: "Agent", task: Any, state: State) -> Optional[List["Answer"]]:
+    """What a request does that waits for results of other work; None when that is not what it waits for.
+
+    The source is merged first, always, so two requests never wait for each other: a link that would go in a circle is
+    refused when it is made. The result is then taken over from main, and what leans on it is computed on this branch.
+    Nothing is kept in memory, so a restart goes on from the link claims alone. A source that was stopped is told, and the
+    work is done without the link."""
+    from . import inquiry
+    want = awaited(task.skill, state)
+    if not want:
+        return None
+    main, say = a.repo.read_state("main"), inquiry._Words(a.lang)
+    running = {t.skill.name for t in a.open_tasks() if t is not task for cid in [s for _, s in want] if cid in t.skill.produces or cid in getattr(t.skill, "_items", ())}
+    taken, off = [], []
+    for cid, source in want:
+        owner = _owner_of(source, a.skills)
+        if owner is not None and owner.name in running:
+            continue
+        r = main.get(source)
+        if r is not None and r.status == CONFIRMED:
+            todo = [source]
+            while todo:   # with what it was worked out from, so the branch knows it as main does
+                x = main.get(todo.pop())
+                if x is not None and x.id not in taken and x.id not in task.skill.produces:
+                    taken.append(x.id)
+                    todo += x.depends_on
+        elif r is None and state.get(link_id(cid)).from_ in task.requests:
+            off.append((cid, str(state.get(link_id(cid)).value)))
+    if not taken and not off:
+        return [] if len(want) and running else None
+    for x in taken:
+        state.put(main.get(x).clone())
+    for cid, _ in off:
+        _unlink(state, task.skill, cid)
+    if off:
+        names = i18n.join(list(dict.fromkeys(x for _, x in off)), i18n.template_lang(a.lang))
+        a._notices.append(say(f"{i18n.josa(names, '을/를')} 구하던 작업이 멈춰서 연결하지 않고 마쳤습니다.", f"The work that was to give the {names} was stopped, so I finished without that link."))
+    what = f"take over {', '.join(s for _, s in want if s in taken)}" if taken else f"drop the link of {', '.join(cid for cid, _ in off)}"
+    _log.info("%s: %s", task.branch, what)
+    a.repo.commit_state(task.branch, state, f"{task.req}: {what}", {"Request": task.req, "Branch": task.branch, "Base": a.repo.short(task.base)})
+    a._step(task.branch, f"{task.req}: {what}")
+    task.skill = task.skill.on(state)
+    a._progressed = True
+    return []
+
+
+def _owner_of(source: str, skills: Sequence[Any]) -> Any:
+    """The skill whose input or result `source` is."""
+    return _owner(source, skills) or next((s for s in skills if source in getattr(s, "produces", ())), None)
+
+
+def _unlink(state: State, skill: Any, cid: str) -> None:
+    """Take a link out that never had a value: a list loses the item it was, an input has its own value again."""
+    state.claims.pop(link_id(cid), None)
+    c = state.get(cid)
+    m = re.match(r"^(list\d+)\.a(\d+)$", cid)
+    if m and c is not None and c.value is None:
+        items = state.get(m.group(1) + ".items")
+        kind, _, order = items.source_ref.partition(":")
+        left = [(i, name) for i, name in zip(order.split(), str(items.value).split(", ")) if i != m.group(2)]
+        items.value, items.source_ref = ", ".join(x for _, x in left), f"{kind}:{' '.join(i for i, _ in left)}"
+        del state.claims[cid]
+    elif c is not None and c.value is not None:
+        c.status, c.depends_on = CONFIRMED, []
 
 
 def missing(skill: Any, state: State, cid: str, how: str) -> str:
@@ -255,11 +351,15 @@ def _several(a: "Agent", text: str, n: int, key: str, ends: Sequence[_End], say:
                                                f"Several pieces of work have “{key}”: {i18n.join(titles, 'en')}. Name the work too. Nothing was changed."))
 
 
-def _busy(a: "Agent", text: str, n: int, ends: Sequence[Any], say: Any) -> Optional[List["Answer"]]:
-    from . import notes
-    if all(j.ref == "main" for j in ends):
-        return None
-    return notes.tell(a, text, n, "link", say("아직 끝나지 않은 작업이라 연결하지 않았습니다. 결과가 나온 뒤 다시 말씀해 주세요.", "That work is still open, so I linked nothing. Ask again once its result is in."))
+def _everything(a: "Agent") -> State:
+    """Main and every open request in one state, to see what leans on what."""
+    out = a.repo.read_state("main").copy()
+    for j in a._jobs():
+        if j.ref != "main":
+            for c in j.state:
+                if "#" not in c.id:
+                    out.put(c)
+    return out
 
 
 def _name(end: _End) -> str:
@@ -270,6 +370,7 @@ def _ring(a: "Agent", state: State, start: Sequence[str], source: str) -> List[s
     """The ids on the way from `start` to `source`, when what `start` feeds leads back to it; else []."""
     before: Dict[str, str] = {}
     todo, seen = list(start), set(start)
+    follows = live(state)
     while todo:
         cur = todo.pop(0)
         if cur == source:
@@ -278,7 +379,7 @@ def _ring(a: "Agent", state: State, start: Sequence[str], source: str) -> List[s
                 path.insert(0, before[path[0]])
             return path
         for c in state:
-            if "#" not in c.id and cur in c.depends_on and c.id not in seen:
+            if "#" not in c.id and (cur in c.depends_on or follows.get(c.id) == cur) and c.id not in seen:
                 seen.add(c.id)
                 before[c.id] = cur
                 todo.append(c.id)
@@ -304,51 +405,52 @@ def _called(a: "Agent", state: State, cid: str) -> str:
     return f"{s.kind_title} {c.label or s.label(cid)}" if s is not None and c is not None else ""
 
 
-def _claims(end: _End, target: str, label: str, say: Any) -> List[Claim]:
-    r = end.job.state.get(end.cid)
-    return [Claim(target, ASSUMPTION, r.value, "", CONFIRMED, [end.cid], label),
+def _claims(a: "Agent", job: Any, end: _End, target: str, label: str, say: Any) -> List[Claim]:
+    """The input that follows `end`, and its link. When the work `job` runs on does not hold that result yet, the input has
+    no value until it is there (see `feed`)."""
+    r = a.repo.read_state(job.ref).get(end.cid) if end.job.ref in ("main", job.ref) else None
+    ready = r is not None and r.status == CONFIRMED
+    if end.job.ref != "main":
+        a._notices.append(say("그 작업의 결과가 나오면 넣어서 계산합니다.", "I'll put it in as soon as that work has its result."))
+    return [Claim(target, ASSUMPTION, r.value, "", CONFIRMED, [end.cid], label) if ready else Claim(target, ASSUMPTION, None, "", IN_PROGRESS, [end.cid], label),
             Claim(link_id(target), CONSTRAINT, _name(end), "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=end.cid)]
 
 
 def _set(a: "Agent", text: str, n: int, to: _End, end: _End, say: Any) -> List["Answer"]:
     from . import notes, settled
     skill, state = to.job.skill, to.job.state
-    busy = _busy(a, text, n, [to.job, end.job], say)
-    if busy is not None:
-        return busy
     label = skill.label(to.cid)
     if to.cid not in skill._items:
         return notes.tell(a, text, n, "link", skill._why(to.cid, "", "computed", None))
     if live(state).get(to.cid) == end.cid:
         return notes.tell(a, text, n, "link", say(f"{i18n.josa(label, '은/는')} 이미 {_name(end)}에서 가져온 값입니다: {i18n.number(state.get(to.cid).value)}.",
                                                   f"The {label} is taken from the {_name(end)} already: {i18n.number(state.get(to.cid).value)}."))
-    ring = _ring(a, state, [to.cid], end.cid)
+    whole = _everything(a)
+    ring = _ring(a, whole, [to.cid], end.cid)
     if ring:
-        return _refuse_ring(a, text, n, state, ring, say)
+        return _refuse_ring(a, text, n, whole, ring, say)
     value = end.job.state.get(end.cid).value
     why = skill._outside(to.cid, value)
     if why:
         return notes.tell(a, text, n, "link", skill._why(to.cid, i18n.number(value), *why))
     item = skill._items[to.cid]
-    first, link = _claims(end, to.cid, label, say)
+    first, link = _claims(a, to.job, end, to.cid, label, say)
     first.type = item["type"]
     if state.get(to.cid) is None:  # a value the work never had is one of its own now
         _log.debug("%s had no value before it was linked", to.cid)
     a._notices.append(say(f"{i18n.josa(label, '은/는')} 이제 {i18n.josa(_name(end), '을/를')} 따라갑니다.", f"The {label} now follows the {_name(end)}."))
     _log.info("req.%d links %s to %s", n, to.cid, end.cid)
-    return a._correct_main(settled.Reading(skill, [first, link], []), text, n, bool(a.open_tasks()))
+    return _commit(a, text, n, to.job, [link] if first.value is None and state.get(to.cid) is not None else [first, link])
 
 
 def _put(a: "Agent", text: str, n: int, job: Any, end: _End, key: str, say: Any) -> List["Answer"]:
     from . import listing, notes
     skill, state = job.skill, job.state
-    busy = _busy(a, text, n, [job, end.job], say)
-    if busy is not None:
-        return busy
+    whole = _everything(a)
     inside = [cid for cid in skill.work] if end.cid in skill.work or end.cid in skill._items else []
-    ring = inside and [f"{skill.name}.total", end.cid] or _ring(a, state, [f"{skill.name}.total"], end.cid)
+    ring = inside and [f"{skill.name}.total", end.cid] or _ring(a, whole, [f"{skill.name}.total"], end.cid)
     if ring:
-        return _refuse_ring(a, text, n, state, ring, say)
+        return _refuse_ring(a, text, n, whole, ring, say)
     held = {t for t, s in live(state).items() if s == end.cid and t.startswith(skill.name + ".") and any(t == f"{skill.name}.a{i}" for i, _ in skill.items)}
     if held:
         return notes.tell(a, text, n, "link", say(f"{i18n.josa(_name(end), '은/는')} 이미 {skill.kind_title}에 있습니다: {i18n.number(end.job.state.get(end.cid).value)}.", f"The {_name(end)} is in the {skill.kind_title} already."))
@@ -358,7 +460,7 @@ def _put(a: "Agent", text: str, n: int, job: Any, end: _End, key: str, say: Any)
     first = listing.next_item(job)
     _log.info("req.%d puts %s in %s as item %d", n, end.cid, skill.name, first)
     a._notices.append(say(f"{i18n.josa(name, '은/는')} 이제 {i18n.josa(_name(end), '을/를')} 따라갑니다.", f"The item “{name}” now follows the {_name(end)}."))
-    return listing._commit(a, text, n, job, [*skill.items, (first, name)], _claims(end, f"{skill.name}.a{first}", f"{name} {say('금액', 'amount')}", say))
+    return listing._commit(a, text, n, job, [*skill.items, (first, name)], _claims(a, job, end, f"{skill.name}.a{first}", f"{name} {say('금액', 'amount')}", say))
 
 
 __all__ = ["answer", "computed", "due", "fed", "follow", "followers", "heal", "live", "moved", "times", "within"]

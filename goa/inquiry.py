@@ -148,7 +148,7 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
         take(name, by_name[name])
     if isinstance(skill, SpecSkill):
         for word, cid in parts_of.items():
-            if cid in ids:
+            if cid in ids and not (_TOTAL.fullmatch(word) and skill.produces and " " in t):   # "지출 총액" is no word for the item "견적 총액"
                 take(word, [cid])
     # parts of names: results only (an input's short names are its keywords), a decision before a finding
     parts: Dict[str, List[str]] = {}
