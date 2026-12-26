@@ -41,6 +41,7 @@ _NEXT = lazy(r"^\W*(?:그럼|이제|자)?\s*(?:다음(?:에는?|엔|으로|은)?
               r"|^\W*(?:so )?what(?:['’]?s| is| should i do| do i do| comes) next(?: on (?:the|my) list)?\W*$", re.IGNORECASE)
 _DUE = lazy(r"^\W*(?P<name>.{2,40}?)(?:은|는|을|를|의)?\s*(?:마감일?은 |기한은 )?(?P<day>\d{4}-\d{2}-\d{2})(?:\s?(?:까지|이|로|으로|에))?\s*(?:까지)?\s*(?:야|이야|예요|이에요|입니다|해야 ?(?:해|돼|합니다)|끝내야 ?(?:해|돼|합니다)|마감|마감이야|(?:마감일?|기한)(?:으로|로)?\s?(?:잡아|정해|바꿔|해)\s?(?:줘|주세요)|바꿔 ?(?:줘|주세요))?\W*$"
              r"|^\W*(?P<en>.{2,40}?) (?:is |must be done |has to be done )?(?:due|by|due on|due by)(?: on)? (?P<day_en>\d{4}-\d{2}-\d{2})\W*$", re.IGNORECASE)
+_SORTED = lazy(r"부터\s*(?:순서대로\s*)?(?:보여|알려|정리|나열|적어)|순(?:으로|서대로)|\bby (?:due date|urgency)\b|\bmost urgent first\b")
 _URGENT = lazy(r"(?:제일|가장|먼저|더)\s*(?:급|먼저|빨리|우선|시급)|(?:급한|시급한) ?(?:일|거|것|건)|(?:뭐|무엇|어떤)[가-힣 ]{0,8}(?:먼저|급)|\bmost urgent\b|\bwhat (?:should i do|is due|comes) (?:first|next)\b|\bdue (?:first|next)\b")
 
 
@@ -93,7 +94,7 @@ def about(a: "Agent", text: str) -> bool:
         return False
     if _LIST.match(text) or _NEXT.match(text) or _URGENT.search(text.lower()) and len(text) < 60 and inquiry._asks(text.lower()):
         return True
-    named = (m.group("name") or m.group("en") for m in (p.match(x) for p, x in ((_FIRST, text), (_DUE, listed.dates(text)))) if m)
+    named = (m.group("name") or m.group("en") for m in (p.match(x) for p, x in ((_FIRST, text), (_DUE, _dated(text)))) if m)
     if any(len(_find(state, x)) == 1 for x in named if x):
         return True
     said = (next(g for g in m.groups() if g) for m in (p.match(text) for p in (_REOPEN, _DROP, _DONE)) if m)
@@ -141,18 +142,35 @@ def _listed(state: State, say: "inquiry._Words", every: bool = False) -> str:
     return "\n".join(out)
 
 
+_BY_DAY = lazy(r"(?<![가-힣])(?P<d>[월화수목금토일])요일(?=\s?까지)|(?<=\bby )(?P<en>mon|tues|wednes|thurs|fri|satur|sun)day\b", re.IGNORECASE)
+
+
+def _dated(text: str, today: Optional[datetime.date] = None) -> str:
+    """`text` with its days as dates; "금요일까지" is the next Friday there is, today counting."""
+    today = today or datetime.date.today()
+
+    def day(m: "re.Match[str]") -> str:
+        k = "월화수목금토일".index(m.group("d")) if m.group("d") else ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun").index(m.group("en").lower())
+        return (today + datetime.timedelta((k - today.weekday()) % 7)).isoformat()
+    return _BY_DAY.sub(day, listed.dates(text))
+
+
 def _deadlines(a: "Agent", text: str, n: int, state: State, items: List[Claim], say: "inquiry._Words") -> Optional[List["Answer"]]:
     """When an item has to be done ("보고서 쓰기는 3월 2일까지야"), and which one comes first."""
     left = [c for c in items if _done(state, c) is None]
     if _URGENT.search(text.lower()) and len(text) < 60 and inquiry._asks(text.lower()):
         rows = sorted((_due(state, c), str(c.value)) for c in left if _due(state, c))
+        if rows and _SORTED.search(text.lower()):   # "급한 거부터 보여줘"
+            rest = [str(c.value) for c in left if not _due(state, c)]
+            lines = [f"{k}. {name}" + say(f" ({day}까지)", f" (due {day})") for k, (day, name) in enumerate(rows, 1)] + [f"{k}. {name}" for k, name in enumerate(rest, len(rows) + 1)]
+            return notes.tell(a, text, n, "todo", say("마감이 가까운 일부터 보여 드립니다.\n", "The nearest due date first.\n") + "\n".join(lines))
         if not rows:
             return notes.tell(a, text, n, "todo", say("마감일을 정한 할 일이 없습니다. ‘보고서 쓰기는 3월 2일까지야’처럼 알려 주세요.", "No item has a due date yet. Say one like “write the report is due 2027-03-02”."))
         first = [name for day, name in rows if day == rows[0][0]]
         days = (datetime.date.fromisoformat(rows[0][0]) - datetime.date.today()).days
         when = say(f"{days}일 남음" if days > 0 else "오늘" if days == 0 else f"{-days}일 지남", f"{days} days left" if days > 0 else "today" if days == 0 else f"{-days} days late")
         return notes.tell(a, text, n, "todo", say(f"가장 급한 일은 {', '.join(first)}입니다. 마감은 {rows[0][0]}({when})입니다.", f"The most urgent is {', '.join(first)}, due {rows[0][0]} ({when})."))
-    m = _DUE.match(listed.dates(text))
+    m = _DUE.match(_dated(text))
     hits = _find(state, m.group("name") or m.group("en")) if m else []
     if m is None or len(hits) != 1:
         return None

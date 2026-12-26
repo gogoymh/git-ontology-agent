@@ -166,6 +166,11 @@ def _year(a: "Agent", t: str, say: Any) -> Any:
         if not cid or cid not in monthly:
             continue
         c = state.get(cid)
+        extra = state.get("payroll.bonus") if cid in ("payroll.base", "payroll.gross") else None
+        if extra is not None and inquiry._number(extra.value) and extra.value:   # a bonus is paid once
+            base = Fraction(str(c.value)) - (extra.value if cid == "payroll.gross" else 0)
+            return say(f"{'기본급' if cid == 'payroll.base' else '보너스를 뺀 세전 급여'} {i18n.number(int(base) if base.denominator == 1 else float(base))}의 {months}개월치에 보너스 {i18n.josa(i18n.number(extra.value), '을/를')} 한 번 더하면 {_shown(base * months + extra.value)}입니다. 매달 같다고 보고 계산했습니다.",
+                       f"{months} months at {_shown(base)} plus the bonus of {i18n.number(extra.value)} once come to {_shown(base * months + extra.value)} before tax, taking every month to be the same."), job.ref
         year = say("1년" if months == 12 else f"{months}개월", "a year" if months == 12 else f"{months} months")
         return say(f"{c.label or cid} {i18n.josa(i18n.number(c.value), '은/는')} {year}이면 {_shown(Fraction(str(c.value)) * months)}입니다. 매달 같다고 보고 {i18n.josa(str(months), '을/를')} 곱했습니다.",
                    f"The {c.label or cid} of {i18n.number(c.value)} comes to {_shown(Fraction(str(c.value)) * months)} for {year}, taking every month to be the same."), job.ref

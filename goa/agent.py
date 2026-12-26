@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
+from . import brief, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -858,8 +858,8 @@ class Agent:
                 return aside if aside is not None else self._clarified(text)
             self._relink()
             if self.offline:
-                text = self._not_that(self._prepared(text))
-                waited = waiting.answer(self, text) or whatif.answer(self, text)
+                text = brief.full(self, self._not_that(self._prepared(text)))
+                waited = waiting.answer(self, text) or brief.answer(self, text) or whatif.answer(self, text)
                 if self.n:   # about the work there is
                     waited = waited if waited is not None else reworded.answer(self, text)
                     waited = waited if waited is not None else butone.answer(self, text)

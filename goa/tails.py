@@ -26,11 +26,11 @@ _ORDER = {"빼": "빼줘", "제외하": "제외해줘", "삭제하": "삭제해�
           "늘리": "늘려줘", "줄이": "줄여줘", "올리": "올려줘", "내리": "내려줘", "낮추": "낮춰줘", "높이": "높여줘", "깎": "깎아줘", "맞추": "맞춰줘", "적용하": "적용해줘"}
 _WITHOUT = lazy(rf"^(?P<what>[^\d,.?!]{{1,16}}?)\s?없이\s+(?P<rest>(?:다시|새로)\s+.+)$")
 _HEADED = lazy(r"^[^\d:\n]{1,24}[:：]\s")
-_AFTER_LIST = lazy(rf"(?:\s*,\s*|(?<=[\d원개명일주월년%])\s+)(?P<tail>(?:{_TOTAL_KO}\s*)?{_AGAIN}(?:(?:{_SHOW})\s*){{1,3}}(?:줘요?|주세요|주라|줄래요?|부탁해요?))[\s.!~]*$")
+_AFTER_LIST = lazy(rf"(?:\s?,\s{{0,3}}|(?:(?<=\d)|(?<=\d[원개명일주월년%])|(?<=[천만억]원))\s{{1,3}})(?P<tail>(?:{_TOTAL_KO}\s*)?{_AGAIN}(?:(?:{_SHOW})\s*){{1,3}}(?:줘요?|주세요|주라|줄래요?|부탁해요?))[\s.!~]*$")
 
 _REDO = r"(?:re-?(?:calculate|compute|do|run|work)|(?:do|run|work|calculate|compute|figure) (?:it|that|this|them|the (?:total|quote|numbers|list|schedule))(?: (?:all|out|over))*(?: again)?)(?: (?:it|that|this|them|everything|the (?:total|quote|numbers|list|schedule)))?(?: again| once more)?"
 _SEE = r"(?:show|give|send|tell|print)(?: me| us)? (?:it|that|the (?:new |updated |full |whole )?(?:list|result|results|total|totals|quote|schedule|numbers))(?: again)?"
-_TAIL_EN = lazy(rf"(?:\s*,)?\s+(?:and|then|and then)\s+(?:please )?(?:{_REDO}|{_SEE})(?: please)?[\s.!]*$|\s*,\s*(?:please )?(?:{_REDO}|{_SEE})(?: please)?[\s.!]*$", re.IGNORECASE)
+_TAIL_EN = lazy(rf"(?<!\s)(?:\s?,)?\s{{1,3}}(?:and|then|and then)\s+(?:please )?(?:{_REDO}|{_SEE})(?: please)?[\s.!]*$|\s?,\s{{0,3}}(?:please )?(?:{_REDO}|{_SEE})(?: please)?[\s.!]*$", re.IGNORECASE)
 _LEAD_EN = lazy(rf"^\W*(?:please |can you |could you )?{_REDO}\s+(?P<how>with|at|for|without)\s+(?P<rest>[^?]{{2,60}}?)(?: please)?[\s.!]*$", re.IGNORECASE)
 
 
