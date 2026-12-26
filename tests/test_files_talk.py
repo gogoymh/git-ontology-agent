@@ -221,5 +221,23 @@ class NoGit(Talk):
         self.assertEqual((self.read("a.txt"), self.read("b.txt")), ("x\n", "y\n"))
 
 
+class Reading(unittest.TestCase):
+    def test_words_that_ask_for_a_look_first(self):
+        for text in ("a.txt 고치고 적용하기 전에 보여줘", "b.py 수정하되 아직 반영하지 마", "fix it but don't apply it yet", "show me before you apply it"):
+            self.assertTrue(filework.wants_look([text]), text)
+        for text in ("a.txt 고쳐서 적용해줘", "할인 적용해줘", "apply the discount before tax", "쿠폰이 적용되는 코드 고쳐줘"):
+            self.assertFalse(filework.wants_look([text]), text)
+
+    def test_every_reader_is_quick_on_long_repeated_text(self):
+        readers = [v for k, v in vars(filework).items() if hasattr(v, "pattern") and k.startswith("_")] + [re.compile(filework._NAME)]
+        self.assertGreater(len(readers), 10)
+        for piece in ("a.b", "a", "파일 ", "바꾼 내용 ", "적용하기 전에 ", "which file ", "첫 번째 ", "show me the "):
+            text = piece * (20000 // len(piece))
+            for r in readers:
+                began = time.process_time()
+                r.search(text)
+                self.assertLess(time.process_time() - began, 3, (piece, r.pattern[:40]))
+
+
 if __name__ == "__main__":
     unittest.main()
