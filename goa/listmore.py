@@ -21,7 +21,7 @@ _SPENDS = (lists.SPENT, listkinds.SUBS)
 _BUDGET = lazy(rf"^\W*(?:이번 ?(?:달|주) |총 |전체 |지출 |한 ?달 )?예산(?:은|을|이)?\s*(?P<n>{arith.AMOUNT})\s?원?\s*(?:이야|야|입니다|이에요|예요|(?:으로|로)\s*(?:잡아|정해|해|할게|바꿔|변경해|고쳐)\s?(?:줘|주세요)?)?\W*$"
                rf"|^\W*(?:(?:the|my|our) )?budget (?:is|=|:)? ?[₩$]?(?P<en>{arith.AMOUNT})(?: won)?\W*$|^\W*(?:set|change|make) (?:the |my )?budget (?:to |at )?[₩$]?(?P<en2>{arith.AMOUNT})(?: won)?\W*$", re.IGNORECASE)
 _REMAINS = lazy(r"^\W*(?:이제\s*|그럼\s*|지금\s*)?(?:예산(?:은|이|에서)?\s*)?(?:이제\s*)?(?:얼마(?:나)?\s*(?:남|더 ?(?:쓸|써))|남은 ?(?:예산|돈|금액))[가-힣 ]*\W*$|^\W*how much (?:(?:of the |money |budget )*(?:is |do i have )?(?:left|remains?)|(?:more )?can i (?:still )?spend)\b[a-z ]*\W*$")
-_SPENT_NOW = lazy(r"(?:썼|샀|결제했|지출했|냈|나갔|들었)(?:어|다|음|습니다|어요)?\W*$|환불[^?]*받|환급|캐시백|\b(?:i )?(?:spent|paid|bought|got a refund)\b")
+_SPENT_NOW = lazy(r"(?:썼|샀|결제했|지출했|냈|나갔|들었|탔|먹었|마셨)(?:어|다|음|습니다|어요)?(?:\s+[₩$]?\d[\d,.]*\s?[천만]?\s?원?)?\W*$|환불[^?]*받|환급|캐시백|\b(?:i )?(?:spent|paid|bought|got a refund)\b")
 _DAY = lazy(r"(?:(\d{4})\s?[-/.년]\s?)?(?<!\d)(\d{1,2})\s?[/월]\s?(\d{1,2})(?!\d)(?:\s?일)?")
 _BY_DAY = lazy(r"(?:날짜|일자|날|요일|하루) ?별|\b(?:by|per|each) (?:day|date)\b")
 _CLOCK = lazy(r"(?P<half>오전|오후|저녁|아침|밤|낮)?\s*(?<!\d)(?P<h>\d{1,2})\s?(?:시(?!간)(?:\s?(?P<m>\d{1,2})\s?분|\s?(?P<han>반))?|:(?P<m2>\d{2}))(?:\s?(?P<ap>am|pm))?|(?<!\d)(?P<h2>\d{1,2})\s?(?P<ap2>am|pm|a\.m\.|p\.m\.)")
@@ -82,12 +82,21 @@ def _left(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -
     return notes.tell(a, text, n, "list", say(f"{said}(예산 {i18n.number(budget.value)}, 쓴 돈 {i18n.number(total.value)}).", f"{said} (budget {i18n.number(budget.value)}, spent {i18n.number(total.value)})."), job.ref)
 
 
+def _dated(said: str) -> str:
+    """"어제 택시" as the day it was."""
+    for word, back in (("그저께", 2), ("그제", 2), ("어제", 1), ("yesterday", 1)):
+        m = re.match(rf"\W*{word}(?:에)?\s+(?=\S)", said, re.IGNORECASE)
+        if m:
+            return (datetime.date.today() - datetime.timedelta(back)).strftime("%m/%d ") + said[m.end():]
+    return said
+
+
 def _spent(a: "Agent", t: str, text: str, n: int, job: "inquiry.Job", say: Any) -> Optional[List["Answer"]]:
     """"커피 4500원 썼어", "환불 3000원 받았어": one more item."""
     from . import listing
     if not _SPENT_NOW.search(t) or re.search(r"[?？]|얼마|몇", t) or not re.search(r"\d", t) or settled.CHANGE.search(t):
         return None
-    said = re.sub(r"\s*(?:을|를)?\s*(?:받았|환급받았|썼|샀|결제했|지출했|냈|나갔|들었)(?:어요?|다|음|습니다)?\W*$", "", text.strip())
+    said = re.sub(r"\s*(?:을|를)?\s*(?:받았|환급받았|썼|샀|결제했|지출했|냈|나갔|들었|탔|먹었|마셨)(?:어요?|다|음|습니다)?\W*$", "", re.sub(r"(?<=\s)(?:하나 |한 ?번 |한 ?잔 )?(?:더|또)\s+(?:탔|먹었|마셨|샀|썼|결제했|냈|나갔|들었)(?:어요?|다|음|습니다)?(?=\s+[₩$]?\d)", "", _dated(text.strip())))
     said = re.sub(r"^\W*(?:오늘|방금|아까|그리고|또|i)\s+|\s+(?:또|더|추가로)(?=\s|$)", "", said, flags=re.IGNORECASE)
     m = re.match(r"^(?:spent|paid) (?P<n>[₩$]?\d[\d,.]*)(?: won)? (?:on|for) (?:the |a )?(?P<name>.+?)\W*$", said, re.IGNORECASE) or re.match(r"^(?P<name>.+?) (?:에|에서) (?P<n>\d.*)$", said)
     x = lists.item(f"{m.group('name')} {m.group('n')}" if m else said, lists.SPENT)

@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-codegraph, listfollow, shortly, steering = map(later, ("codegraph", "listfollow", "shortly", "steering"))
+codegraph, listfollow, phrased, shortly, steering = map(later, ("codegraph", "listfollow", "phrased", "shortly", "steering"))
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -751,6 +751,9 @@ class Agent:
         if self.offline and listing.begins(raw, self.skills):
             return [raw]
         if self.offline:
+            renamed = listing.swapped(raw, self._jobs())
+            if renamed:
+                return renamed
             jobs = settled.split_jobs(raw, self.skills)
             if len(jobs) > 1:
                 if isinstance(raw, Message) and raw.whole.startswith(str(raw)):  # the last part keeps the rest of a long message
@@ -842,6 +845,7 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._prepared(text)
+                text = phrased.full(self, text)
                 text = shortly.full(self, text) if self.n else text   # nothing is done before the first message
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
@@ -851,7 +855,9 @@ class Agent:
                 return self._handled(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
             answers: List[Answer] = []
-            for clause in clauses:
+            for i, clause in enumerate(clauses):
+                if i:
+                    self._relink()   # what the part before it made, or named, is there for this one
                 answers.extend(self._handled(clause))
                 if self.pending:
                     break
@@ -2784,7 +2790,7 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-            self._notices += limits.broken(self, merged, t.skill, reqs)
+            self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs)
             if isinstance(t.skill, LLMSkill):
                 self._notices += admit.told(self.repo.read_state(t.branch), base, merged, reqs, i18n.template_lang(self.lang) == "ko")
             if isinstance(t.skill, SpecSkill):

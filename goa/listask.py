@@ -139,7 +139,7 @@ def answer(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"])
         if job.skill.kind == listkinds.LEDGER and re.search(r"지출|쓴|나간|\b(?:spen[dt]\w*|expenses?)\b", left) and not re.search(r"총 ?지출", left):
             rows = [r for r in rows if not listkinds.income(r.name)]
         ask = _Ask(a, t, text, n, job, state, rows, said, category, left, inquiry._Words(a.lang))
-        for read in (_ranked, _filtered, _groups, _shares, _times, _without, _combined, _mean, _count, _versus, _best, _stock):
+        for read in (_grown, _ranked, _filtered, _groups, _shares, _times, _without, _combined, _mean, _count, _versus, _best, _stock):
             got = read(ask)
             if got is not None:
                 _log.info("req.%d asks %s about %s", n, read.__name__.strip("_"), job.skill.name)
@@ -168,6 +168,33 @@ def _ranked(q: _Ask) -> Optional[List["Answer"]]:
         return q.tell(f"{q.scope}{'하위' if small else '상위'} {k}개입니다.{less}\n{q.each(rows)}", f"The {'bottom' if small else 'top'} {k}.{less}\n{q.each(rows)}")
     return q.tell(f"{q.scope}항목을 {'작은' if small else '큰'} 순서로 적었습니다. 저장된 순서는 그대로입니다.\n{q.each(rows)}",
                   f"The items, {'smallest' if small else 'largest'} first. The list itself keeps its order.\n{q.each(rows)}")
+
+
+_GROWN = lazy(r"증감|증가율|감소율|성장률|변화율|상승률|하락률|늘었|늘어|줄었|줄어|올랐|올라|내렸|떨어|\b(?:grow(?:th|n)?|grew|increased?|decreased?|r[io]se|fell|drop(?:ped)?|changed?|up|down)\b")
+_EACH_TIME = lazy(r"전월|전달|지난 ?달|전년|전 ?분기|전주|전일|직전|(?:월|달|분기|주|연도|년|날) ?별|(?:매월|매달|다달이)|\b(?:month[- ](?:over|on|to)[- ]month|each month|monthly|previous|mom|year[- ]over[- ]year)\b")
+
+
+def _grown(q: _Ask) -> Optional[List["Answer"]]:
+    """"2월이 1월보다 몇 % 늘었어?", "전월 대비 증감률 보여줘": how much one amount is over the one it is set against."""
+    if not _GROWN.search(q.t) or re.search(r"\d\s?(?:%|퍼센트|프로)", q.t):
+        return None
+    part = lambda new, old: f"{i18n.number(round((new - old) / abs(old) * 100, 1))}%"  # noqa: E731
+    if len(q.said) == 2 and (_SHARE.search(q.t) or re.search(r"얼마나|%|퍼센트|프로|\b(?:how much|percent)\b", q.t)):
+        base = re.search(r"(?P<b>\S+?)(?:보다|에 ?비해|대비|에서|하고 ?비교)|\b(?:from|than|over|against|compared (?:to|with)|since) (?:in )?(?P<e>\w+)", q.t)
+        word = (base.group("b") or base.group("e") or "") if base else ""
+        old = next((r for r in q.said if r.name.lower() in word or word and word in r.name.lower()), q.said[0])
+        new = next(r for r in q.said if r is not old)
+        if not old.value:
+            return None
+        up = new.value >= old.value
+        size = part(new.value, old.value).lstrip("-")
+        return q.tell(f"{i18n.josa(new.name, '은/는')} {old.name}보다 {size} {'늘었습니다' if up else '줄었습니다'}({q.shown(old.value)} → {q.shown(new.value)}).",
+                      f"{new.name} is {size} {'up' if up else 'down'} on {old.name} ({q.shown(old.value)} → {q.shown(new.value)}).")
+    if q.said or not _EACH_TIME.search(q.t) or len(q.rows) < 2 or any(not r.value for r in q.rows[:-1]) or re.search(r"\d", q.left):
+        return None
+    signed = lambda new, old: ("+" if new > old else "") + part(new, old)  # noqa: E731
+    lines = "\n".join(f"- {y.name}: {q.shown(y.value)} ({signed(y.value, x.value)})" for x, y in zip(q.rows, q.rows[1:]))
+    return q.tell(f"바로 앞과 견준 증감률입니다. 시작은 {q.rows[0].name} {q.shown(q.rows[0].value)}입니다.\n{lines}", f"The change from the one before, starting at {q.rows[0].name} {q.shown(q.rows[0].value)}.\n{lines}")
 
 
 def _filtered(q: _Ask) -> Optional[List["Answer"]]:

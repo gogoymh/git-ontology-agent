@@ -24,6 +24,9 @@ PREFIX = "heard."
 _ASKS = lazy(r"얼마|몇|뭐|무엇|어땠|알려|\bwhat\b|\bhow (?:much|many)\b")
 
 
+_BOUND = lazy(r"까지(?:만|밖에)?\s*(?:된|가능|괜찮|낼|쓸)|이하(?:로|여야)|이내(?:로|여야)|넘(?:으면|기면)|\b(?:at most|no more than|up to|not over)\b")
+
+
 class Hit(NamedTuple):
     job: "inquiry.Job"
     claims: List[Claim]
@@ -86,6 +89,9 @@ def _heard(a: "Agent", text: str, n: int, whose: str, say: "inquiry._Words") -> 
     labels = ", ".join(c.label or c.id for c in hit.claims) if hit else ""
     label = " ".join(filter(None, [whose, labels])) or say("들은 말", "what you heard")
     now, how = (_now(hit, say), _how(hit, say)) if hit else ("", "")
+    if _BOUND.search(text.lower()):   # "30만원까지만 된대": the most it may come to, no value of the unit price
+        labels, now, how = say("한도", "limit"), "", say("한도로 정하려면 ‘합계는 30만원을 넘으면 안 돼’처럼 보내 주세요.", "To set it as a limit, say something like “keep the total under 300000”.")
+        label = " ".join(filter(None, [whose, labels]))
     _log.info("req.%d is something heard: kept, no value changed", n)
     return notes.keep(a, text, n, "heard", " ".join(filter(None, [
         say("들은 내용으로 기억해 두고 값은 바꾸지 않았습니다.", "I noted that as something you heard and changed no value."), now, how])),

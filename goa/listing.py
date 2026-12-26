@@ -7,7 +7,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, listask, listkinds, listmore, lists, log, notes, numerals, settled, unplaced
+from . import i18n, inquiry, listask, listkinds, listmore, lists, log, notes, numerals, settled, stages, unplaced
 from .patterns import later, lazy
 from .intake import Message, whole
 from .ontology import CONSTRAINT, Claim
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("listing")
-comparing, listfollow, moves, priced, schedule, unnamed = map(later, ("comparing", "listfollow", "moves", "priced", "schedule", "unnamed"))
+comparing, listfollow, moves, priced, schedule, terms, unnamed = map(later, ("comparing", "listfollow", "moves", "priced", "schedule", "terms", "unnamed"))
 
 _ADD = lazy(r"추가|하나 ?더|넣어|더해|포함해|끼워|\b(?:add|include|insert|append)\b")
 _REMOVE = lazy(r"(?:해지|구독 ?취소|끊)(?:했|하|었|을|해)|\b(?:cancel(?:l?ed)?|unsubscribed?)\b|(?:빼|제외|삭제|지워|없애|제거|취소)(?:해|하고)?\s?(?:줘|주세요|버려|자|고|$)|\b(?:remove|delete|drop|take (?:out|off)|exclude|without)\b")
@@ -67,7 +67,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         got = _priced(a, text, text, n, known)
         if got is not None:
             return got
-    r = lists.read(text, known) or (_unnamed(a, text) if not known and len(text) <= unnamed.MAX_CHARS else None)
+    r = lists.read(text, known) or (_unnamed(a, text) if (not known or len(_EACH_MONTH.findall(text)) > 1) and len(text) <= unnamed.MAX_CHARS else None)
     if r is not None:
         return _begin(a, r, text, text, n)
     jobs = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill)]
@@ -78,6 +78,9 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if got is not None:
         return got
     got = comparing.answer(a, t, text, n, [j for j in _about(t, jobs) if j.skill.kind == listkinds.COMPARE]) if any(j.skill.kind == listkinds.COMPARE for j in jobs) else None
+    if got is not None:
+        return got
+    got = terms.answer(a, text, n, _about(t, jobs))
     if got is not None:
         return got
     got = moves.answer(a, text, n, _about(t, jobs))   # before anything reads a number in it as a new value
@@ -101,8 +104,29 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     return _ask(a, t, text, n, jobs) or _change(a, t, text, n, jobs)
 
 
+_EACH_MONTH = lazy(r"(?<!\d)\d{1,2}월\s+[₩$]?\d")   # amounts month by month are a table, whatever work their name belongs to
 _RENAME = lazy(r"^\W*(?P<old>.{1,40}?)(?:을|를|의|은|는)?\s+(?:이름을\s+)?(?P<new>[^\s].{0,29}?)(?:으로|로|이라고|라고)\s*(?:항목 ?)?(?:이름|명칭)?(?:을|를|만)?\s*(?:바꿔|변경해|고쳐|수정해|불러|해)\s?(?:줘|주세요|줄래)?\W*$")
 _RENAME_EN = lazy(r"^\W*(?:please )?(?:rename (?:the )?(?P<old>.{1,40}?) (?:to|as)|change the name of (?:the )?(?P<old2>.{1,40}?) to|call (?:the )?(?P<old3>[a-z ]{1,40}?)) (?P<new>[a-z][a-z -]{0,29}?)\W*$", re.IGNORECASE)
+
+
+_SWAPPED = lazy(r"^\W*(?P<old>[^\s,].{0,30}?)(?:을|를)\s+(?P<new>[^\s\d,][^\d,]{0,20}?)(?:으로|로)\s*(?:바꾸|변경하|교체하|대체하)고\W+(?P<rest>.*\d.*)$")
+_SWAPPED_EN = lazy(r"^\W*(?:please )?(?:change|replace|swap) (?:the )?(?P<old>[a-z][a-z -]{0,30}?) (?:to|with|for|into) (?:the )?(?P<new>[a-z][a-z -]{0,20}?),? and (?:change |set |make )?(?:the |its |their )?(?P<rest>.*\d.*)$", re.IGNORECASE)
+
+
+def swapped(text: str, jobs: Sequence["inquiry.Job"]) -> List[str]:
+    """"의자를 스툴로 바꾸고 단가는 5만원으로" as a new name and a change of the item by that name; [] for anything else."""
+    m = _SWAPPED.match(text) or _SWAPPED_EN.match(text) if len(text) < 160 and not re.search(r"[?？]", text) else None
+    if not m:
+        return []
+    old, new, rest = m.group("old").strip(), m.group("new").strip(), m.group("rest").strip()
+    names = [x.lower() for j in jobs if isinstance(j.skill, lists.ListSkill) for _, x in j.skill.items]
+    was = next((x for x in names if old.lower() in (x, lists._singular(x))), "")
+    if not was or new.lower() in names or any(x in rest.lower() for x in names):
+        return []
+    if text.isascii():
+        return [f"rename {was} to {new}", f"change the {new} {rest}"]
+    rest = re.sub(r"(?:으로|로)\W*$", lambda x: x.group().rstrip(" .!~") + " 바꿔줘", rest)
+    return [f"{was} 이름을 {new}{i18n.josa(new, '으로/로')[len(new):]} 바꿔줘", f"{new} {rest}"]
 
 
 def _rename(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
@@ -289,8 +313,10 @@ def _ask(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -
             c = state.get(cid)
             if c is not None and c.value:
                 what = name[1] if name else say("전체 일정", "the schedule")
+                off = ", ".join(stages.holidays(stages.held(state, skill.name + ".rest")))
                 verb = say("끝납니다" if field == "e" else "시작합니다", "ends" if field == "e" else "starts")
-                return notes.tell(a, text, n, "list", say(f"{i18n.josa(what, '은/는')} {c.value}에 {verb}. 공휴일은 반영하지 않았습니다.", f"{what[:1].upper() + what[1:]} {verb} on {c.value}. Public holidays are not considered."), job.ref)
+                return notes.tell(a, text, n, "list", say(f"{i18n.josa(what, '은/는')} {c.value}에 {verb}. " + (f"쉬는 날 {off}은 뺐습니다." if off else "공휴일은 반영하지 않았습니다."),
+                                                              f"{what[:1].upper() + what[1:]} {verb} on {c.value}. " + (f"Days off passed over: {off}." if off else "Public holidays are not considered.")), job.ref)
         if _ASK_ALL.search(t) and inquiry._asks(t) and not re.search(r"표|csv|table", t):
             lines = [f"- {x}: {i18n.number(v)}" + (say("일", " days") if skill.kind == lists.PLAN else "") for _, x, v in rows]
             return notes.tell(a, text, n, "list", f"{skill.title('')}\n" + "\n".join(lines), job.ref)

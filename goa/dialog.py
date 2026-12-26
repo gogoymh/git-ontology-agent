@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, everyday, handover, instant, loans, onward, plainsums, several, stats = map(later, (
-    "across", "everyday", "handover", "instant", "loans", "onward", "plainsums", "several", "stats"))
+across, beside, everyday, handover, instant, loans, onward, plainsums, several, stats = map(later, (
+    "across", "beside", "everyday", "handover", "instant", "loans", "onward", "plainsums", "several", "stats"))
 
 
 _tell = notes.tell
@@ -163,7 +163,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = removal.answer(a, text, n) or removal.undo(a, text, n)
     if got is not None:
         return got
-    got = onward.answer(a, text, n) if a._jobs() else None
+    got = beside.answer(a, text, n) or onward.answer(a, text, n) if a._jobs() else None
     if got is not None:
         return got
     got = rounding.answer(a, text, n) or derive.tax(a, text, n) or (loans.answer(a, text, n) if a._jobs() else None) or derive.answer(a, text, n)
