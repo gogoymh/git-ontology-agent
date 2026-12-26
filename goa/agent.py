@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import butone, confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, reworded, truth, unread, verify, waiting, workmore
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, texts, tuning, typos, unplaced, unread, verify, waiting
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -34,7 +34,7 @@ from .safety import (IdempotencyLedger, detect_semantic_conflicts, filter_cancel
                      redact_claim_secrets, redact_secrets, scan_secrets)
 from . import earlier as shelf, gitstore
 from .gitstore import Repo
-from .patterns import later
+from .patterns import later, lazy
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
@@ -50,7 +50,8 @@ from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
 apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
-together, trips = later("together"), later("trips")   # nothing to read before there is a conversation
+_HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
+butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -857,10 +858,11 @@ class Agent:
             if self.offline:
                 text = self._not_that(self._prepared(text))
                 waited = waiting.answer(self, text)
-                waited = waited if waited is not None else reworded.answer(self, text)
-                waited = waited if waited is not None else butone.answer(self, text)
-                waited = waited if waited is not None else workmore.answer(self, text)
-                waited = waited if waited is not None else truth.answer(self, text)
+                if self.n:   # about the work there is
+                    waited = waited if waited is not None else reworded.answer(self, text)
+                    waited = waited if waited is not None else butone.answer(self, text)
+                    waited = waited if waited is not None else workmore.answer(self, text)
+                waited = waited if waited is not None or not self.n and _HEADED.match(text) else truth.answer(self, text)
                 if waited is not None:
                     return waited
                 changed = trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None

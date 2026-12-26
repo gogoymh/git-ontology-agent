@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import butone, calculator, confirm, listask, listing, log, opening, ownformula, reworded, settled, spoken, texts, todo, workmore
+from . import calculator, confirm, listask, listing, log, opening, ownformula, settled, spoken, texts, todo
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
+butone, reworded, workmore = later("butone"), later("reworded"), later("workmore")
 apart, chain, daily, everyday, household, instant, plainsums, stats, sums = later("apart"), later("chain"), later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats"), later("sums")
 
 
