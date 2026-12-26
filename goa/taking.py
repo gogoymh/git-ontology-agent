@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import calculator, confirm, edits, listask, listing, log, opening, ownformula, settled, spoken, texts, todo
+from . import calculator, confirm, listask, listing, log, opening, ownformula, settled, spoken, texts, todo
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -103,7 +103,7 @@ def takes(a: "Agent", text: str) -> bool:
         return True
     if a.waits_for_goa() or a.goa_work():
         return True
-    if a.n and (spoken.reads(a, text) or edits.reads(a, text)):
+    if a.n and spoken.reads(a, text):
         return True
     said = a.in_digits(text).text   # "1억 5천" is one number for a loan too
     if any(starts(x, s) for x in dict.fromkeys((str(text), str(said))) for s in settled.owners(a.goa_skills, x)) or listing.begins(text, a.goa_skills) or ownformula.read(text) is not None:

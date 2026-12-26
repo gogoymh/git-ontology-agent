@@ -1284,7 +1284,11 @@ class SpecSkill(Skill):
         done = {*scan.read, *(cid for cid, *_ in scan.refused), *(c.cid for c in scan.changes)}
         left = [cid for cid, _ in self._num_keywords if cid not in done]
         ids: List[str] = []
-        said = [self._no_place(x) for x in scan.strange]
+        said: List[str] = []
+        for x in scan.strange:
+            may = self._waits(x, left, ids, state) if not bare else []
+            ids += may[:1]
+            said.append(self._which(x, may))
         for words, n in scan.loose:
             money = n.currency or ("KRW" if re.search(r"원$|won$|krw$", words) else "")
             pct = bool(re.search(r"%|퍼센트|프로$|percent", words))
@@ -1314,27 +1318,33 @@ class SpecSkill(Skill):
                     said.append(f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
                                 f"I can't tell what “{_clip(words)}” is for: {names}?")
             elif not bare and not plain:
-                said.append(self._no_place(words))
-                ids += self._waits(words, left, ids, state)
-        for x in scan.strange if not bare else ():
-            ids += self._waits(x, left, ids, state)
+                may = self._waits(words, left, ids, state)
+                ids += may[:1]
+                said.append(self._which(words, may))
         return ids, said
 
     def _waits(self, words: str, left: Sequence[str], ids: Sequence[str], state: State) -> List[str]:
-        """The input a default would fill although `words`, which found no place, may be its value: nothing is settled on it."""
+        """The inputs defaults would fill although `words`, which found no place, may be the value of one: nothing is settled on them."""
         n = next((x for x in reversed(_tokens(words.lower())) if x.value is not None), None)
         if n is None:
             return []
         after = words.lower()[n.end:]
         pct = bool(re.match(r"\s?(?:%|퍼센트|프로|percent)", after))
         cash = n.currency or ("KRW" if re.match(r"\s?(?:원|won|krw)", after) or re.search(r"[천만억]$", words[n.start:n.end]) else "")
-        for cid in left:
-            if cid in ids or state.get(cid) is not None or "default" not in self._items[cid] or self._outside(cid, n.value):
-                continue
-            if self._home(cid) == cash if cash else cid in self._percents if pct else not self._home(cid) and cid not in self._percents and not after.strip():
-                _log.info("spec %s: %s waits, %r may be its value", self.name, cid, words[:40])
-                return [cid]
-        return []
+        unit = _UNIT_AFTER.match(words.lower(), n.end)
+        kind = converted.kind_of(after[:12]) if unit or after.strip() else ""
+        if unit and not kind and not cash and not pct and not _PARTICLE.match(after.strip()):   # "3층": what it counts is no input of this work
+            return []
+        may = [cid for cid in left if cid not in ids and state.get(cid) is None and "default" in self._items[cid] and not self._outside(cid, n.value) and (
+            self._home(cid) == cash if cash else cid in self._percents if pct else kind in converted.kinds_of(self._items[cid]) if kind else True)]
+        if may:
+            _log.info("spec %s: %s waits, %r may be its value", self.name, may[0], words[:40])
+        return may
+
+    def _which(self, words: str, may: Sequence[str]) -> str:
+        names = ", ".join(self.label(c) for c in may[:4])
+        return (f"‘{_clip(words)}’ 값을 어디에 쓸지 알 수 없습니다. {names} 가운데 무엇인가요?" if self.lang == "ko" else
+                f"I can't tell what “{_clip(words)}” is for: {names}?") if len(may) > 1 else self._no_place(words)
 
     def _is_it(self, cid: str, words: str) -> str:
         """The one question about a number that can only be the value of `cid`; "응" answers it (see goa.finished)."""

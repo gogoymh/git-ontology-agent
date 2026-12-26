@@ -573,17 +573,6 @@ def reader(a: "Agent", text: str) -> Optional[_Reader]:
     return r
 
 
-def reads(a: "Agent", text: str) -> bool:
-    """Whether every part of `text` changes work there is; work it begins besides has to be work GOA computes."""
-    from . import taking
-    noted = len(a._notices)
-    r = reader(a, text)
-    del a._notices[noted:]
-    if r is None or not any(w.claims or w.items is not None for w in r.works.values()):
-        return False
-    return not r.rest or any(taking.starts(r.rest, s) for s in settled.owners(a.goa_skills, r.rest))
-
-
 _COLON = lazy(r"^[^\d,]{1,20}:(?!\d)")
 
 
@@ -635,4 +624,4 @@ def _ask_price(a: "Agent", text: str, n: int, w: _Work) -> List["Answer"]:
                                              f"How many of the {x}, and at what unit price? Say it like “add 2 {x} at 30000 won each”. Nothing was changed yet."), w.job.ref)
 
 
-__all__ = ["answer", "reader", "reads", "taken_back"]
+__all__ = ["answer", "reader", "taken_back"]

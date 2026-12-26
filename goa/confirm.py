@@ -497,7 +497,11 @@ def _found(a: "Agent", text: str) -> Optional[Tuple["_Q", str]]:
 
 def reads(a: "Agent", text: str) -> bool:
     """Whether `text` is a question this module answers: right after work of a model, only one that names work of GOA."""
-    found = _found(a, text)
+    side, a._now.side = a._side, "goa"   # the work of GOA is what it can be about
+    try:
+        found = _found(a, text)
+    finally:
+        a._now.side = side
     offers.clear()
     if found is None:
         return False

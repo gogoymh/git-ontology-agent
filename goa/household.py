@@ -442,6 +442,18 @@ def _spent(t: str) -> Optional[Answer]:
     return _result(t, sum(out, Fraction(0)), f"{' + '.join(_n(x) for x in out)}입니다.", f"{' + '.join(_n(x) for x in out)}.")
 
 
+def _hiring(t: str) -> Optional[Answer]:
+    """What an employee costs the company: the pay and what the company adds of the social insurance."""
+    if not _re(r"보험").search(t) or not _re(r"회사|직원|채용|뽑|고용|사장").search(t):
+        return None
+    got = _told(t, {"rate": rf"(?:4대\s?|사회\s?)?보험(?:료)?(?:\s*(?:회사\s?)?부담(?:분|률)?)?(?:이|은|는|가|을|를)?\s*({_R}){_P}(?:이면|로|이고|면|인데)?", "n": rf"(?:직원\s*)?({_K})\s?(?:명|사람)(?:을|를)?", "pay": rf"(?:월급|급여|기본급)(?:이|은|는|을|를)?\s*({_A}){_W}(?:이면|이고|인데|면|주고)?"},
+                r"직원|회사(?:가|는|에서)?|총|모두|전부|얼마(?:나|를)?|뽑으면|채용하면|고용하면|고용할 ?때|쓰면|쓰는|써|내|들어|드는|부담해|비용|인건비|한 ?달에|매달|월|은|는|이|가|야|지|돼|요|[?？,.]")
+    if got is None or not {"pay", "rate"} <= set(got):
+        return None
+    pay, rate, n = _amt(got["pay"]), Fraction(got["rate"]), _k(got.get("n", "1"))
+    return _result(t, pay * n * (100 + rate) / 100, f"월급 {_n(pay * n)}에 회사가 내는 보험료 {_n(rate)}% {_n(pay * n * rate / 100)}을 더한 한 달 비용입니다. 퇴직금과 수당은 넣지 않았습니다.", f"{_n(pay * n)} of pay plus {_n(rate)}% of insurance, a month.")
+
+
 def _remains(t: str) -> Optional[Answer]:
     m = _full(rf"{_FILL}(?:[가-힣]{{1,8}}(?:가|이|은|는)?\s*){{0,2}}?(?P<a>{_NUM})\s?(?P<u>일|개|시간|명|장|병|권|회|번|쪽|페이지|kg|g|km|l)\s*(?:중(?:에서?)?|에서|가운데)\s*(?:벌써\s*|이미\s*)?(?P<b>{_NUM})\s?(?P=u)(?:을|를|은)?\s*(?:썼|사용했|먹었|읽었|마셨|팔았|쓰|사용하|먹|읽|지났|보냈|갔)[가-힣]*,?\s*(?:이제\s*)?(?:며칠|몇 ?\S{{1,3}}|얼마나|얼마)(?:이|가)?\s*(?:더\s*)?남[가-힣 ]{{0,8}}", t)
     if not m:
@@ -512,9 +524,9 @@ def _grown(t: str) -> Optional[Answer]:
 
 
 _READERS: List[Any] = [_to_rent, _bill, _tip, _portions, _drive, _leave, _flight, _nth_weekday, _born, _playing, _download, _part_of, _last_mark, _grades, _price_for, _sale, _instalment,
-                       _deal, _shares, _spent, _remains, _tiles, _by_area, _an_hour, _height, _grown]
+                       _deal, _shares, _spent, _hiring, _remains, _tiles, _by_area, _an_hour, _height, _grown]
 # A word one of the readers needs: their patterns are compiled only for a sentence that has one.
-_MAY_BE = lazy(r"월세|몇 ?명|몇 ?사람|나누|나눠|나머지|비율|율은|률은|몇 ?%|몇 ?퍼|인분|시속|몇 ?시|도착|요일|몇 ?살|나이|d ?- ?day|디데이|배속|bps|b/s|평균|평점|원가|할부|\d ?\+ ?\d|할인이면|주를|합치면|더하면|합하면|합계|남|타일|평당|㎡당|팁|내면|절반|"
+_MAY_BE = lazy(r"월세|보험|몇 ?명|몇 ?사람|나누|나눠|나머지|비율|율은|률은|몇 ?%|몇 ?퍼|인분|시속|몇 ?시|도착|요일|몇 ?살|나이|d ?- ?day|디데이|배속|bps|b/s|평균|평점|원가|할부|\d ?\+ ?\d|할인이면|주를|합치면|더하면|합하면|합계|남|타일|평당|㎡당|팁|내면|절반|"
                r"늘|줄|뒤|후|\b(?:tip|per|an hour|feet|foot|ft|cm|drive|driving|travel|take|goes up|grows|rises|increases|invest|put|deposit|margin|need|when is)\b")
 
 
