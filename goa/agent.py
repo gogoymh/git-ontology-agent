@@ -190,6 +190,7 @@ class Agent:
             s.conversation = self.conversation
             if isinstance(s, LLMSkill):
                 s.guarded = self._guarded
+        self._worded: Any = None   # the last message goa.worded marked
         self._goa_now: List[Skill] = []      # with a model: the skills GOA computes with, made when a message needs them
         self._ids: frozenset = frozenset()
         self._shelf = ownformula.Shelf(self._skills, self.lang)

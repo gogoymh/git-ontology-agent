@@ -113,7 +113,12 @@ def read(a: "Agent", message: str) -> Optional[Said]:
     if not a.n or len(message) > MAX_CHARS:
         return None
     jobs = [j for j in a._jobs() if isinstance(j.skill, SpecSkill) and not j.skill.name.startswith("own")]
-    return mark(message, jobs) if jobs else None
+    if not jobs:
+        return None
+    key = (message, [(j.skill.name, j.ref, a.repo.rev(j.ref)) for j in jobs])   # several readers ask about one message
+    if a._worded is None or a._worded[0] != key or any(x.skill is not y.skill for x, y in zip(a._worded[1].jobs, jobs)):
+        a._worded = (key, mark(message, jobs))
+    return a._worded[1]
 
 
 def mark(message: str, jobs: List[Any]) -> Said:
