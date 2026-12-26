@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, adopt, beside, everyday, handover, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
-    "across", "adopt", "beside", "everyday", "handover", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
+across, adopt, beside, chain, daily, everyday, handover, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
+    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
 
 
 _tell = notes.tell
@@ -160,6 +160,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     talk = smalltalk.answer(text, a.skills, a._jobs, a.lang) if a.llm.offline else None   # a model talks for itself
     if talk is not None:
         return _tell(a, text, n, *talk)
+    got = chain.answer(a, text, n) if n > 1 else None
+    if got is not None:
+        return got
+    said = daily.answer(text, a.lang)
+    if said is not None:
+        return chain.tell(a, text, n, said)
     got = (across.answer(a, text, n) or handover.answer(a, text, n)) if a._jobs() else None
     if got is not None:
         return got
@@ -180,7 +186,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return got
     said = listask.once(text, a.lang)
     if said:
-        return _tell(a, text, n, "sum", said)
+        return chain.tell(a, text, n, said)
     if history.times_asked(text):
         return _back_times(a, text, n, history.times_asked(text))
     if history.first_asked(text):
@@ -216,7 +222,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang) or (
         None if ":" in text and settled.owners(a.skills, text) else plainsums.answer(text, a.lang))   # "견적서: ..." begins work
     if said is not None:
-        return _tell(a, text, n, "sum", said)
+        return chain.tell(a, text, n, said)
     found = tables.derived(text, jobs, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)

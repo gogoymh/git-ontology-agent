@@ -8,7 +8,7 @@ import datetime
 import re
 from typing import TYPE_CHECKING, List, Optional
 
-from . import i18n, inquiry, lists, log, notes, settled
+from . import i18n, inquiry, lists as listed, log, notes, settled
 from .patterns import lazy
 from .ontology import ASSUMPTION, CONSTRAINT, FINDING, Claim, State
 
@@ -69,6 +69,25 @@ def _ordered(a: "Agent", text: str, n: int, state: State, items: List[Claim], sa
     return notes.keep(a, text, n, "to-dos", say(f"‘{hits[0].value}’ 일을 맨 앞에 두었습니다. ", f"“{hits[0].value}” comes first now. ") + _listed(state, say), [made], snap=True)
 
 
+def lists(text: str) -> bool:
+    """Whether `text` is nothing but a heading and several things to do, each a few words: not one task told in full."""
+    m = _ADD.match(text)
+    parts = [x.strip() for x in re.split(r"[,;\n]", m.group("items"))] if m and len(text) <= 400 else []
+    return 2 <= len(parts) <= MAX_ITEMS and all(0 < len(x) <= 30 and not re.search(r"[?？:/]|\.\w|(?:줘|주세요|하라|할 ?것)[.!]*$", x) for x in parts)
+
+
+def about(a: "Agent", text: str) -> bool:
+    """Whether `text` is about the to-dos this conversation keeps, which GOA wrote down and no model has seen."""
+    state = a.repo.read_state("main")
+    items = _items(state) if len(text) <= 120 else []
+    if not items:
+        return False
+    if _LIST.match(text) or _NEXT.match(text) or _URGENT.search(text.lower()) and len(text) < 60 and inquiry._asks(text.lower()):
+        return True
+    named = (m.group("name") or m.group("en") for m in (p.match(x) for p, x in ((_FIRST, text), (_DUE, listed.dates(text)))) if m)
+    return any(len(_find(state, x)) == 1 for x in named if x)
+
+
 def _done(state: State, c: Claim) -> Optional[Claim]:
     got = state.get(c.id + ".done")
     return got if got is not None and got.status == "confirmed" else None
@@ -115,7 +134,7 @@ def _deadlines(a: "Agent", text: str, n: int, state: State, items: List[Claim], 
         days = (datetime.date.fromisoformat(rows[0][0]) - datetime.date.today()).days
         when = say(f"{days}일 남음" if days > 0 else "오늘" if days == 0 else f"{-days}일 지남", f"{days} days left" if days > 0 else "today" if days == 0 else f"{-days} days late")
         return notes.tell(a, text, n, "todo", say(f"가장 급한 일은 {', '.join(first)}입니다. 마감은 {rows[0][0]}({when})입니다.", f"The most urgent is {', '.join(first)}, due {rows[0][0]} ({when})."))
-    m = _DUE.match(lists.dates(text))
+    m = _DUE.match(listed.dates(text))
     hits = _find(state, m.group("name") or m.group("en")) if m else []
     if m is None or len(hits) != 1:
         return None

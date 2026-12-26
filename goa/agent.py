@@ -861,10 +861,21 @@ class Agent:
                 return self._handled(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
             answers: List[Answer] = []
+            sure = self._side == "goa" and self.shares and taking.several(self, text)   # GOA computes every part
             for i, clause in enumerate(clauses):
                 if i:
                     self._relink()   # what the part before it made, or named, is there for this one
-                answers.extend(self._handled(clause))
+                self._now.sure = sure
+                try:
+                    answers.extend(self._handled(clause))
+                except taking.Pass:
+                    if not i:
+                        raise   # nothing was written: the model takes the whole message
+                    self.n -= 1
+                    answers.extend(self._on("model", clause))   # the parts before it are begun: only this one goes on
+                    self._now.side = "goa"
+                finally:
+                    self._now.sure = False
                 if self.pending:
                     break
             return answers
@@ -1130,7 +1141,7 @@ class Agent:
             _log.info("%s is a piece of work of its own beside %s", req, [t.branch for t in open_])
             return self._begin(text, n, independent=True)
         target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
-        if self._side == "goa" and self._not_ours(text, open_, rel, probed):
+        if self._side == "goa" and not getattr(self._now, "sure", False) and self._not_ours(text, open_, rel, probed):
             raise taking.Pass()
         wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
@@ -1602,7 +1613,7 @@ class Agent:
             if self.shares and isinstance(found[0].skill, modelled.ModelledSkill) and not (found[0].claims and taking.plainly(text, found[0].skill, main)):
                 raise taking.Pass()   # more is asked than a new value
             return self._correct_main(found[0], text, n, independent)
-        if self._side == "goa" and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
+        if self._side == "goa" and not getattr(self._now, "sure", False) and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
             raise taking.Pass()
         if self.offline:
             talk = opening.answer(self, text, n, self._route(text, self.open_tasks() if independent else ()))
@@ -2910,6 +2921,8 @@ class Agent:
         offered = offers.take(sha) if extra and extra.get("Inquiry") else ""
         if offered:   # what it worked out and stored nowhere, for a later "그걸로 하자"
             extra = {**(extra or {}), "Offers": offered}
+        if getattr(self._now, "asks", "") and extra and extra.get("Inquiry"):   # a follow-up, written out for the next one
+            extra = {"Asks": self._now.asks, **extra}
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
             user_text=whole(user_text))

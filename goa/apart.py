@@ -145,6 +145,11 @@ def _several(text: str, skills: Sequence[Any]) -> List[str]:
     return out
 
 
+def compares(part: str) -> bool:
+    """Whether `part` is the comparison `split` adds after the pieces of work it cut."""
+    return bool(_COMPARE.search(part)) and not re.search(r"\d\s?(?:원|%|won)", part)
+
+
 def _spelled(body: str, skill: Any) -> str:
     """"1억 연 4% 20년" as amounts that say what they are."""
     body = re.sub(r"(\d\s?(?:천만|백만|십만|만|천|억))(?=\s|,|$)", r"\1원", body)
@@ -162,4 +167,4 @@ def _people(text: str) -> List[str]:
     return [Message(("Payroll: " if text.isascii() else "급여 계산: ") + ", ".join(f"{w} {n}" for w, n in rows), text)]
 
 
-__all__ = ["Piece", "split"]
+__all__ = ["Piece", "compares", "split"]
