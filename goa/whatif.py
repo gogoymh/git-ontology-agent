@@ -69,7 +69,12 @@ def supposed(text: str) -> str:
 def strange(a: "Agent", text: str, more: Sequence[str] = ()) -> List[str]:
     """The words of a what-if that belong to no work there is, as they were said."""
     text = supposed(str(text))
-    names = [w for j in a._jobs() for w in unread._names(j.skill, j.state)] + list(more)
+    jobs = a._jobs()
+    key = [(j.skill.name, id(j.state)) for j in jobs]
+    kept = getattr(a._now, "names", None)   # one message asks for them twice: who takes it, and the gate before its answer
+    if kept is None or kept[0] != key:
+        kept = a._now.names = (key, [w for j in jobs for w in unread._names(j.skill, j.state)], jobs)   # `jobs` keeps the ids true
+    names = kept[1] + list(more)
     return unread.strangers(_MORE_WORDS.sub(lambda m: " " * len(m.group()), str(text)), names)
 
 

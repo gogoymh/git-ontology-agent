@@ -798,11 +798,11 @@ def _pieces(repo: Repo, skill: Skill) -> List[Piece]:
         if opened is None or opened[1].get("Corrects") or opened[1].get("Chooses") or opened[1].get("Keeps"):
             continue
         request = opened[1].get("Request", "")
-        c = repo.read_state(sha).get(request)
+        c = repo.read_state(sha, shared=True).get(request)   # looked at only: a long conversation has many
         if c is not None and (c.source_ref == "starts:" + skill.name if c.source_ref.startswith("starts:") else skill.owns(reading(str(c.value or "")))):
             starts.append((request, parent or sha))
     ends = [parent for _, parent in starts[1:]] + ["main"]
-    gone = {c.id for c in repo.read_state("main").of(REQUEST) if c.source_ref.startswith("deleted:")}   # see goa.removal
+    gone = {c.id for c in repo.read_state("main", shared=True).of(REQUEST) if c.source_ref.startswith("deleted:")}   # see goa.removal
     return [Piece(req, repo.read_state(end)) for (req, _), end in zip(starts, ends) if req not in gone]
 
 
