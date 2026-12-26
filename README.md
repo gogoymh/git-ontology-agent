@@ -314,6 +314,9 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Keep the total under 400,000", then "Change the quantity to 30" | held back, with the highest quantity that fits (24); "Change it anyway" goes ahead |
 | "What unit price makes the grand total exactly 440,000?" | 20,000, or the nearest value and what it gives |
 | "Save this as plan A", "Compare plan A and plan B", "Go back to plan A" | plans are commits: compared side by side, restored as a correction |
+| Any of these before the work is done | the same answer and the same end state as afterwards; a result that is not committed yet is computed in memory and said to be unfinished, and nothing is stored |
+| A quote, a list of expenses, "Add the quote total to the expenses" while both run | the quote merges first, its total flows into the list, and a later change of the quote recomputes only what leans on it; if the quote is stopped, the list ends without the link and says why |
+| "Show me the quote", "Prepare the quote for the client" when there is one | the quote there is; a second one begins only when you ask for a new one |
 | "Don't change the quantity", "Keep the quantity as it is and set the unit price to 20,000" | what you rule out stays; only the rest changes |
 | "Set the discount to 30,000 won", "make it 30" | a number that fits no input, or could mean several, is asked about; a known unit such as 240 months on a loan in years is converted |
 | "New quote: 10 units at 15,000 won", then "Change the first quote's quantity to 30" | both quotes stay on `main`; only the first is worked out again |

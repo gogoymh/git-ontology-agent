@@ -46,9 +46,11 @@ def _says_only(rest: str, act: Any, more: Any = None) -> bool:
 
 def _works(tasks: Sequence["Task"], states: Dict[str, State]) -> List[targets.Work]:
     out = []
+    own = {t.n: {w.lower() for w in getattr(t.skill, "triggers", ())} for t in tasks}
     for t in tasks:
         state = states.get(t.branch)
-        names = [*targets.words_of(t.title), *(w.lower() for w in getattr(t.skill, "triggers", ()))]
+        theirs = set().union(*(w for n, w in own.items() if n != t.n)) - own[t.n]   # "견적" names the quote, not the list with an item "견적 합계"
+        names = [*(w for w in targets.words_of(t.title) if w not in theirs), *(w.lower() for w in getattr(t.skill, "triggers", ()))]
         if not isinstance(t.skill, UnownedSkill):
             names.append(t.title.lower())
         if isinstance(t.skill, TripSkill):
