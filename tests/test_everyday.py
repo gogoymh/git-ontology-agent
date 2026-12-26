@@ -4,12 +4,12 @@ import time
 import unittest
 from unittest import mock
 
-from goa import calculator, days, everyday, stats
+from goa import calculator, days, everyday, household, stats
 from tests.spec_talk import Talk
 
 
 def said(text, lang="ko"):
-    return calculator.answer(text, lang) or stats.answer(text, lang) or everyday.answer(text, lang)
+    return calculator.answer(text, lang) or stats.answer(text, lang) or everyday.answer(text, lang) or household.answer(text, lang)
 
 
 KO = [
@@ -59,7 +59,7 @@ class Sums(unittest.TestCase):
 
     def test_every_reader_is_quick_on_repeated_pieces(self):
         """At most MAX_CHARS characters reach them: a pattern that tries every way to share them out would hang there."""
-        for piece in ("1만 ", "1,111,", "2시간 30분 ", "1 and ", "12, ", "오전 9시 ", "1:", "사과 ", "1명 중 ", "1과 ", "가로 1 ", "월 5만원에 ", "하루 2잔 "):
+        for piece in ("1만 ", "1,111,", "2시간 30분 ", "1 and ", "12, ", "오전 9시 ", "1:", "사과 ", "1명 중 ", "1과 ", "가로 1 ", "월 5만원에 ", "하루 2잔 ", "월세 5만원, ", "직원 2명 ", "보험 3% ", "4m x 3m ", "3학점 A+ "):
             for frame in ("{}", "{}의 평균은?", "오전 9시부터 {}까지 몇 시간", "주사위 {}확률은?"):
                 text = frame.replace("{}", piece * ((190 - len(frame)) // len(piece)))
                 with self.subTest(text=text[:40]):

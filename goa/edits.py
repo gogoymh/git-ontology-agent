@@ -15,7 +15,7 @@ import re
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import facts, i18n, inquiry, limits, lists, log, notes, opening, settled, taking, worded
+from . import facts, i18n, inquiry, limits, lists, log, notes, opening, settled, specskill, taking, worded
 from .intake import Message, whole
 from .ontology import ASSUMPTION, CONSTRAINT, Claim
 from .patterns import lazy
@@ -360,6 +360,10 @@ class _Reader:
         say = inquiry._Words(self.a.lang)
         self.a._notices.append(say(f"{i18n.number(n.value)}원은 부가세를 포함한 합계에서 뺐습니다.", f"{i18n.number(n.value)} is taken off the total with VAT.") if total else
                                say(f"{i18n.number(n.value)}원은 부가세를 더하기 전 공급가액에서 뺐습니다.", f"{i18n.number(n.value)} is taken off before VAT."))
+        instead = re.match(r"(?:으로|로)\s*(?:바꿔|바꾸|변경|수정|고쳐)", m.string[m.end("n"):])
+        rate = worded.state_of(work.job).get(p + "discount")
+        if instead and rate is not None and rate.value and not work.put(p + "discount", 0):   # the money takes the place of the percentage
+            return False
         if one:
             return work.put(cid, n.value) and self.done(m, _Spot(work, cid))
         label = say("합계 할인", "discount on the total") if total else say("금액 할인", "money discount")
@@ -458,6 +462,15 @@ class _Reader:
                     return False
                 break
         return self.orders > 0
+
+    def unsure(self, w: _Work) -> bool:
+        """"할인을 0.15로" is 15% or 0.15%, and "2박스" is no number of pieces: the work asks about both itself."""
+        for cid, c in w.claims.items():
+            for n in self.said.numbers.values():
+                if n.value == c.value and (n.unit != "pct" and type(c.value) is float and 0 < c.value < 1 and w.skill._items.get(cid, {}).get("unit") == "%"
+                                           or cid.endswith(".qty") and re.search(rf"(?:{specskill._PACKS})$", n.word)):
+                    return True
+        return False
 
     def own(self, rest: str) -> bool:
         """Whether what is left is a request of its own: new work, a limit, or a fact to keep."""
@@ -567,7 +580,7 @@ def reader(a: "Agent", text: str) -> Optional[_Reader]:
         return None
     noted = len(a._notices)
     r = _Reader(a, text, said)
-    if not r.read() or not any(w.claims or w.items is not None or w.asks for w in r.works.values()):
+    if not r.read() or not any(w.claims or w.items is not None or w.asks for w in r.works.values()) or any(map(r.unsure, r.works.values())):
         del a._notices[noted:]
         return None
     return r

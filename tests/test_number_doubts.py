@@ -46,7 +46,7 @@ class Taken(unittest.TestCase):
 
 class Asked(unittest.TestCase):
     def test_a_change_that_cannot_be_read_changes_nothing(self):
-        for change, said in (("할인 3만원으로 바꿔줘", "%"), ("할인을 0.15로 해줘", "0.15"), ("2박스로 바꿔줘", "박스"), ("50으로 바꿔줘", "가운데 무엇"),
+        for change, said in (("할인을 0.15로 해줘", "0.15"), ("2박스로 바꿔줘", "박스"), ("50으로 바꿔줘", "가운데 무엇"),
                              ("20개 아니면 30개로 바꿔줘", "20개 아니면 30개")):
             with self.subTest(change=change):
                 talk = Talk(self, QUOTE)
@@ -54,9 +54,15 @@ class Asked(unittest.TestCase):
                 self.assertIn(said, talk.say(change))
                 self.assertEqual((talk.values(), talk.head()), (before, head))
 
+    def test_an_amount_of_discount_is_money_and_takes_the_place_of_the_percentage(self):
+        # 10 x 15,000 - 30,000 = 120,000 and 10% on it
+        self.assertEqual(Talk(self, "견적서: 수량 10개, 단가 15000원, 할인 3만원").values()["invoice.total"], 132000)
+        # 20 x 15,000 - 30,000 = 270,000 and 10% on it: the 10% of discount there was is gone
+        talk = Talk(self, QUOTE, "할인 3만원으로 바꿔줘")
+        self.assertEqual((talk.values()["invoice.discount"], talk.values()["invoice.total"]), (0, 297000))
+
     def test_a_new_request_waits_instead_of_taking_the_default(self):
         for ask, cid in (("견적서 단가 15000원에 3박스", "invoice.qty"), ("견적서 써줘 20", "invoice.qty"),
-                         ("견적서: 수량 10개, 단가 15000원, 할인 3만원", "invoice.discount"),
                          ("대출 상환 계산: 대출금 3억원, 금리 0.04, 30년", "loan.rate")):
             with self.subTest(ask=ask):
                 talk = Talk(self, ask)

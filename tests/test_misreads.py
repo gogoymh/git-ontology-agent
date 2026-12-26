@@ -47,7 +47,8 @@ class Amounts(unittest.TestCase):
 class LongMessages(unittest.TestCase):
     """CPU time, so that a busy machine fails nothing; the bound is the three seconds a user would wait."""
 
-    PIECES = {"blank": " ", "tab": "\t", "line": "\n", "comma": ",", "digit": "3", "sentence": "수량을 12개로 바꿔줘 ", "date": "2027-01-04 ", "step": "거기서 3만원 빼면 ", "point": "두 번째 요청 때로 "}
+    PIECES = {"blank": " ", "tab": "\t", "line": "\n", "comma": ",", "digit": "3", "sentence": "수량을 12개로 바꿔줘 ", "date": "2027-01-04 ", "step": "거기서 3만원 빼면 ", "point": "두 번째 요청 때로 ",
+              "both": "수량은 3개로 하고 ", "check": "총액이 3만원 맞아 ", "span": "10부터 50까지 ", "paid": "내가 3만원 냈고 ", "with": "민지랑 "}
     FRAMES = ("수량을{}12개로 바꿔줘", "만약{}수량이 12개면?", "1부터{}60까지 더하면?")
 
     def longest(self, size, opening):

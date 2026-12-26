@@ -14,7 +14,7 @@ import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import i18n, inquiry, limits, lists, log, notes, offers, onward, worded
-from .ontology import Claim, State
+from .ontology import DECISION, Claim, State
 from .patterns import lazy
 from .specskill import SpecSkill
 from .worded import FIELD, ITEM, JOB, NUM, RESULT, TIMES
@@ -100,7 +100,16 @@ class _Q:
         if found is None:
             return None
         job, state, c = found
-        return _Case(job, state, end if end and state.get(end) is not None and _is(state.get(end).value) else c.id)
+        return _Case(job, state, end if end and state.get(end) is not None and _is(state.get(end).value) else self.main(job, state, c))
+
+    @staticmethod
+    def main(job: Any, state: State, last: Claim) -> str:
+        """The amount the work is about: the one decided last, or the first its plan tells ("매달 1,264,812원" of a loan)."""
+        plan = next((str(state.get(w).value) for w in reversed(job.skill.produces) if state.get(w) is not None and type(state.get(w).value) is str), "")
+        if last.type == DECISION or not plan:
+            return last.id
+        told = {w: plan.find(i18n.number(state.get(w).value)) for w in job.skill.produces if state.get(w) is not None and _is(state.get(w).value)}
+        return min((w for w in told if told[w] >= 0), key=lambda w: told[w], default=last.id)
 
     def tell(self, said: str, ref: str = "main") -> List["Answer"]:
         self.a.n += 1

@@ -39,6 +39,8 @@ _HEADS = lazy(r"(?:우리\s*)?(?<![가-힣])(?P<ko>둘|셋|넷|다섯|여섯|일
 _SAID_TOTAL = lazy(rf"\b(?:a|the|our) (?P<p>{_AMOUNT}) (?:[a-z]+ ){{0,1}}?(?:dinner|lunch|bill|trip|tab|meal|check|cost|total|[a-z]{{3,12}})\b", re.IGNORECASE)
 _SETTLE_REST = lazy(r"^(?:정산(?:해|하자|좀|하면)?(?:줘요?|주세요|줄래)?|더치 ?페이|n ?빵|나눠(?:줘요?|주세요|줄래)?|내자|똑같이|나누자|부탁(?:해|드려)?|줘요?|주세요|줄래|좀|해|우리|여행|놀러|밥|먹|다녀왔|갔(?:는데|어|다|다가|다왔)|왔는데|같이|함께|그리고|이서|이|서|에서|모임|했는데|끼리|어떻게|누가|누구|얼마|보내|야|돼|되|할까|하면"
                      r"|split|settle(?: up)?|between|and|it|evenly|the|a|bill|please|how|we|us|who|owes|whom|what|should|dinner|trip|lunch|went|on|equally|costs?)$", re.IGNORECASE)
+_TOGETHER = lazy(r"(?<![가-힣])(?:[가-힣]{1,5}?(?:이랑|랑|하고|와|과|,)\s{0,2}){2,8}(?=(?:우리 )?(?:셋|넷|다섯|여섯|일곱|여덟|\d{1,2}\s?명)(?:이|에)?)")
+_EVENT = lazy(r"^\s*(?:[가-힣]{1,8}\s){0,2}[가-힣]{0,6}(?:갔|갔다 ?왔|먹었|다녀왔|놀았|마셨|봤|묵었|탔|모였|만났)(?:는데|어|고|다가|다)?(?=[\s,.])")
 _ME = lazy(r"^(?:내|나|제|저)$")
 _NOT_WHO = lazy(r"^(?:오늘|어제|합계|총액?|각자|모두|다|금액|시작일?|종료일?|예산|총|돈|비용|나머지|total|we|they|it|this|that|and)$", re.IGNORECASE)
 
@@ -90,13 +92,29 @@ def _heads(text: str) -> Tuple[int, str]:
     return int(word) if word.isdigit() else _COUNT_KO.get(word) or _COUNT_EN.get(word, 0), text[:m.start()] + " " + text[m.end():]
 
 
+def _named(text: str) -> Tuple[str, List[str]]:
+    """"민지랑 준호랑 나랑 셋이 …" as "셋이 …", and the three of them."""
+    m = _TOGETHER.search(text)
+    if not m:
+        return text, []
+    who = ["나" if _ME.match(x) else x for x in re.split(r"(?:이랑|랑|하고|와|과|,)\s*", m.group()) if x.strip()]
+    return text[:m.start()] + text[m.end():], who if len(set(who)) == len(who) else []
+
+
 def _settling(text: str) -> Any:
-    if not _SETTLES.search(text) or re.search(r"경비 정산|비용 정산|지출 정산", text):
+    if not _SETTLES.search(text) and not (_HEADS.search(text) and re.search(r"냈|\bpaid\b", text)) or re.search(r"경비 정산|비용 정산|지출 정산", text):
         return None
-    people, left = _heads(_whole(text))   # first: "셋이 여행 갔는데 내가 30만원" does not say that 셋 paid
+    text, there = _named(text)
+    people, left = _heads(_whole(text))
+    left = _EVENT.sub(" ", left, count=1) if people else left
+    # first: "셋이 여행 갔는데 내가 30만원" does not say that 셋 paid
     rows, left = _payers(left)
     if not rows or not any(v for _, v in rows):
         return None
+    if there:
+        if any(who not in there for who, _ in rows) or people != len(there):
+            return None
+        rows += [(who, 0) for who in there if who not in dict(rows)]
     ko = re.search("[가-힣]", text) is not None
     m = _SAID_TOTAL.search(left)
     total = _money(m.group("p")) if m else None
@@ -148,6 +166,8 @@ _CLAUSES = lazy(r"((?:줄이|늘리|추가하|추가 ?해 ?주|넣|빼|삭제하
 _PUT = r"(?:\s*(?:을|를|도|만)?\s*(?:새로\s*|더\s*)?(?:추가|넣어|넣고|끼워|잡아|해|들어가|진행|하자|할게)\s?(?:해|하고|줘|주세요|하자|할게)*(?:줘|주세요)?)?"
 _AFTER = lazy(rf"^\W*(?P<at>.{{1,30}}?)(?:이|가|을|를|은|는)?\s*(?:끝나면|끝나고|끝난 ?(?:뒤|후|다음)에?|마치면|마치고|다음에?|뒤에?|후에?)\s*(?:바로\s*|곧바로\s*|이어서\s*)?(?P<new>[^\d,]{{1,20}}?)(?:을|를|은|는)?\s*(?P<span>{_SPAN}){_PUT}{_ENDS}"
               rf"|^\W*(?:add|put|insert) (?:in )?(?:(?P<span2>{_SPAN}) of |an? )?(?P<new2>[a-z][a-z ]{{1,20}}?)(?: \(?(?:for )?(?P<span3>{_SPAN})\)?)? (?:right )?after (?:the )?(?P<at2>[a-z][a-z ]{{1,20}}?){_ENDS}", re.IGNORECASE)
+_BETWEEN = lazy(rf"^\W*(?P<at>.{{1,20}}?)(?:이랑|랑|하고|과|와|,)\s*(?P<to>.{{1,20}}?)\s*(?:사이|중간)(?:에|에다)?\s*(?P<new>[^\d,]{{1,20}}?)(?:을|를|은|는)?\s*(?P<span>{_SPAN}){_PUT}{_ENDS}"
+                 rf"|^\W*(?:add|put|insert) (?:(?P<span2>{_SPAN}) of |an? )?(?P<new2>[^\d,]{{1,20}}?)(?: \(?(?:for )?(?P<span3>{_SPAN})\)?)? between (?:the )?(?P<at2>[^\d,]{{1,20}}?) and (?:the )?(?P<to2>[^\d,]{{1,20}}?){_ENDS}", re.IGNORECASE)
 _AMID = lazy(rf"^\W*(?P<new>[^\d,]{{1,20}}?)(?:은|는|을|를)?\s*(?P<at>[^\d,\s]{{1,20}}?)(?:이랑|랑|하고|과|와)\s*(?:동시에|같이|함께|병행(?:해서)?|나란히)\s*(?:진행(?:해서|으로)?\s*)?(?P<span>{_SPAN}){_PUT}{_ENDS}"
              rf"|^\W*(?:add |run )?(?P<new2>[a-z][a-z ]{{1,20}}?)(?: (?:for|takes) (?P<span2>{_SPAN}))? (?:in parallel with|at the same time as|alongside) (?P<at2>[a-z]{{2,20}})(?: (?:for|takes) (?P<span3>{_SPAN}))?{_ENDS}", re.IGNORECASE)
 _LONGER = lazy(rf"^\W*(?P<name>.{{1,20}}?)(?:은|는|을|를|기간을?)?\s*(?P<span>{_SPAN})\s*(?:만\s*|만큼\s*|정도\s*)?(?:더\s*)?(?P<way>줄|단축|늘|연장)(?:이고|여|리고|려|해|하고)?\s?(?:줘|주세요)?{_ENDS}"
@@ -188,10 +208,18 @@ def _replan(a: "Agent", text: str, n: int, job: "inquiry.Job") -> Optional[List[
     skill._seen(job.state)
     items, claims, new = list(skill.items), {}, listing.next_item(job)
     begun = new
-    for clause in [x for x in re.split(r"\n", _CLAUSES.sub(lambda m: (m.group(1) or "") + "\n", text)) if x.strip()]:
+    told = [text] if _BETWEEN.match(text) else re.split(r"\n", _CLAUSES.sub(lambda m: (m.group(1) or "") + "\n", text))   # "between A and B"
+    for clause in [x for x in told if x.strip()]:
         m = _AFTER.match(clause)
         at = _stage(_got(m, "at"), items) if m else None
         beside = None
+        if at is None:
+            m = _BETWEEN.match(clause)
+            one, two = (_stage(_got(m, "at"), items), _stage(_got(m, "to"), items)) if m else (None, None)
+            if one is not None and two is not None:
+                if abs(items.index(one) - items.index(two)) != 1:   # what stands between them already is not said
+                    return None
+                at = min(one, two, key=items.index)
         if at is None:
             m = _AMID.match(clause)
             at = beside = _stage(_got(m, "at"), items) if m else None
