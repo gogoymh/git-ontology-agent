@@ -433,9 +433,16 @@ def _why_moved(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
     ids = [cid for cid in dict.fromkeys(s.cid for s in _spoken(t, skill, state))] or [c for c in skill.produces if state.get(c) is not None and state.get(c).type == DECISION and _number(state.get(c).value)][-1:]
     if not ids:
         return None
-    lines = _lines(repo, job.ref, _owned_ids(job))
+
+    def moved_by(cid: str, lines: Dict[str, List[Claim]]) -> List[Tuple[str, List[Claim]]]:
+        """The conditions that changed with the last change of `cid`."""
+        new = lines[cid][-1]
+        return [(k, v) for k, v in lines.items() if k not in skill.produces and k != cid and len(v) > 1 and (v[-1].from_ == new.from_ or v[-1].at == new.at)]
+
+    asked = ids[:MAX_JOBS]
+    lines = _lines(repo, job.ref, _owned_ids(job), lambda got: all(len(got.get(c, ())) > 1 and (c not in skill.produces or moved_by(c, got)) for c in asked))
     out = []
-    for cid in ids[:MAX_JOBS]:
+    for cid in asked:
         values = lines.get(cid) or []
         label = state.get(cid).label or cid
         if len(values) < 2:
@@ -443,7 +450,7 @@ def _why_moved(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
                            f"The {label} has not changed: it has been {say.exact(skill, cid, state.get(cid).value)} from the start."))
             continue
         old, new = values[-2], values[-1]
-        causes = [(k, v) for k, v in lines.items() if k not in skill.produces and len(v) > 1 and k != cid and v[-1].from_ == new.from_ or k not in skill.produces and k != cid and len(v) > 1 and v[-1].at == new.at]
+        causes = moved_by(cid, lines)
         because = ", ".join(f"{v[-1].label or k} {say.value(skill, k, v[-2].value)} → {say.value(skill, k, v[-1].value)}" for k, v in causes)
         if not because:
             later = [(k, v) for k, v in lines.items() if k in skill._items and len(v) > 1] if isinstance(skill, SpecSkill) else []
@@ -762,16 +769,27 @@ def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
 
 
 # --- the past ---------------------------------------------------------------------------------------------------------------
-def _lines(repo: Repo, ref: str, ids: Iterable[str]) -> Dict[str, List[Claim]]:
-    """Claim id -> its confirmed values on the way to `ref`, oldest first, a value that stayed the same once."""
-    ids, out = set(ids), {}
-    for sha in reversed([s for s, _ in repo.first_parents(ref, MAX_COMMITS)]):
-        state = repo.read_state(sha)
+def _lines(repo: Repo, ref: str, ids: Iterable[str], enough: Optional[Callable[[Dict[str, List[Claim]]], bool]] = None) -> Dict[str, List[Claim]]:
+    """Claim id -> its confirmed values on the way to `ref`, oldest first, a value that stayed the same once.
+
+    Read from the newest commit back, and no further than `enough` says: why a value moved last is in the last few commits
+    of a long conversation. A run of one value is told by the claim that began it."""
+    ids, back = set(ids), {}   # newest first
+    for sha, _ in repo.first_parents(ref, MAX_COMMITS):
+        state, moved = repo.read_state(sha, shared=True), False
         for cid in ids:
             c = state.get(cid)
-            if c is not None and c.status == CONFIRMED and (cid not in out or not same_value(out[cid][-1].value, c.value)):
-                out.setdefault(cid, []).append(c)
-    return out
+            if c is None or c.status != CONFIRMED:
+                continue
+            runs = back.setdefault(cid, [])
+            if runs and (runs[-1] is c or same_value(runs[-1].value, c.value)):
+                runs[-1] = c
+            else:
+                runs.append(c)
+                moved = moved or len(runs) > 1
+        if moved and enough is not None and enough({k: v[::-1] for k, v in back.items()}):
+            break
+    return {k: [c.clone() for c in reversed(v)] for k, v in back.items()}
 
 
 def _owned_ids(job: Job) -> List[str]:
