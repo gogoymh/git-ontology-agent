@@ -26,6 +26,23 @@ class Two(unittest.TestCase):
                 # 3 x 40,000 + 5 x the new price, and 10%
                 self.assertEqual([v for k, v in got.items() if k.endswith(".total")], [(120000 + 5 * price) * 11 // 10])
 
+    def test_an_item_follows_another_one_only_when_told_to_always(self):
+        after = "램프 단가 5만원으로 바꿔줘"
+        for change, price in (("선반 단가를 램프 단가의 두 배로 해줘", 80000), ("선반 단가는 항상 램프 단가의 두 배로 해줘", 100000),
+                              ("선반 단가를 램프 단가에 연동해줘", 50000), ("always set the 선반 단가 to the same as the 램프 단가", 50000)):
+            with self.subTest(change=change):
+                talk = Talk(self, LIST, change, after)
+                self.assertEqual([v for k, v in talk.values().items() if k.endswith((".u1", ".u2"))], [50000, price])
+        talk.say("선반 단가 9만원으로 해줘")          # said directly, it follows no more
+        talk.say("램프 단가 2만원으로 바꿔줘")
+        self.assertEqual([v for k, v in talk.values().items() if k.endswith((".u1", ".u2"))], [20000, 90000])
+
+    def test_two_items_cannot_follow_each_other(self):
+        talk = Talk(self, LIST, "선반 단가는 항상 램프 단가랑 같게 해줘")
+        before = talk.values()
+        talk.say("램프 단가를 항상 선반 단가의 두 배로 해줘")
+        self.assertEqual(talk.values(), before)
+
     def test_what_cannot_be_read_whole_changes_nothing(self):
         talk = Talk(self, QUOTE)
         before = talk.values()

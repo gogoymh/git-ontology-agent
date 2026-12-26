@@ -370,7 +370,7 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
 | "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
 | "What share is lunch?", "What is the total without taxi?", "Which items are over 5000?", "Sort by amount" | 48%; 16,500; lunch and taxi; largest first. The list stays as it is |
-| "Set the desk price to the same as the chair" | 120,000, worked out this once; say "always" to keep them linked |
+| "Set the desk price to the same as the chair" | 120,000, worked out this once; "Always set the desk price to the same as the chair" keeps them linked |
 | "Split a $90 dinner between 3. I paid $60 and Sam paid $30" | $30 each: the other one → I $30 |
 | "Add the quote total to the expenses", then "Change the quantity to 30" | one job follows another: only that expense and the totals are worked out again |
 | "Split the bill: Ann paid 30000, Ben paid 50000, Cho paid 10000" | 30,000 each: Cho → Ben 20,000 |

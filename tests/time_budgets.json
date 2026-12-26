@@ -15,7 +15,7 @@
   "tests.test_budget_instead": 4.0,
   "tests.test_budget_negated": 8.0,
   "tests.test_chain": 5.0,
-  "tests.test_changes_of_two_works": 3.0,
+  "tests.test_changes_of_two_works": 5.0,
   "tests.test_chat_model_effort": 2.0,
   "tests.test_chat_wrap": 2.0,
   "tests.test_city_dropped": 9.0,

@@ -86,6 +86,7 @@ class _Reader:
     def __init__(self, a: "Agent", message: str, said: worded.Said) -> None:
         self.a, self.message, self.said = a, message, said
         self.works: Dict[str, _Work] = {}
+        self.likes: List[Tuple[_Spot, _Spot, Any]] = []   # (what is set, from what, how many times it), None when by an amount
         self.job: Any = None               # the work the clauses are about, once it is named
         self.item: int = 0                 # the item named last
         self.last: Optional[_Spot] = None  # the value changed last
@@ -244,6 +245,7 @@ class _Reader:
                 return False
             else:
                 base = base - n.value if less else base + n.value
+        self.likes.append((to, of, None if g.get("n") else self.said.factors[g["times"]] if g.get("times") else 1))
         say = inquiry._Words(self.a.lang)
         if not to.work.put(to.cid, base):
             return False
@@ -589,8 +591,40 @@ def reader(a: "Agent", text: str) -> Optional[_Reader]:
 _COLON = lazy(r"^[^\d,]{1,20}:(?!\d)")
 
 
+_ALWAYS = lazy(r"항상 ?|언제나 ?|늘 |\balways (?:keep )?", re.IGNORECASE)
+_TIED = lazy(r"^(?P<to>[^\d]{2,40}?)(?:을|를|은|는)\s{1,3}(?P<of>[^\d]{2,40}?)(?:에|와|과|이랑|랑|하고)\s*연동(?:해|시켜|하자|되게 해)?\s?(?:줘|주세요)?[\s.!~]*$|^(?:please )?(?:link|tie) (?P<to2>[^\d]{2,40}?) to (?P<of2>[^\d]{2,40}?)[\s.!]*$", re.IGNORECASE)
+
+
+def _lasting(a: "Agent", text: str) -> Optional[List["Answer"]]:
+    """"책상 단가는 항상 의자 단가의 두 배로": a link that stays, between two inputs of one piece of work."""
+    if len(text) > worded.MAX_CHARS:
+        return None
+    m = _TIED.match(text)
+    once = (f"{m.group('to')}를 {m.group('of')}랑 똑같이 해줘" if m.group("to") else f"set {m.group('to2')} to the same as {m.group('of2')}") if m else _ALWAYS.sub("", text, count=1)
+    if once == text:
+        return None
+    noted = len(a._notices)
+    r = reader(a, once if re.search("[가-힣]", once) or re.match("(?:set|make|change)", once.lower()) else "set " + once)
+    del a._notices[noted:]
+    if r is None or len(r.likes) != 1 or r.orders != 1 or r.rest:
+        return None
+    from . import links
+    (to, of, by), say = r.likes[0], inquiry._Words(a.lang)
+    if to.work.skill.name != of.work.skill.name:
+        return None
+    a.n += 1
+    a._incoming = (f"req.{a.n}", text)
+    if by is None or to.cid not in to.work.skill._items or of.cid not in of.work.skill._items:
+        return notes.tell(a, text, a.n, "link", say("계속 따라가게 하는 것은 같은 값이나 몇 배일 때만 됩니다. 바꾼 것은 없습니다. ‘항상’을 빼고 말씀하시면 지금 한 번만 계산해 넣겠습니다.",
+                                                    "A value can only follow another as the same or so many times it, so I changed nothing. Leave out “always” and I'll work it out once."), to.work.job.ref)
+    return links.within(a, text, a.n, to.work.job, to.cid, of.cid, by)
+
+
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """Make the changes `text` says, one request for each piece of work; None when it is another kind of message."""
+    kept = _lasting(a, text)
+    if kept is not None:
+        return kept
     r = reader(a, text)
     if r is None:
         return None

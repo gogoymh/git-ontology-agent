@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 _log = log.get("links")
 
 
+_TIMES = lazy(r" × ([\d.]+)$")
+
+
 def fed(cid: str) -> str:
     """The input a link claim feeds: `invoice.price.link@1` -> `invoice.price@1`; "" for any other claim."""
     head, at, n = cid.partition("@")
@@ -45,6 +48,45 @@ def computed(state: State, c: Claim) -> bool:
     return link is not None and bool(link.source_ref) and link.from_ != c.from_
 
 
+def times(state: State, cid: str) -> Any:
+    """How many times its source a linked input is: 2 for a link that says "chairs unit price × 2"."""
+    c = state.get(link_id(cid))
+    m = _TIMES.search(str(c.value)) if c is not None else None
+    return float(m.group(1)) if m else 1
+
+
+def _taken(state: State, cid: str, value: Any) -> Any:
+    by = times(state, cid)
+    if by == 1:
+        return value
+    out = round(value * by, 4)
+    return int(out) if out == int(out) else out
+
+
+def within(a: "Agent", text: str, n: int, job: Any, to: str, source: str, by: Any) -> List["Answer"]:
+    """"책상 단가는 항상 의자 단가의 두 배로": one input of a piece of work follows another one of it."""
+    from . import inquiry, notes, settled
+    say, skill, state = inquiry._Words(a.lang), job.skill, job.state
+    label, name = (state.get(x).label if state.get(x) is not None and state.get(x).label else skill.label(x) for x in (to, source))
+    busy = _busy(a, text, n, [job], say)
+    if busy is not None:
+        return busy
+    ring = _ring(a, state, [to], source)
+    if ring:
+        return _refuse_ring(a, text, n, state, ring, say)
+    link = Claim(link_id(to), CONSTRAINT, name + (f" × {i18n.number(by)}" if by != 1 else ""), "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=source)
+    trial = state.copy()
+    trial.put(link)
+    value = _taken(trial, to, state.get(source).value)
+    why = skill._outside(to, value)
+    if why:
+        return notes.tell(a, text, n, "link", skill._why(to, i18n.number(value), *why))
+    a._notices.append(say(f"{i18n.josa(label, '은/는')} 이제 {name}{'의 ' + i18n.number(by) + '배' if by != 1 else ''}{'를' if by != 1 else i18n.josa(name, '을/를')[len(name):]} 따라갑니다.",
+                          f"The {label} now follows the {name}{' times ' + i18n.number(by) if by != 1 else ''}."))
+    _log.info("req.%d links %s to %s x %s", n, to, source, by)
+    return a._correct_main(settled.Reading(skill, [Claim(to, skill._items[to]["type"], value, "", CONFIRMED, [source], label), link], []), text, n, bool(a.open_tasks()))
+
+
 def due(skill: Any, state: State) -> Tuple[List[Claim], List[Tuple[str, str]]]:
     """(the inputs of `skill` to take over again, [(input, why)] of those whose result is not there)."""
     out, off = [], []
@@ -54,10 +96,10 @@ def due(skill: Any, state: State) -> Tuple[List[Claim], List[Tuple[str, str]]]:
         c, r = state.get(cid), state.get(source)
         if r is None or r.status != CONFIRMED or type(r.value) not in (int, float):
             off.append((cid, "gone"))
-        elif skill._outside(cid, r.value):
+        elif skill._outside(cid, _taken(state, cid, r.value)):
             off.append((cid, "outside"))
-        elif c is None or c.status != CONFIRMED or c.depends_on != [source] or not same_value(c.value, r.value):
-            out.append(Claim(cid, skill._items[cid]["type"], r.value, "", CONFIRMED, [source], c.label if c is not None else skill.label(cid)))
+        elif c is None or c.status != CONFIRMED or c.depends_on != [source] or not same_value(c.value, _taken(state, cid, r.value)):
+            out.append(Claim(cid, skill._items[cid]["type"], _taken(state, cid, r.value), "", CONFIRMED, [source], c.label if c is not None else skill.label(cid)))
     return out, off
 
 
@@ -319,4 +361,4 @@ def _put(a: "Agent", text: str, n: int, job: Any, end: _End, key: str, say: Any)
     return listing._commit(a, text, n, job, [*skill.items, (first, name)], _claims(end, f"{skill.name}.a{first}", f"{name} {say('금액', 'amount')}", say))
 
 
-__all__ = ["answer", "computed", "due", "fed", "follow", "followers", "heal", "live", "moved"]
+__all__ = ["answer", "computed", "due", "fed", "follow", "followers", "heal", "live", "moved", "times", "within"]
