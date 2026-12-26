@@ -477,7 +477,8 @@ class State:
         conflicts: List[str] = []
         unverified: List[str] = []
         for c in self:
-            if c.type in (REQUEST, PROGRESS):
+            # A file edit that waits for the user's word (goa/filework.py) holds up no other request.
+            if c.type in (REQUEST, PROGRESS) or c.id.startswith("worktree.files."):
                 continue
             if c.status == INVALID:
                 invalid.append(c.id)

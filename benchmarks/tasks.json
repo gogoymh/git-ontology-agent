@@ -1131,26 +1131,24 @@
       ],
       "expected_conflict_substrings": [
         "shared.txt",
-        "keep current workspace",
-        "apply branch goa/req/2"
+        "version one",
+        "version two",
+        "apply it"
       ],
       "expected_conflict_final_substrings": [
-        "shared.txt",
-        "keep current workspace",
-        "apply branch goa/req/2"
+        "shared.txt"
       ],
-      "expected_conflict_claim": "worktree.conflict.2",
-      "expected_conflict_branches": ["goa/req/2"],
-      "resolve_message": "apply branch goa/req/2",
+      "expected_conflict_claim": "worktree.files.2",
+      "resolve_message": "apply it",
       "expected_no_extra_worker_calls": true,
       "expected_files": {
         "shared.txt": "version two\n"
       },
       "expected_absent_branches": ["goa/req/2"],
       "expected_main_claims": {
-        "worktree.conflict.2": {
+        "worktree.files.2": {
           "status": "confirmed",
-          "value": "apply branch goa/req/2"
+          "from": "req.3"
         }
       }
     },
@@ -1201,15 +1199,15 @@
       ],
       "expected_conflict_substrings": [
         "shared.txt",
-        "어느 쪽으로 할까요?"
+        "version one",
+        "version two",
+        "적용해줘"
       ],
       "expected_conflict_final_substrings": [
-        "shared.txt",
-        "어느 쪽으로 할까요?"
+        "shared.txt"
       ],
-      "expected_conflict_claim": "worktree.conflict.2",
-      "expected_conflict_branches": ["goa/req/2"],
-      "resolve_message": "현재 작업 폴더 유지",
+      "expected_conflict_claim": "worktree.files.2",
+      "resolve_message": "버려줘",
       "expected_no_extra_worker_calls": true,
       "verify_readonly": true,
       "expected_files": {
@@ -1217,9 +1215,9 @@
       },
       "expected_absent_branches": ["goa/req/2"],
       "expected_main_claims": {
-        "worktree.conflict.2": {
+        "worktree.files.2": {
           "status": "confirmed",
-          "value": "keep current workspace"
+          "from": "req.3"
         }
       }
     },

@@ -55,7 +55,8 @@ _HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a fo
 butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
 # only work with a model needs these
-admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
+admit, excuse, filework, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "filework", "http", "modelled", "replies", "taking", "worked"))
+_FILES = lazy(r"파일|적용|반영|버려|버리|폐기|돌려|되돌|원복|원래|다시|취소|바꾼|바뀐|바뀌|바꿨|고친|브랜치|작업 ?폴더|[^\W\d_]\.[A-Za-z]|diff|undo|redo|undid|revert|restore|appl|merge|discard|drop|throw|back|files?|chang|workspace", re.IGNORECASE)   # may be about files: goa.filework reads it
 
 RELATIONS = {
     "k1": "It adds a condition or information to the request in progress",
@@ -2668,22 +2669,14 @@ class Agent:
                 pending_answers.append(("interim", facts, task.req, "", 1.0, task.branch, new_branch_head))
             else:
                 task.check_blocked = None
-                wt_conflict = ""
+                held_files = False
                 if task.worktree is not None:
                     wt = task.worktree
                     task.worktree = None
-                    res = self.worktrees.merge(wt, title=task.title)
+                    res = self.worktrees.merge(wt, title=task.title, look=filework.wants_look(
+                        str(branch_state.get(r).value) for r in task.requests if branch_state.get(r) is not None))
                     task.code_applied = res.status
-                    if res.status == "conflict":
-                        self.clock += 1
-                        files_str = ", ".join(res.files) if res.files else "workspace files"
-                        wt_conflict = f"{files_str} ({res.branch})"
-                        merged.put(Claim(
-                            f"worktree.conflict.{task.n}", DECISION,
-                            f"merge conflict on {files_str} (kept on branch {res.branch})",
-                            task.req, CONFLICT, [], f"file merge ({files_str})", self.clock,
-                            alternatives=["keep current workspace", f"apply branch {res.branch}"],
-                        ))
+                    held_files = filework.record(self, task, merged, main_state, res)
                 if check_results:
                     for c, _ in check_results:
                         mc = merged.get(c.id)
@@ -2711,12 +2704,11 @@ class Agent:
                     "Verification": task.verification_status,
                     "Code-Applied": task.code_applied if task.code_applied != "none" else "",
                     "Conflicts": f"{len(conflicts)} ({sum(1 for c in conflicts if not c.resolved)} unresolved)" if conflicts else "",
-                    "Worktree-Conflict": wt_conflict,
                     "Decision-Model": self._decider if conflicts else ""})
                 task.status = "merged"
                 task.conversation_merged = True
                 self.checkpoints.clear(task.n)
-                unresolved_conflicts = sum(1 for c in conflicts if not c.resolved) + (1 if wt_conflict else 0)
+                unresolved_conflicts = sum(1 for c in conflicts if not c.resolved) + (1 if held_files else 0)
                 task.outcome = "conflict_held" if unresolved_conflicts else "completed"
                 self._progressed = True
                 if task.independent:
@@ -2732,6 +2724,9 @@ class Agent:
                     earlier = self.conversation(task.n)
                     if earlier:
                         facts["conversation"] = earlier
+                    said_of_files = filework.note(self, merged, [task.n]) if task.code_applied != "none" else ""
+                    if said_of_files:
+                        facts["files"] = said_of_files
                     if isinstance(task.skill, LLMSkill):
                         self._notices += admit.told(branch_state, main_state, merged, set(task.requests), i18n.template_lang(self.lang) == "ko")
                     pending_answers.append(("interim", facts, task.req, "k3", 1.0, "main", sha))
@@ -2754,6 +2749,9 @@ class Agent:
                     facts = {**facts, "template": True}
                 with cancel_scope(ans_token):
                     text = self.responder.write({**facts, "answer_type": kind})
+                files = str(facts.get("files") or "")
+                if files and files not in text:
+                    text = f"{text.strip()} {files}".strip()
                 with self.lock:
                     if self._gen != gen:
                         return out
@@ -2853,6 +2851,8 @@ class Agent:
             plan = [("", ", ".join(f"{label} {i18n.number(v) if type(v) in (int, float) else v}" for label, v in plan))] if plan else []
         prov = []
         for c in merged:
+            if c.id.startswith("worktree.files."):  # said as `files`
+                continue
             if c.id.startswith("own.") and not c.corrects:  # a formula is said back when it is made
                 continue
             if links.beside(c.id) or links.computed(merged, c):  # a link is said when it is made, and what follows it was not said
@@ -2890,6 +2890,9 @@ class Agent:
         earlier = self.conversation(min(t.n for t in roots))
         if earlier:
             facts["conversation"] = earlier
+        said_of_files = filework.note(self, merged, [t.n for t in roots]) if any(isinstance(t.skill, LLMSkill) for t in roots) else ""
+        if said_of_files:
+            facts["files"] = said_of_files
         for t in roots:
             t.finalized = True
             self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs) + truth.sample(self, [t], base, merged)
@@ -2907,7 +2910,7 @@ class Agent:
     def _own(self, tasks: List[Task], merged: State) -> set:
         """Ids of the claims on main that answer these tasks: the ones their requests made, and the ones their
         branches confirmed with the value main already held from another request that reached it too."""
-        own = {c.id for c in merged if any(c.from_ in t.requests for t in tasks)}
+        own = {c.id for c in merged if any(c.from_ in t.requests for t in tasks) and not c.id.startswith("worktree.files.")}
         agreed = set()
         for t in tasks:
             for c in self.repo.read_state(t.branch):
@@ -2932,7 +2935,7 @@ class Agent:
 
     def _status_facts(self, task: Task, state: State) -> Dict[str, Any]:
         waits = task.skill.waiting(state)
-        in_prog = [c.label or c.id for c in state if c.status == IN_PROGRESS and c.type not in (REQUEST, PROGRESS)]
+        in_prog = [c.label or c.id for c in state if c.status == IN_PROGRESS and c.type not in (REQUEST, PROGRESS) and not c.id.startswith("worktree.")]
         return {"decided": self._decided(state),
                 "found": [(c.label or c.id, c.value) for c in state if c.type == FINDING and c.status == CONFIRMED],
                 "working_on": [] if waits else _uniq([*in_prog, *task.skill.pending(state)]), "refused": waits,

@@ -41,6 +41,7 @@
   "tests.test_everyday": 2.0,
   "tests.test_failed_start": 7.0,
   "tests.test_files_landing": 32.0,
+  "tests.test_files_talk": 21.0,
   "tests.test_fixes_and_state": 6.0,
   "tests.test_followup_misroutes": 5.0,
   "tests.test_formula_view_and_export": 13.0,

@@ -1663,7 +1663,7 @@ class LLMSkill(Skill):
             left = []
         # claims invalidated or still in_progress must be finished too, whatever the model said was left
         redo = [c.label or c.id for c in state
-                if c.status in (INVALID, IN_PROGRESS) and c.type in (FINDING, DECISION)]
+                if c.status in (INVALID, IN_PROGRESS) and c.type in (FINDING, DECISION) and not c.id.startswith("worktree.")]
         return redo + [x for x in left if x not in redo]
 
 
