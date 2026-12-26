@@ -668,6 +668,39 @@ def _goal(a: "Agent", text: str, f: Frame, say: Any) -> Got:
         return None
 
 
-_HOW = {"if": _if, "many": _many, "goal": _goal}
+def _works(a: "Agent", f: Frame) -> List[Any]:
+    jobs = [j for j in a._jobs() if _readable(j)]
+    called = {j.skill.name for j in f.jobs}
+    return [j for j in jobs if j.skill.name in called] or ([] if called else jobs)
+
+
+def _mine(a: "Agent", text: str, f: Frame, say: Any) -> Got:
+    """Which values the user said, in which request, and which are defaults. Both come from the claims, never from a guess."""
+    jobs = _works(a, f)[:inquiry.MAX_JOBS]
+    out = []
+    for job in jobs:
+        skill, state = job.skill, inquiry.done(job)
+        said, usual, fed = [], [], []   # type: List[str], List[str], List[str]
+        for i in skill.inputs:
+            c = state.get(i["id"])
+            if c is None or c.value is None or c.status != CONFIRMED:
+                continue
+            row = f"{_called(skill, c.id)} {say.exact(skill, c.id, c.value) if inquiry._number(c.value) else say.value(skill, c.id, c.value)}{_unit(skill, c.id) if inquiry._number(c.value) else ''}"
+            if state.get(link_id(c.id)) is not None or links.computed(state, c):
+                fed.append(row)
+            elif c.source_ref == specskill.DEFAULT:
+                usual.append(row)
+            else:
+                nth = say.nth(c.from_)
+                said.append(row + (f"({nth})" if say.ko else f" ({nth})") if nth else row)
+        lines = [say("말씀하신 조건: ", "You said: ") + ", ".join(said) + "." if said else say("직접 말씀하신 조건은 없습니다.", "You set none of the values yourself."),
+                 say("기본값: ", "Defaults: ") + ", ".join(usual) + "." if usual else say("기본값으로 넣은 조건은 없습니다.", "No default was used.")]
+        if fed:
+            lines.append(say("다른 값에서 계산한 조건: ", "Worked out from other values: ") + ", ".join(fed) + ".")
+        out.append("\n".join([*([skill.title_on("", state)] if len(jobs) > 1 else []), *lines]))
+    return ("\n\n".join(out), jobs[0].ref) if out else None
+
+
+_HOW = {"if": _if, "many": _many, "goal": _goal, "mine": _mine}
 
 __all__ = ["Frame", "answer", "frame", "mark"]
