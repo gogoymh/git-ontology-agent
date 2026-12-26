@@ -51,6 +51,7 @@ from .worktree import Worktree, WorktreeManager
 _log = log.get("agent")
 apart, brief, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "brief", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
 _DO_IT = lazy(r"(?:줘|주세요|줄래|주라|해라|하자|할래|주실래요|부탁[가-힣]*|바꿔|고쳐|줄여|늘려|빼|넣어)\W*$|^\W*(?:please |can you |could you |let['’]?s |just )?(?:make|set|change|tone|cut|lower|raise|reduce|increase|add|remove|drop|move|use|switch|keep|put|try|give|do|redo|fix|update|adjust|trim)\b|\bplease\W*$", re.IGNORECASE)
+_REVIVES = lazy(r"살려|취소\s?(?:취소|철회)|\b(?:bring .{0,30}back|revive|un-?cancel)\b", re.IGNORECASE)   # may be said of work no stop took away
 _HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
 butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
@@ -821,7 +822,7 @@ class Agent:
             text, shown = pasted.read(self, text)
             if shown is not None:  # a pasted text asks for nothing, and answers no question either
                 return shown
-            steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") else None
+            steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") or self.n and _REVIVES.search(text) else None
             if steered is not None:
                 return steered
             text = tails.cut(text)
@@ -1007,8 +1008,9 @@ class Agent:
         tasks = [t for t in self.open_tasks() if t.skill.settled]
         held = {ref: self._held(ref) for ref in ["main", *(t.branch for t in tasks)]}
         self._read_states = held   # the states of the refs asked about now, and no others
-        out = [inquiry.Job(t.skill, held[t.branch][1], t.branch) for t in tasks]
-        main, busy = held["main"][1], {j.skill.name for j in out}
+        main = held["main"][1]
+        out = [j for t in tasks for j in inquiry.running(t.skill, held[t.branch][1], t.branch, self.skills, main)]
+        busy = {j.skill.name for j in out}
         return out + [inquiry.Job(s, main, "main") for s in settled.jobs(self.skills, main) if s.name not in busy]
 
     def _inquire(self, text: str, n: int) -> Optional[List[Answer]]:
@@ -2993,6 +2995,8 @@ class Agent:
                        extra: Optional[Dict[str, str]] = None, quick: bool = False, brief: str = "") -> Answer:
         waiting.stop(self)
         source = f"{ref}@{self.repo.short(sha)}"
+        if extra and extra.get("Inquiry") and ("Worth" not in extra or extra.get("Of")) and any(t.skill.settled for t in self.open_tasks()):
+            text = inquiry.so_far(text, self._jobs(), ref, self.lang)
         if self._notices:
             brief = " ".join([brief, *self._notices]) if brief else ""
             text, self._notices = " ".join([text, *self._notices]), []

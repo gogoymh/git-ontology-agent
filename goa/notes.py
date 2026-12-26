@@ -5,7 +5,7 @@ so who said it and when is in Git and an undo or a restart finds it. No work fol
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import log
 from .inquiry import trailers
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("notes")
+MAX_BACK = 60   # how many answers are looked through for the last reply
 waiting = later("waiting")
 
 
@@ -89,13 +90,24 @@ def kept(state: State, prefix: str) -> List[Claim]:
     return [c for c in state if c.id.startswith(prefix) and "#" not in c.id and "@" not in c.id and c.status == CONFIRMED]
 
 
+def replies(a: "Agent", n: int = 1) -> List[Tuple[str, Dict[str, Any]]]:
+    """(commit, trailers) of the newest `n` replies to a message, the newest first. While work runs its steps are reported
+    in between, and its result; nobody said anything to get those, so the reply before them is still the last word."""
+    look = n
+    while True:
+        try:
+            rows = a.repo.log("answers", n=look)
+        except RuntimeError:
+            return []
+        out = [(sha, tr) for sha, body in rows for tr in [trailers(body)] if not tr.get("Step") and tr.get("Answer") != "final"]
+        if len(out) >= n or len(rows) < look or look >= MAX_BACK:
+            return out[:n]
+        look = min(MAX_BACK, max(8, look * 4))
+
+
 def last(a: "Agent") -> Dict[str, Any]:
-    """The trailers of the newest answer: a question it asked waits for the next message only."""
-    try:
-        rows = a.repo.log("answers", n=1)
-    except RuntimeError:
-        return {}
-    return trailers(rows[0][1]) if rows else {}
+    """The trailers of the newest reply: a question it asked waits for the next message only."""
+    return next((tr for _, tr in replies(a)), {})
 
 
 def request_of(cid_from: str) -> int:
@@ -103,4 +115,4 @@ def request_of(cid_from: str) -> int:
     return int(m.group()) if m else 0
 
 
-__all__ = ["keep", "kept", "last", "put", "request_of", "store", "tell"]
+__all__ = ["keep", "kept", "last", "put", "replies", "request_of", "store", "tell"]
