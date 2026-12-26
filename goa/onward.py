@@ -9,7 +9,7 @@ import re
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
 
-from . import earlier, explain, i18n, inquiry, log, measure, notes, plainsums, settled
+from . import earlier, explain, i18n, inquiry, log, measure, notes, offers, plainsums, settled
 from .ontology import CONFIRMED, Claim, State
 from .patterns import lazy
 from .specskill import SpecSkill
@@ -31,6 +31,7 @@ _FIT = lazy(r"(?:합계|총액|총합|전체 ?(?:금액|가격)?|견적(?:가)?|
 _STEPS = lazy(r"(?:첫|처음|최초)\s*(?P<k>\d{1,7})\s?(?:개|장|대|권|명|시간)(?:까지)?(?:는|은)?\s*(?:개당\s*)?(?P<a>[\d][\d,.]*\s?(?:만|천)?|만|천)\s?원?\s*(?:이고|이며|,|에|이야)?[\s,]*(?:그 ?다음(?:부터)?|나머지|이후|그 ?이상|초과분?)(?:는|은|부터는|부터)?\s*(?:개당\s*)?(?P<b>[\d][\d,.]*\s?(?:만\s?\d*\s?천?|천)?|만|천)\s?원?(?:이야|야|으로|로|입니다|이에요|에)?[가-힣 ]*\W*$"
               r"|\bfirst (?P<k2>\d{1,7})(?: units| pieces)? (?:are |cost |at |for )*[₩$]?(?P<a2>\d[\d,.]*)(?: won)?(?: each)?,? (?:and |then )*the (?:rest|others|remaining)(?: units| ones)? (?:are |cost |at |for )*[₩$]?(?P<b2>\d[\d,.]*)")
 _COPY = lazy(r"(?:하나|한 ?(?:개|부|장|건)|1 ?(?:개|부))\s*(?:더|추가)|복사|복제|똑같이\s*(?:하나|한)|같은 ?(?:걸로|조건으로) (?:하나|한)|\b(?:copy|duplicate|clone)\b|\b(?:another|one more)\b.{0,30}\b(?:but|with|same)\b")
+_LIKE_IT = lazy(r"똑같이|같은 ?(?:걸로|조건으로|내용으로)|그대로 ?복사|이거 ?복사|\b(?:the )?same (?:thing|one|again)\b|\bcopy (?:it|this|that)\b")
 _BOTH = lazy(r"^\W*(?:(?P<k>둘|두 ?개|셋|세 ?개|전부|모두|다)(?:이|를|을)?\s*(?:다\s*)?(?:합치|합하|더하|합쳐|합해)\S*\s*(?:총\s*)?(?:얼마|몇|합계)[가-힣 ]*|(?:how much (?:is it |are they )?|what (?:is|are) )(?P<en>both|all three|all)(?: of them)? (?:together|combined|in total)|(?:how much )?together)\W*$")
 _GIST = lazy(r"(?:지금까지|여태|이제까지|그동안|(?:전체|모든|전부) ?(?:작업|결과|한 ?(?:일|거|것)))(?![가-힣 ]*(?:계산식|수식|공식|표로))[가-힣 ]{0,14}(?:다|전부|모두|정리|요약|보여|알려)[가-힣 ]*\W*$|\b(?:show|list|sum up|summari[sz]e) (?:me )?(?:everything|all (?:the |my )?(?:work|results)|what (?:we|you)(?:['’]ve| have)? (?:done|did))\b")
 _RATE = lazy(r"(?P<what>이익률|마진율?|영업이익률|순이익률|profit margin|margin)(?:도|은|는|을|를|이)?\s*(?:도\s*)?(?:계산|구해|알려|얼마|몇|추가|보여|\?|too|as well|$)|\b(?:what is|what['’]s|calculate|add) the (?P<en>profit margin|margin)\b")
@@ -182,8 +183,8 @@ def _fit(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Ans
     """The unit price a total comes from. It is said, not stored: a lower price or a discount is the user's choice."""
     m = _FIT.search(t)
     got = _end(jobs) if m else None
-    if not m or got is None or not _bare(t, m) or re.search(r"몇|수량|개수|how many|quantity", t):
-        return None
+    if not m or got is None or not _bare(t, m) or re.search(r"몇|수량|개수|how many|quantity", t) or re.search(r"할인율?(?:이|을|은|는|로)\s*(?:얼마|몇|어느|어떻)|\bwhat discount\b|\bdiscount (?:would|do|should|to)\b", t):
+        return None   # a question of the discount itself is worked out backwards by `inquiry`
     job, state, c = got
     goal, price = plainsums.amount(m.group("n") or m.group("en")).value, _price(job, job.state)
     if price is None or not goal:
@@ -199,6 +200,7 @@ def _fit(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Ans
     off = next((state.get(i["id"]).value for i in job.skill.inputs if i["id"].partition("@")[0].endswith(".discount") and state.get(i["id"]) is not None), 0)
     cut = f"할인율로 맞추려면 {i18n.number(round(100 - (goal / c.value) * 100, 2))}%입니다. " if not off and goal < c.value else ""
     word = i18n.josa(price.label, "을/를")
+    offers.put(job.skill.name, job.ref, [(price.id, near)])
     return _tell(a, text, n, f"{word} {_money(state, near)}으로 하면 {c.label}이 {_money(state, makes or 0)}이 됩니다(목표 {_money(state, goal)}, 지금 {i18n.number(price.value)}). {cut}아직 바꾸지 않았습니다. ‘{word} {near}원으로 바꿔줘’라고 하면 바꿉니다.",
                  f"With a {price.label} of {_money(state, near)} the {c.label} is {_money(state, makes or 0)} (you want {_money(state, goal)}). Nothing was changed yet: say “change the {price.label} to {near}”.", job.ref)
 
@@ -233,9 +235,9 @@ def _correct(a: "Agent", text: str, n: int, job: "inquiry.Job", claims: List[Cla
 
 def _copied(a: "Agent", t: str, text: str, n: int, jobs: Any) -> Optional[List["Answer"]]:
     """"견적서 하나 더 만들어줘. 수량만 50개로": a piece of work of its own, begun from the conditions of the last one."""
-    if not _COPY.search(t) or re.search(r"[?？]", t) or not re.search(r"만들|복사|복제|작성|뽑|써 ?줘|\b(?:make|copy|duplicate|clone|create|write|another)\b", t):
+    if not _COPY.search(t) or re.search(r"[?？]", t) or not _LIKE_IT.search(t) and not re.search(r"만들|복사|복제|작성|뽑|써 ?줘|\b(?:make|copy|duplicate|clone|create|write|another)\b", t):
         return None
-    job = next((j for j in jobs if j.skill.owns(t) and j.ref == "main" and not hasattr(j.skill, "items") and "@" not in j.skill.name), None)
+    job = next((j for j in jobs if (j.skill.owns(t) or _LIKE_IT.search(t) and not any(s.owns(t) for s in a.skills if not s.fallback)) and j.ref == "main" and not hasattr(j.skill, "items") and "@" not in j.skill.name), None)
     if job is None:
         return None
     left = _COPY.sub(" ", t)

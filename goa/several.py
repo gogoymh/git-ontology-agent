@@ -8,7 +8,7 @@ import re
 from decimal import Decimal
 from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, log, settled, speech
+from . import i18n, inquiry, log, offers, settled, speech
 from .inquiry import Job, Reply, _Words
 from .ontology import DECISION, Claim, State
 from .patterns import lazy
@@ -163,6 +163,7 @@ def _rows(job: Job, base: State, cid: str, got: Spread, asked: Sequence[str], sa
     out = out or texts
     lines = []
     for v, trial in runs:
+        offers.put(skill.name, job.ref, [(cid, v)])
         row = [say.named(skill, trial, c, trial.get(c).value) for c in out if trial.get(c) is not None and trial.get(c).status == "confirmed"]
         lines.append(f"- {label} {say.value(skill, cid, v)}: " + " ".join([", ".join(row), *skill.waiting(trial)]).strip())
     if len(runs) > 1 and all(all(settled.same(runs[0][1].get(c), s.get(c)) for c in out) for _, s in runs):

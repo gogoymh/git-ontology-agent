@@ -97,6 +97,7 @@ def name_in(text: str, skill: Skill) -> str:
         m = w in text.lower() and re.match(rf"^\W*(?P<name>[^\s:：,.\d][^\s:：,.]{{0,20}}(?:\s[^\s:：,.]{{1,20}})?)(?:의|용)?\s+{re.escape(w)}(?:서|표)?(?:\s?(?:계산|작성))?\s*[:：]", text, re.IGNORECASE)
         if not m and w in text.lower() and w.isascii():
             m = re.match(rf"^\W*(?:(?:an?|the|new)\s)?{re.escape(w)}\s+for\s+(?P<name>[^\s:,.\d][^\s:,.]{{0,20}}(?:\s[^\s:,.]{{1,20}})?)\s*:", text, re.IGNORECASE)   # "Quote for Acme: 10 units"
+        m = m or re.match(r"^\W*(?P<name>[^\s:：,.\d][^\s:：,.]{0,20})용(?:으로|도|의)?\s+(?=[^:：]*(?:똑같이|하나 ?더|복사|같은))", text)   # "B사용으로 똑같이 하나 더"
         if m:
             name = m.group("name").strip()
             own = " ".join([*getattr(skill, "_mention_words", ()), *(str(v).lower() for v in skill.spec["title"].values())]) if isinstance(skill.spec.get("title"), dict) else ""
@@ -299,7 +300,7 @@ def total(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Seq
         orders = [inquiry._ORDINAL_KO.get(m["ko"] or "") or inquiry._ORDINAL_EN.get(re.sub(r"^the ", "", m["en"] or "")) or int(m["n"] or 0) for m in _WHICH.finditer(t)]
         chosen = [(o, all_[o - 1]) for o in orders if 1 <= o <= len(all_)] if len(orders) > 1 else list(enumerate(all_, 1))
         many = _ALL.search(t)
-        want = _COUNT.get((many.group("ko") or many.group("en") or "") if many else "")
+        want = 2 if _THE_TWO.match(t) else _COUNT.get((many.group("ko") or many.group("en") or "") if many else "")
         if want and len(orders) < 2:
             chosen = chosen[-want:]
         if len(chosen) < 2 or want and len(chosen) != want:
@@ -338,6 +339,9 @@ _VERSUS = lazy(r"비교|차이|나란히|둘 ?중|중에?서? ?(?:뭐|뭘|무엇
 _WHICH_ONE = lazy(r"(?:더|제일|가장) ?(?P<up>크|커|큰|비싸|비싼|높|많|나가)|(?:더 ?|제일 ?|가장 ?|(?:뭐가|어느 ?게|어디가) ?)(?P<down>작|싸|싼|저렴|낮|적)|\b(?P<en>bigger|larger|higher|more expensive|biggest|largest|highest|most expensive)\b|\b(?P<en2>cheaper|smaller|lower|cheapest|smallest|lowest)\b")
 
 
+_THE_TWO = lazy(r"^\W*(?:그럼\s*|그래서\s*)?(?:이\s*)?(?:둘|두 ?(?:개|건)|두 ?가지)(?:은|이|의|을|중에?)?\s*(?:서로\s*)?(?:금액\s*|총액\s*)?(?:차이|비교|얼마나)|^\W*(?:so )?(?:what(?:'s| is) )?the difference(?: between (?:the two|them|both))?\W*$|^\W*compare (?:the two|them|both)\b")
+
+
 def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: Sequence[Tuple[int, str, State, str]], lang: str) -> Optional[Tuple[str, str]]:
     """(answer, ref) to "두 견적 비교해줘" and "견적 두 개 중에 뭐가 더 커?": pieces of one kind of work side by side."""
     t = text.lower()
@@ -348,7 +352,9 @@ def compare(text: str, skills: Sequence[Skill], repo: Any, main: State, open_: S
     if not own and len(names) > 1 and _WHICH_ONE.search(t) and len(t) < 40:  # "어디가 더 싸?" of two quotes with a name
         began = {c.source_ref for x in names for c in [main.get(f"req.{_num(x.id)}")] if c is not None}
         own = [s for s in skills if STARTS + s.name in began and isinstance(s, SpecSkill)] if len(began) == 1 else []
-    if len(own) != 1 or settled.another(text, own[0]) or not (_ALL.search(t) or len(_WHICH.findall(t)) > 1 or re.search(r"견적들|끼리|둘 ?중", t) or _WHICH_ONE.search(t)):
+    if not own and _THE_TWO.match(t):   # "둘 차이는?": the kind of work there are two pieces of
+        own = [s for s in skills if isinstance(s, SpecSkill) and "@" not in s.name and not hasattr(s, "items") and len(pieces(repo, s, main)) > 1][:2]
+    if len(own) != 1 or settled.another(text, own[0]) or not (_THE_TWO.match(t) or _ALL.search(t) or len(_WHICH.findall(t)) > 1 or re.search(r"견적들|끼리|둘 ?중", t) or _WHICH_ONE.search(t)):
         return None
     skill, say = own[0], inquiry._Words(lang)
     all_ = pieces(repo, skill, main, [(n, b, s) for n, b, s, name in open_ if name == skill.name])

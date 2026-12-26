@@ -36,9 +36,10 @@ _EN_DOWN = lazy(r"\b(?:sold|sell|used(?: up)?|use|threw|throw|thrown|lost|lose|s
 _EN_UP = lazy(r"\b(?:add(?:ed)?|received|receive|got|get|bought|buy|restock(?:ed)?|arrived?|came(?: in)?|more|extra|another|raise[d]?|increase[d]?|up|plus|gained?|returned|put|give|gave|bump(?:ed)?|in)\b")
 _TO_KO = lazy(r"^\s?(?:으로|로)(?![가-힣])|^\s?까지")
 _TO_EN = lazy(r"\b(?:to|at|is|are|=)\s*(?:be\s+)?$")
+_PRICE = lazy(r"단가|가격|개당|\bprices?\b|\bunit cost\b")   # what moves is the price, whether 원 is said or not
 _LEFT = lazy(r"남|있(?:어|다|음|습)|\b(?:left|remain\w*|in stock)\b")
 _NOT = lazy(r"지 ?(?:않|안|말|마|못)|(?<![가-힣])(?:안|못) |\bnot\b|n['’]t\b|\bnever\b")
-_JOSA = r"(?:은|는|이|가|을|를|도|만|의|에|에서|에게|한테|이랑|랑|하고|과|와|꺼|쪽(?:은|에)?)?"
+_JOSA = r"(?:은|는|이|가|을|를|도|만|의|에만|에는|에|에서|에게|한테|이랑|랑|하고|과|와|꺼|쪽(?:은|에)?)?"
 _CUT_KO = lazy(r",(?!\d)|[;\n]|\.(?=\s|$)|(?<=고)\s|(?<=고요)\s|(?<=며)\s|(?<=는데)\s|(?<=면서)\s|(?<=해서)\s|\s그리고\s")
 _CUT_EN = lazy(r",(?!\d)|[;\n]|\.(?=\s|$)|\s(?:and then|and|then|but|plus)\s")
 _JOINED = lazy(rf"(?<=\d)(\s?{_COUNTS}?)(?:이랑|랑|하고|과|와)?\s(?=[^\d\x02,]{{0,3}}\x02|[^\s\d]{{1,12}}\s?\d)")
@@ -100,7 +101,7 @@ def _digits(t: str) -> str:
 def read(text: str, names: Sequence[str], money_list: bool = False) -> List[Move]:
     """The moves `text` says of the items called `names`; [] unless every clause of it is one."""
     t = " ".join(text.lower().split())
-    if not names or len(t) > MAX_CHARS or not re.search(rf"\d|전부|모두|몽땅|다 |반|{'|'.join(_WORDS)}|\b(?:an?|another|all|half|{'|'.join(_EN_WORDS)})\b", t) or _NOT.search(t):
+    if not names or len(t) > MAX_CHARS or not re.search(rf"\d|[십백천만]\s?원|전부|모두|몽땅|다 |반|{'|'.join(_WORDS)}|\b(?:an?|another|all|half|{'|'.join(_EN_WORDS)})\b", t) or _NOT.search(t):
         return []
     # "사과 3개 팔았어. 몇 개 남았어?": the answer to the change says it
     said = [s for s in re.split(r"(?<=[.!?？])\s+", t) if s.strip()]
@@ -149,7 +150,7 @@ def read(text: str, names: Sequence[str], money_list: bool = False) -> List[Move
         name = marks[k] if found else -1
         k += found
         called = _LEADS.sub("", " " + before).strip() if name < 0 else ""
-        out.append((name, arith.amount(m.group("n")), way, bool(re.match(r"원|won|krw", m.group("unit") or "") or re.search(r"[₩$]|[천만억]$", part[m.start():m.end("n")])), called or part.strip()))
+        out.append((name, arith.amount(m.group("n")), way, bool(_PRICE.search(part) or re.match(r"원|won|krw", m.group("unit") or "") or re.search(r"[₩$]|[천만억]$", part[m.start():m.end("n")])), called or part.strip()))
     ways = [w for _, _, w, _, _ in out]
     for i, w in enumerate(ways):   # "짜장 한 표, 짬뽕 두 표 더": the word at the end is said of both, "sold 3 apples, 2 pears" the one before
         if w is None:

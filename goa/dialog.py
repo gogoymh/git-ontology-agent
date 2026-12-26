@@ -12,7 +12,7 @@ from . import calculator, derive, earlier, facts, finished, heard, history, i18n
 from .intake import Message, whole
 from .ontology import CONFIRMED, PROGRESS, REQUEST, Claim, State
 from .skills import TripSkill
-from .patterns import later
+from .patterns import later, lazy
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, everyday, handover, instant, loans, onward, plainsums, several, stats = map(later, (
-    "across", "everyday", "handover", "instant", "loans", "onward", "plainsums", "several", "stats"))
+across, adopt, beside, chain, daily, everyday, handover, instant, loans, onward, plainsums, rewind, several, stats = map(later, (
+    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats"))
 
 
 _tell = notes.tell
@@ -60,7 +60,7 @@ def _would_change(a: "Agent", text: str) -> bool:
 
 def forbidden(a: "Agent", text: str) -> Tuple[str, Optional[List["Answer"]]]:
     """(what is left to read, None), or the message with the answer to one that only forbids, or can mean both."""
-    if len(text) > 400:
+    if len(text) > 400 or a.n and rewind.keeps_whole(text):   # what is kept there is said beside what goes back
         return text, None
     text, told = heard.without(text)
     if told:
@@ -139,13 +139,22 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     """What is read the same way with or without a model: the value asked for, limits, finished work, and facts."""
     if len(text) > 2000:
         return None
+    got = adopt.answer(a, text, n) if n > 1 and len(text) <= 60 else None
+    if got is not None:
+        return got
     if smalltalk.only_thanks(text):
         return _tell(a, text, n, *smalltalk.answer(text, a.skills, a._jobs, a.lang))  # type: ignore[misc]
+    got = rewind.change(a, text, n) or rewind.ask(a, text, n) if n > 1 else None
+    if got is not None:
+        return got
     for read in (language.answer, places.answer, heard.answer, finished.given_value, rules.answer, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:
             return got
     return None if a.offline else facts.answer(a, text, n)
+
+
+_HEADED = lazy(r"\W*(?!which|what)[^\d:：?？]{1,30}[:：]\s", re.IGNORECASE)   # "견적서: ..." begins work: no sum has a heading
 
 
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
@@ -154,6 +163,12 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     talk = smalltalk.answer(text, a.skills, a._jobs, a.lang) if a.llm.offline else None   # a model talks for itself
     if talk is not None:
         return _tell(a, text, n, *talk)
+    got = chain.answer(a, text, n) if n > 1 else None
+    if got is not None:
+        return got
+    said = None if _HEADED.match(text) else daily.answer(text, a.lang)
+    if said is not None:
+        return chain.tell(a, text, n, said)
     got = (across.answer(a, text, n) or handover.answer(a, text, n)) if a._jobs() else None
     if got is not None:
         return got
@@ -163,7 +178,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = removal.answer(a, text, n) or removal.undo(a, text, n)
     if got is not None:
         return got
-    got = onward.answer(a, text, n) if a._jobs() else None
+    got = beside.answer(a, text, n) or onward.answer(a, text, n) if a._jobs() else None
     if got is not None:
         return got
     got = rounding.answer(a, text, n) or derive.tax(a, text, n) or (loans.answer(a, text, n) if a._jobs() else None) or derive.answer(a, text, n)
@@ -174,7 +189,7 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         return got
     said = listask.once(text, a.lang)
     if said:
-        return _tell(a, text, n, "sum", said)
+        return chain.tell(a, text, n, said)
     if history.times_asked(text):
         return _back_times(a, text, n, history.times_asked(text))
     if history.first_asked(text):
@@ -210,11 +225,18 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     said = calculator.answer(text, a.lang) or stats.answer(text, a.lang) or everyday.answer(text, a.lang) or instant.answer(text, a.lang) or (
         None if ":" in text and settled.owners(a.skills, text) else plainsums.answer(text, a.lang))   # "견적서: ..." begins work
     if said is not None:
-        return _tell(a, text, n, "sum", said)
+        return chain.tell(a, text, n, said)
     found = tables.derived(text, jobs, a.lang)
     if found is not None:
         return _tell(a, text, n, found.kind, found.text, found.ref)
     return facts.answer(a, text, n) or removal.missing(a, text, n)
+
+
+_TO = lazy(r"\d\s?(?:천만|백만|십만|만|천|억)?\s?[가-힣%]{0,3}?(?:으로|로)(?: ?(?:해|부탁)[가-힣 ]*)?\W*$")   # "B사 견적 수량을 50개로"
+
+
+def _changes(t: str) -> bool:
+    return bool(settled.CHANGE.search(t) or _TO.search(t) and "?" not in t)
 
 
 def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List["Answer"]]:
@@ -223,14 +245,14 @@ def _earlier_piece(a: "Agent", text: str, n: int, main: State) -> Optional[List[
     if p is None:
         return None
     named = earlier.named_pieces(text, a.skills, a.repo, main, _open_pieces(a))
-    if named and p.job.ref and not (settled.CHANGE.search(text.lower()) and not speech.supposes(text.lower())):
+    if named and p.job.ref and not (_changes(text.lower()) and not speech.supposes(text.lower())):
         got = _of_named(a, text, n, p, named[-1][3])
         if got is not None:
             return got
     t = (p.text if p.job.ref else text).lower()  # without a piece to point at, `text` only says how many there are
     say = inquiry._Words(a.lang)
     title = p.job.skill.title_on("", main)
-    change = bool(settled.CHANGE.search(t)) and not speech.supposes(t)
+    change = _changes(t) and not speech.supposes(t)
     if not p.job.ref:
         if not change and not any(x.skill.name == p.job.skill.name for x in a.open_tasks()):
             return None  # `inquiry` says how many there are

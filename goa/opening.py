@@ -80,7 +80,7 @@ def opens(text: str, skill: Any) -> bool:
     if skill.fallback or not isinstance(skill, (CalendarSkill, TripSkill, SpecSkill)):
         return True
     if isinstance(skill, CalendarSkill):  # "월요일 회의 때", "I'm tired of the meetings"
-        if re.search(r"뜻|의미|개념|정의|\bmean(?:s|ing)?\b|\bdefin|\bwhat (?:is|are) (?:an? )?meetings?\b", t) or re.search(r"회의 ?때|어땠|요약|\b(?:how was|summar\w+)\b", t):
+        if re.search(r"뜻|의미|개념|정의|\bmean(?:s|ing)?\b|\bdefin|\bwhat (?:is|are) (?:an? )?meetings?\b", t) or re.search(r"회의 ?때|(?:회의|미팅) ?준비|\bprepar\w+ (?:for )?(?:the |a |my )?meeting|어땠|요약|\b(?:how was|summar\w+)\b", t):
             return False
         return bool(_MEETING.search(t) or "?" in t or "？" in t) or not _TOLD.search(t) and bool(_ASKED_KO.search(t) or _ASKED_EN.search(t) or re.search(r"취소|\b(?:cancel|tomorrow)\b|내일", t))
     if _headed(skill, t):

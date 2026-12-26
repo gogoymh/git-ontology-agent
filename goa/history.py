@@ -18,7 +18,7 @@ _log = log.get("history")
 
 _REDO = lazy(r"(?:다시|도로|재)\s?(?:적용|실행|반영)(?:해|하자|할게|시켜)|(?:되돌린|취소한|물린) ?(?:거|것|걸)(?:를|을)?\s*(?:다시|취소|도로|되돌려)|되돌리기 ?(?:를 )?취소|다시 ?(?:원래|바꾼 ?값)[가-힣]*로 ?(?:해|돌려)"
                    r"|^\W*(?:please )?(?:redo|re-?apply|apply (?:it|that|them) again|do (?:it|that) again|put (?:it|that) back again|undo (?:the|that|your) undo)\b")
-_FIRST = lazy(r"(?:맨 ?)?(?:처음|최초|첫|초기) ?(?:상태|값|거|것|걸|조건|버전)?(?:들)?(?:으로|로|대로)\s*(?:다시 )?(?:되돌려|되돌리자|돌려|돌아가|복구|초기화|해 ?줘|바꿔|가자)"
+_FIRST = lazy(r"(?:맨 ?)?(?:처음|최초|첫|초기) ?(?:상태|값|거|것|걸|조건|버전|[가-힣]{2,5}(?=(?:으로|로)\s*(?:다시 )?(?:되돌|돌아|돌려|복구)))?(?:들)?(?:으로|로|대로)\s*(?:다시 )?(?:되돌려|되돌리자|돌려|돌아가|복구|초기화|해 ?줘|바꿔|가자)"
                     r"|(?:모두|전부|다|싹) ?(?:되돌려|원래대로|초기화)|초기화 ?(?:해|하자)|\b(?:back|return|revert|reset|restore)\b.*\b(?:first|original|initial|start|beginning)\b|\breset (?:it|everything|all)\b|\bundo (?:everything|all)\b")
 _NOT = lazy(r"지 ?마|면|\bdon['’]?t\b|\bdo not\b|\bif\b|[?？]\s*$|할 ?수|\bhow\b")
 
@@ -57,6 +57,18 @@ class Redo(NamedTuple):
     branch: str
     skill: Skill
     values: List[Tuple[str, Optional[Claim]]]   # (claim id, what it held before the undo; None: nothing)
+
+
+def rows(repo: Any, open_: Sequence[Tuple[str, str, Skill]]) -> List[Tuple[str, int, str, Dict[str, str]]]:
+    """(branch, request number, commit, trailers) of every commit of a request, the newest branch and commit first."""
+    out = []
+    for branch, base, _ in open_:
+        out += [(branch, sha, trailers(body)) for sha, body in repo.log(f"{base}..refs/heads/{branch}", n=MAX_COMMITS)]
+    for sha, parent in repo.first_parents("main", MAX_COMMITS):
+        second = [p for p in repo.parents(sha) if p != parent]
+        if parent and second:
+            out += [(sha, c, trailers(body)) for c, body in repo.log(f"{parent}..{second[0]}", n=MAX_COMMITS)]
+    return [(branch, inquiry._num(tr["Request"].split(",")[-1].strip()), sha, tr) for branch, sha, tr in out if tr.get("Request")]
 
 
 def _commits(repo: Any, open_: Sequence[Tuple[str, str, Skill]]) -> List[Tuple[int, str, Dict[str, str], str]]:

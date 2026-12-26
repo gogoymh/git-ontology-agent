@@ -191,9 +191,12 @@ def _words(a: "Agent", t: str, say: Any) -> Any:
     return say(f"{c.label or cid} {i18n.josa(i18n.number(c.value), '을/를')} 말로 쓰면 ‘{words}’입니다.", f"The {c.label or cid}, {i18n.number(c.value)}, in words: {words}."), job.ref
 
 
+_OVER = lazy(r"(?<!처음)(?<!전)(?<!이전)(?<!아까)(?<!원래)(?<!지금)보다|\bthan (?!before|at first|now|the start|originally)")   # one value over another, not over its own past
+
+
 def _moved(a: "Agent", t: str, say: Any) -> Any:
     m = _MOVED.search(t)
-    if not m or _NO_MOVE.search(t) or settled.CHANGE.search(re.sub(r"(?:바꾸|바뀌|고치|수정하|변경하|올리|내리|늘리|줄이)기 ?전|(?:올|내|늘|줄)[가-힣]*|바뀌|\b(?:changed?|increased?|decreased?|raised?|dropped)\b", " ", t)):
+    if not m or _NO_MOVE.search(t) or _OVER.search(t) or settled.CHANGE.search(re.sub(r"(?:바꾸|바뀌|고치|수정하|변경하|올리|내리|늘리|줄이)기 ?전|(?:올|내|늘|줄)[가-힣]*|바뀌|\b(?:changed?|increased?|decreased?|raised?|dropped)\b", " ", t)):
         return None
     hit = _one(a, t)
     if hit is None:

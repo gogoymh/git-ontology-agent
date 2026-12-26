@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import explain, i18n, links, lists, log, relative, rules, seek, settled, speech
+from . import explain, i18n, links, lists, log, offers, relative, rules, seek, settled, speech
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
@@ -337,6 +337,7 @@ def suppose(t: str, job: Job, claims: List[Claim], refused: List[str], say: _Wor
         same = ", ".join(say.named(skill, base, c.id, c.value) for c in claims)
         return " ".join([say(f"지금 값이 이미 {same}입니다.", f"That is what it is now: {same}."), *refused])
     trial = _suppose(skill, base, claims)
+    offers.put(skill.name, job.ref, [(c.id, c.value) for c in claims])
     now, then = _results(skill, base), _results(skill, trial)
     moved = [c for c in then if not same_value(now.get(c), then[c])]
     beyond = []   # what the work that leans on this one comes to
@@ -618,6 +619,7 @@ def _bound(curve: "seek.Curve", label: str, name: str, goal: Any, up: bool, say:
     first_bad = bad
     good, bad = curve.edge(good, bad, lambda v: v is not None and (v >= goal if up else v <= goal))
     _log.info("limit of %s for %s %s %s: %s after %d computations", cid, curve.out, ">=" if up else "<=", goal, at(good), len(seen))
+    offers.put(skill.name, "", [(cid, at(good))])
     most = first_bad > good
     next_value = result(bad)
     text = say(f"{i18n.josa(name, '이/가')} {i18n.josa(bound, '이/가')} 되는 {label}의 {'최댓값' if most else '최솟값'}은 {show(good)}입니다. 이때 {i18n.josa(name, '은/는')} {i18n.number(seen[good])}",
@@ -638,6 +640,8 @@ def _exactly(skill: SpecSkill, base: State, cid: str, out: str, goal: Any, say: 
     spans, near = curve.equal(goal)
     show = lambda k: say.value(skill, cid, curve.at(k))  # noqa: E731
     shown, kept = say.exact(skill, out, goal), say("저장된 값은 그대로입니다.", "Nothing stored was changed.")
+    for k in [a for a, _ in spans[:MAX_ROWS]] or ([near] if near is not None else []):
+        offers.put(skill.name, "", [(cid, curve.at(k))])
     if spans:
         rows = [show(a) if a == b else say(f"{show(a)}부터 {show(b)}까지", f"{show(a)} to {show(b)}") for a, b in spans[:MAX_ROWS]]
         more = say(f" 등 {len(spans)}가지", f" and {len(spans) - MAX_ROWS} more") if len(spans) > MAX_ROWS else ""
@@ -795,7 +799,7 @@ def _pieces(repo: Repo, skill: Skill) -> List[Piece]:
             continue
         request = opened[1].get("Request", "")
         c = repo.read_state(sha).get(request)
-        if c is not None and skill.owns(reading(str(c.value or ""))):
+        if c is not None and (c.source_ref == "starts:" + skill.name if c.source_ref.startswith("starts:") else skill.owns(reading(str(c.value or "")))):
             starts.append((request, parent or sha))
     ends = [parent for _, parent in starts[1:]] + ["main"]
     gone = {c.id for c in repo.read_state("main").of(REQUEST) if c.source_ref.startswith("deleted:")}   # see goa.removal

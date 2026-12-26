@@ -25,14 +25,14 @@ from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVA
 from .specskill import EXTRA, SpecSkill
 
 _log = log.get("lists")
-compare = later("compare")
+compare, terms = later("compare"), later("terms")
 
 QUOTE, SPENT, SPLIT, PLAN, TABLE = "quote", "spent", "split", "plan", "table"
 MAX_ITEMS = 40
 MAX_DAYS = 3650
 _NAME = lazy(r"list\d+$")
 _CLAIM = lazy(r"(list\d+)\.[a-z]+\d*$")
-_RESULT = lazy(r"list\d+\.[sberk]\d+$")   # what is computed for one item, or one category
+_RESULT = lazy(r"list\d+\.[sberkn]\d+$")   # what is computed for one item, or one category
 _ISO = lazy(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 
 
@@ -168,11 +168,16 @@ class ListSkill(SpecSkill):
         got = {i: self._from.get(f"{self._prefix}c{i}") for i, _ in self.items}
         return {i: str(c.value) for i, c in got.items() if c is not None and c.value}
 
+    def _has_terms(self, state: State) -> bool:
+        """Whether an item of the quote has a discount or another term of its own (see goa.terms)."""
+        return self.kind == QUOTE and any(cid.startswith((self._prefix + "cut", self._prefix + "novat", self._prefix + "free")) and "#" not in cid for cid in state.claims)
+
     def _shape(self, state: State) -> List[str]:
         p, held = self._prefix, state.claims
         return [f for i, _ in self.items for f in "quadgwpoy" if f"{p}{f}{i}" in held] + [
             f"{c.id}={c.value}" for cid, c in held.items() if cid.startswith(p) and (
-                cid.startswith(p + "c") and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (stages.shape(state, self._prefix, self.items) if self.kind == PLAN else [])
+                cid.startswith(p + "c") and "#" not in cid or re.search(r"\.got\d+$", cid) or cid == p + "budget" and c.status != SUPERSEDED)] + (
+                stages.shape(state, self._prefix, self.items) if self.kind == PLAN else terms.shape(state, self._prefix, self.items) if self._has_terms(state) else [])
 
     def _spec(self, state: State) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         p, kind = self._prefix, self.kind
@@ -215,6 +220,7 @@ class ListSkill(SpecSkill):
                 parts_of.append(make(f"s{i}", {k: f"{name} {w}" for k, w in _FIELD["s"].items()}, [q, u], {"round": {"mul": [_ref(q), _ref(u)]}}))
             else:
                 parts_of.append(ask("a", i, name, max=10 ** 12, **({"min": -10 ** 12} if refund(name) else {})))
+        said, bare = self._terms(state, inputs, make, parts_of) if self._has_terms(state) else ([], [])
         whole = {"sum": [_ref(x) for x in parts_of]}
         if kind == SPLIT:
             total = make("total", _t("total", "합계"), parts_of, whole)
@@ -228,16 +234,48 @@ class ListSkill(SpecSkill):
             total = make("sum", _t("subtotal", "소계 합"), parts_of, whole)
             off = make("off", _t("discount amount", "할인액"), [total, p + "discount"], {"round": {"div": [{"mul": [_ref(total), _ref(p + "discount")]}, 100]}})
             net = make("net", _t("net amount", "공급가액"), [total, off], {"sub": [_ref(total), _ref(off)]})
-            tax = make("tax", _t("tax amount", "세액"), [net, p + "vat"], {"round": {"div": [{"mul": [_ref(net), _ref(p + "vat")]}, 100]}})
+            taxed: Any = _ref(net)
+            if bare:   # the discount of the whole quote takes its part of what bears no VAT too
+                taxed = {"sub": [taxed, {"round": {"div": [{"mul": [{"sum": [_ref(x) for x in bare]}, {"sub": [100, _ref(p + "discount")]}]}, 100]}}]}
+            tax = make("tax", _t("tax amount", "세액"), [net, p + "vat", *([*bare, p + "discount", *(x for x, _, _ in said if ".novat" in x)] if bare else [])], {"round": {"div": [{"mul": [taxed, _ref(p + "vat")]}, 100]}})
             make("total", _t("grand total", "합계 금액"), [net, tax], {"sum": [_ref(net), _ref(tax)]})
-            make("summary", _t("quote summary", "견적 요약"), [net, p + "total"],
-                 {"format": _t("₩{net} before VAT, ₩{total} with VAT", "공급가액 ₩{net}, 부가세 포함 ₩{total}"), "args": {"net": _ref(net), "total": _ref(p + "total")}}, DECISION)
+            args = {"net": _ref(net), "total": _ref(p + "total"), **{f"t{k}": _ref(x) for k, (x, _, _) in enumerate(said)}}
+            told = {lang: " (" + ", ".join(w[lang].replace("{}", f"{{t{k}}}") for k, (_, _, w) in enumerate(said)) + ")" if said else "" for lang in ("en", "ko")}
+            make("summary", _t("quote summary", "견적 요약"), [net, p + "total", *(x for x, _, _ in said)],
+                 {"format": _t("₩{net} before VAT, ₩{total} with VAT" + told["en"], "공급가액 ₩{net}, 부가세 포함 ₩{total}" + told["ko"]), "args": args}, DECISION)
         else:
             make("total", _t("total", "총액" if kind == TABLE else "합계"), parts_of, whole, DECISION)
         if kind == SPENT:
             self._of_budget(state, inputs, make)
         self._sums(state, make)
         return inputs, claims
+
+    def _terms(self, state: State, inputs: List[Dict[str, Any]], make: Any, parts_of: List[str]) -> Tuple[List[Tuple[str, int, Dict[str, str]]], List[str]]:
+        """What each item costs under its own terms goes into `parts_of`; the terms, for the summary, and the costs without VAT."""
+        p = self._prefix
+        said: List[Tuple[str, int, Dict[str, str]]] = []
+        bare: List[str] = []
+        for k, (i, name) in enumerate(self.items):
+            shown, cost, deps = name.replace("{", "").replace("}", ""), _ref(parts_of[k]), [parts_of[k]]
+            if terms.held(state, p, "free", i) is not None and state.get(f"{p}u{i}") is not None:
+                free = f"{p}free{i}"
+                inputs.append({"id": free, "type": ASSUMPTION, "label": terms.names("free", i, self.items), "parse": "number", "keywords": [w.lower() for w in terms.names("free", i, self.items).values()], "min": 0, "max": 10 ** 9})
+                cost = {"mul": [{"max": [0, {"sub": [_ref(f"{p}q{i}"), _ref(free)]}]}, _ref(f"{p}u{i}")]}
+                deps = [f"{p}q{i}", f"{p}u{i}", free]
+                said.append((free, i, _t(f"{shown}: {{}} free", f"{shown} {{}}개 무료")))
+            if terms.held(state, p, "cut", i) is not None:
+                cut = f"{p}cut{i}"
+                inputs.append({"id": cut, "type": ASSUMPTION, "label": terms.names("cut", i, self.items), "parse": "number", "unit": "%", "keywords": [w.lower() for w in (*terms.names("cut", i, self.items).values(), f"{name} 할인")], "min": 0, "max": 100})
+                cost, deps = {"round": {"div": [{"mul": [cost, {"sub": [100, _ref(cut)]}]}, 100]}}, [*deps, cut]
+                said.append((cut, i, _t(f"{shown}: {{}}% off", f"{shown} {{}}% 할인")))
+            if len(deps) > 1:
+                parts_of[k] = make(f"n{i}", _t(f"{name} after its terms", f"{name} 조건 반영 금액"), deps, cost)
+            if terms.held(state, p, "novat", i) is not None:
+                free_of = f"{p}novat{i}"
+                inputs.append({"id": free_of, "type": CONSTRAINT, "label": terms.names("novat", i, self.items), "parse": "choice", "options": [*terms.EXEMPT.values()]})
+                bare.append(parts_of[k])
+                said.append((free_of, i, _t(f"{shown}: {{}}", f"{shown} {{}}")))
+        return said, bare
 
     def _of_budget(self, state: State, inputs: List[Dict[str, Any]], make: Any) -> None:
         """What is left of the budget the user gave the list."""
@@ -256,6 +294,9 @@ class ListSkill(SpecSkill):
         if self.kind == listkinds.RECIPE:
             inputs.append({"id": p + "serves", "type": ASSUMPTION, "label": _t("servings", "인분"), "parse": "number", "keywords": ["servings", "serves", "인분"], "min": 0.5, "max": 10000})
             values["serves"] = [p + "serves"]
+        if self.kind == listkinds.PAY:
+            inputs.append({"id": p + "tax", "type": ASSUMPTION, "label": _t("income tax rate (%)", "소득세율(%)"), "parse": "number", "unit": "%", "keywords": ["tax", "세율"], "min": 0, "max": 100})
+            values["tax"] = [p + "tax"]
         self.criteria = []
         crit = state.get(p + "crit")
         if crit is not None:
@@ -774,6 +815,9 @@ def _read_kind(head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     return next((r for r in (_of_kind_read(k, head, body, known) for k in kinds[:3]) if r is not None), None)
 
 
+_PART_OF_PAY = lazy(r"수당|기본급|상여|보너스|공제|세금|식대|연장|야근|시급|주휴|퇴직|월급|급여|연봉|근속|성과급|교통비|\b(?:pay|bonus|tax|overtime|allowance|hours?|hourly|deduction|base|gross|net|rate)\b", re.IGNORECASE)
+
+
 def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     parts = [p.strip() for p in _PART.split(body) if p and p.strip()]
     if kind == listkinds.CARD:
@@ -797,6 +841,8 @@ def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Opti
         return None  # minutes and kilometres make no sum; a list with prices is one of what was spent
     if len(items) < KINDS[kind].least or len(unread) >= len(items) or any(x.name.lower() == k.lower() for x in items for k in known):
         return None
+    if kind == listkinds.PAY and any(x.a is None or x.a < 100000 or _PART_OF_PAY.search(x.name) for x in items):
+        return None  # hours, a rate or an allowance: one payslip
     if kind == listkinds.LEDGER and not any(listkinds.income(x.name) for x in items):
         return None  # a list of what was spent
     return Read(kind, items, {}, unread, base=listkinds.serves(head) if kind == listkinds.RECIPE else None)
@@ -822,6 +868,8 @@ def claims_for(r: Read, name: str, req: str, lang: str) -> List[Claim]:
     if r.kind == listkinds.RECIPE:
         out.append(Claim(name + ".base", CONSTRAINT, r.base or 1, req, label="기준 인분" if ko else "servings it is written for"))
         out.append(Claim(name + ".serves", ASSUMPTION, r.base or 1, req, label="인분" if ko else "servings", source_ref="" if r.base else "default"))
+    if r.kind == listkinds.PAY:
+        out.append(Claim(name + ".tax", ASSUMPTION, 3, req, label="소득세율(%)" if ko else "income tax rate (%)", source_ref="default"))
     if r.kind == QUOTE:
         for key, default, label in (("discount", 0, _t("discount", "할인율")), ("vat", 10, _t("VAT", "부가세율"))):
             out.append(Claim(f"{name}.{key}", ASSUMPTION, r.options.get(key, default), req, label=label["ko" if ko else "en"], source_ref="" if key in r.options else "default"))

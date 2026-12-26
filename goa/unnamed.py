@@ -6,7 +6,7 @@ A message is a list only when all of it is two items or more; anything else is l
 from __future__ import annotations
 
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from . import arith, listkinds, lists, numerals
 from .lists import Item, Read
@@ -32,6 +32,18 @@ def _common(names: List[str]) -> List[str]:
     """Names without the last word all of them have: "A팀 매출", "B팀 매출"."""
     ends = {n.split()[-1].lower() for n in names}
     return [n.rsplit(None, 1)[0] for n in names] if len(ends) == 1 and all(len(n.split()) > 1 for n in names) else names
+
+
+_PERIOD = lazy(r"^(?:\d{1,4}\s?(?:월|년|분기|주차|주|일|차)|[월화수목금토일]요일|q\d|jan\w*|feb\w*|mar\w*|apr\w*|may|june?|july?|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)$", re.IGNORECASE)
+
+
+def _periods(names: List[str]) -> Tuple[List[str], str]:
+    """"1월 매출, 2월, 3월" and "매출 1월, 2월, 3월": the periods alone, and what every one of them is an amount of."""
+    if len(names) > 1 and all(_PERIOD.match(n) for n in names[1:]):
+        for period, what in ((names[0].partition(" ")[0], names[0].partition(" ")[2]), (names[0].rpartition(" ")[2], names[0].rpartition(" ")[0])):
+            if what and _PERIOD.match(period):
+                return [period, *names[1:]], what
+    return names, ""
 
 
 def read(text: str) -> Optional[Read]:
@@ -69,6 +81,8 @@ def _items(t: str) -> Optional[Read]:
         items = [lists.item(p, lists.SPENT) for p in parts]
         return _list(lists.SPENT, [x for x in items if x is not None]) if all(x is not None and not x.unclear for x in items) else None
     names = [x.group("name").strip() for x in rows if x]
+    if not head:
+        names, head = _periods(names)
     short = _common(names)
     spent = _SPENT_HEAD.search(head) if head else short == names
     return _list(lists.SPENT if spent else lists.TABLE, [Item(n, a=listkinds.number(re.search(arith.AMOUNT, x.group("money"), re.IGNORECASE).group())) for n, x in zip(short, rows) if x], head)  # type: ignore[union-attr]

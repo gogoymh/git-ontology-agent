@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import functools
 import re
+import threading
 from fractions import Fraction
 from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
@@ -57,7 +58,17 @@ def _won(text: str) -> Tuple[str, str]:
     return "", ""
 
 
+_kept = threading.local()
+
+
+def last_value() -> Optional[Fraction]:
+    """The exact value of the sum this thread answered last, once; an answer shows two decimals of it."""
+    value, _kept.value = getattr(_kept, "value", None), None
+    return value
+
+
 def _result(t: str, value: Fraction, how_ko: str = "", how_en: str = "") -> Answer:
+    _kept.value = value
     ko, en = _won(t)
     tail_ko = f" {how_ko}" if how_ko else ""
     tail_en = f" {how_en}" if how_en else ""
@@ -359,6 +370,7 @@ def answer(text: str, lang: str, readers: Optional[List[Callable[[str], Optional
     if not t or len(text) > MAX_CHARS or not _re(r"\d|오늘|내일|모레|어제|다음 ?주|이번 ?주|지난 ?주|[다이]음 ?달|번 ?달|까지|언제|요일|roman|로마|아라비아|몇 ?시|now|today|tomorrow|next|this|last|until|till|when").search(t):
         return None
     ko = i18n.template_lang(lang) == "ko"
+    _kept.value = None
     asked = t + ("?" if _re(r"[?？]").search(text) else "")
     for read in readers or _READERS:
         try:

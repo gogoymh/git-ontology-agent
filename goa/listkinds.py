@@ -25,6 +25,7 @@ from .specskill import EXTRA
 compare = later("compare")
 SCORE, STOCK, VOTE, LEDGER, GPA, WEIGHTED, FLOW, CARD = "score", "stock", "vote", "ledger", "gpa", "weighted", "flow", "card"
 SHOPPING, SERIES, MEALS, WORKOUT, COMPARE = "shopping", "series", "meals", "workout", "compare"
+PAY = "pay"
 RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES = "recipe", "portfolio", "subscriptions", "risk", "agenda", "roster", "goal", "cost", "sizes"
 _INCOME = lazy(r"수입|월급|급여|봉급|보너스|상여|용돈|이자 ?소득|매출|환급|연금|\b(?:income|salary|wages?|pay|paycheck|bonus|revenue|pension|refund)\b", re.IGNORECASE)
 
@@ -208,6 +209,17 @@ def _goals(b: Build) -> None:
     b.make("summary", _t("progress", "달성 현황"), done, {"format": "{rows}", "args": {"rows": _rows(b, done, ["%"] * len(done))}}, DECISION)
 
 
+def _payroll(b: Build) -> None:
+    """The same sums as a payslip with no overtime, for each person of the list."""
+    a, tax = b.values["a"], b.values["tax"][0]
+    done = [b.make(f"n{i}", _in(_t("net pay", "실수령액"), name), [x, tax], {"sub": [_ref(x), {"round": {"div": [{"mul": [_ref(x), _ref(tax)]}, 100]}}]})
+            for (i, name), x in zip(b.items, a)]
+    total = b.make("total", _t("payroll total", "총 인건비"), a, _sum(a))
+    net = b.make("net", _t("net pay in all", "실수령액 합계"), done, _sum(done))
+    b.make("summary", _t("payroll", "급여 명세"), [total, net, *done], {"format": _t("{total} before tax, {net} after it: {rows}", "세전 합계 {total}, 실수령 합계 {net}: {rows}"),
+                                                                     "args": {"total": _ref(total), "net": _ref(net), "rows": _rows(b, done)}}, DECISION)
+
+
 def _costs(b: Build) -> None:
     b.make("total", _t("total cost", "원가 합계"), b.values["a"], _sum(b.values["a"]), DECISION)
 
@@ -277,6 +289,7 @@ KINDS: Dict[str, Kind] = {
     AGENDA: Kind(_t("agenda", "회의 안건"), ["안건", "agenda"], lazy(r"안건|회의 ?순서|식순|\bagenda\b"), "a", {"a": _t("minutes", "시간")}, _t(" min", "분"), 0, _agenda),
     ROSTER: Kind(_t("roster", "근무표"), ["근무표", "당번표", "당번", "roster"], lazy(r"근무 ?(?:표|일정)|당번|당직|교대 ?표|\b(?:roster|rota|shifts?)\b"), "p", {"p": _t("person", "담당")}, _NONE, 0, _roster),
     GOAL: Kind(_t("goals", "목표"), ["목표 목록", "달성률", "goals"], lazy(r"^\W*(?:[가-힣]+ )?목표(?: ?(?:목록|현황|관리))?\s*$|\b(?:goals|targets|okrs?)\s*$"), "ga", {"g": _t("target", "목표"), "a": _t("now", "현재")}, _t("%", "%"), 0, _goals, ranked=True, each=True, least=1),
+    PAY: Kind(_t("payroll", "직원 급여"), ["직원 급여", "인건비", "payroll list"], lazy(r"급여|월급|인건비|급료|\bpayroll\b|\bpayslips\b|\bsalaries\b|\bwages\b"), "a", {"a": _t("base pay", "기본급")}, _NONE, 0, _payroll),
     COST: Kind(_t("cost sheet", "원가표"), ["원가표", "원가", "cost sheet"], lazy(r"원가 ?(?:표|목록|구성|내역)|\bcost (?:sheet|breakdown)\b"), "a", {"a": _t("cost", "비용")}, _NONE, 0, _costs),
     SIZES: Kind(_t("unit prices", "단위 가격 비교"), ["단위 가격", "unit prices"], lazy(r"(?:단위|용량|그램|무게)(?:당|별)? ?(?:가격|단가)|\bunit prices?\b|\bprice per (?:gram|unit|size)\b"), "gw", {"g": _t("price", "가격"), "w": _t("size", "용량"), "y": _t("unit", "단위")}, _NONE, 0, _sizes, each=True),
     SHOPPING: Kind(_t("shopping list", "장보기 목록"), ["장보기", "쇼핑", "shopping"], lazy(r"장 ?보기|장 ?볼|쇼핑 ?(?:목록|리스트)|살 ?(?:것|거)|\b(?:shopping|grocery|groceries)\b"), "a", {"a": _t("quantity", "수량"), "y": _t("unit", "단위")}, _NONE, 0, _shopping, moves=True),

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
+from . import dialog, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, tables, texts, tuning, typos, unplaced, verify
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -49,7 +49,7 @@ from .proclock import ConversationLock
 from .worktree import Worktree, WorktreeManager
 
 _log = log.get("agent")
-codegraph, listfollow, shortly, steering = map(later, ("codegraph", "listfollow", "shortly", "steering"))
+apart, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
 
 # only work with a model needs these
 admit, excuse, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "http", "modelled", "replies", "taking", "worked"))
@@ -748,9 +748,18 @@ class Agent:
             open_ = self.open_tasks()
             if not open_ and self._held("main")[1].held():
                 return [raw]
+        if self.offline:
+            if self.n and rewind.keeps_whole(raw):
+                return [raw]
+            pieces = apart.split(raw, self.skills)
+            if len(pieces) > 1 or pieces[0] != raw:
+                return pieces
         if self.offline and listing.begins(raw, self.skills):
             return [raw]
         if self.offline:
+            renamed = listing.swapped(raw, self._jobs())
+            if renamed:
+                return renamed
             jobs = settled.split_jobs(raw, self.skills)
             if len(jobs) > 1:
                 if isinstance(raw, Message) and raw.whole.startswith(str(raw)):  # the last part keeps the rest of a long message
@@ -842,6 +851,7 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._prepared(text)
+                text = phrased.full(self, text)
                 text = shortly.full(self, text) if self.n else text   # nothing is done before the first message
             text, kept = dialog.forbidden(self, text)
             if kept is not None:
@@ -851,8 +861,21 @@ class Agent:
                 return self._handled(clauses[0])
             _log.info("compound submit split into %d intents: %s", len(clauses), clauses)
             answers: List[Answer] = []
-            for clause in clauses:
-                answers.extend(self._handled(clause))
+            sure = self._side == "goa" and self.shares and taking.several(self, text)   # GOA computes every part
+            for i, clause in enumerate(clauses):
+                if i:
+                    self._relink()   # what the part before it made, or named, is there for this one
+                self._now.sure = sure
+                try:
+                    answers.extend(self._handled(clause))
+                except taking.Pass:
+                    if not i:
+                        raise   # nothing was written: the model takes the whole message
+                    self.n -= 1
+                    answers.extend(self._on("model", clause))   # the parts before it are begun: only this one goes on
+                    self._now.side = "goa"
+                finally:
+                    self._now.sure = False
                 if self.pending:
                     break
             return answers
@@ -1026,6 +1049,8 @@ class Agent:
         if len(doubts) != 1:
             return None
         (job, (change, now)), = doubts
+        if now == 0:   # a tenth of nothing is nothing: "add a 10% discount" where there is none can only mean 10%
+            return self._submit_one(Message(relative.as_points(text, change), whole(text), getattr(text, "redacted", False)), n)
         label = job.state.get(change.cid).label or change.cid
         size, up = i18n.number(abs(change.amount)), change.amount > 0
         part = i18n.number(round(now * (100 + change.amount) / 100, 6))
@@ -1079,6 +1104,7 @@ class Agent:
         req = f"req.{n}"
         self._incoming = (req, text)  # the first answer to it keeps the message (user.txt) for history
         self._now.decider = ""
+        offers.clear()
         open_ = self.open_tasks()
         _log.info("submit %s (%d open): %s", req, len(open_), text)
         if not open_:
@@ -1113,8 +1139,11 @@ class Agent:
                 return [self._say("interim", {"kind": "idle", "asked": NAMES[rel]}, None, req, rel, conf,
                                   source_ref="main")]
             return self._begin(text, n, independent=self._busy_elsewhere())
+        if isinstance(text, apart.Piece):   # cut from one message: beside the pieces before it, never more of one
+            _log.info("%s is a piece of work of its own beside %s", req, [t.branch for t in open_])
+            return self._begin(text, n, independent=True)
         target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
-        if self._side == "goa" and self._not_ours(text, open_, rel, probed):
+        if self._side == "goa" and not getattr(self._now, "sure", False) and self._not_ours(text, open_, rel, probed):
             raise taking.Pass()
         wrong_id = len(open_) == 1 and self._has_single_target_conflict(text, open_[0])
         ambiguous = len(open_) > 1 and (target is None or conf < self.policy["relation_confidence"])
@@ -1586,7 +1615,7 @@ class Agent:
             if self.shares and isinstance(found[0].skill, modelled.ModelledSkill) and not (found[0].claims and taking.plainly(text, found[0].skill, main)):
                 raise taking.Pass()   # more is asked than a new value
             return self._correct_main(found[0], text, n, independent)
-        if self._side == "goa" and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
+        if self._side == "goa" and not getattr(self._now, "sure", False) and not taking.starts(text, self._route(text, self.open_tasks() if independent else ())):
             raise taking.Pass()
         if self.offline:
             talk = opening.answer(self, text, n, self._route(text, self.open_tasks() if independent else ()))
@@ -1736,7 +1765,7 @@ class Agent:
                     state.put(c)
                     if not c.depends_on:  # a value of the new work itself follows nothing
                         state.claims.pop(link_id(c.id), None)
-            name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not made else ""
+            name = shelf.name_in(text, skill) if isinstance(skill, SpecSkill) and not hasattr(skill, "items") else ""
             if name:
                 state.put(Claim(shelf.name_id(n), CONSTRAINT, name, task.req, label="작업 이름" if i18n.template_lang(self.lang) == "ko" else "work name", at=self.clock))
             if facts["refused"]:  # said with the start: the hold that follows has nothing new to say
@@ -2784,7 +2813,7 @@ class Agent:
             facts["conversation"] = earlier
         for t in roots:
             t.finalized = True
-            self._notices += limits.broken(self, merged, t.skill, reqs)
+            self._notices += limits.broken(self, merged, t.skill, reqs) + limits.reached(self, merged, reqs)
             if isinstance(t.skill, LLMSkill):
                 self._notices += admit.told(self.repo.read_state(t.branch), base, merged, reqs, i18n.template_lang(self.lang) == "ko")
             if isinstance(t.skill, SpecSkill):
@@ -2891,6 +2920,11 @@ class Agent:
             text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
+        offered = offers.take(sha) if extra and extra.get("Inquiry") else ""
+        if offered:   # what it worked out and stored nowhere, for a later "그걸로 하자"
+            extra = {**(extra or {}), "Offers": offered}
+        if getattr(self._now, "asks", "") and extra and extra.get("Inquiry"):   # a follow-up, written out for the next one
+            extra = {"Asks": self._now.asks, **extra}
         commit = self.repo.record_answer(kind, text, source, {
             "Request": req, "Relation": f"{rel} {NAMES[rel]} ({conf:.2f})" if rel else "", **(extra or {})},
             user_text=whole(user_text))

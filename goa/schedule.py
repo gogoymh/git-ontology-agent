@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("schedule")
+MAX_REST = 120     # days off a schedule can hold
 
 _LATER = lazy(r"늦춰|늦추|미뤄|미루|미룰|늦출|연기|뒤로\s*(?:밀|옮)|\b(?:delay(?:ed)?|postponed?|push(?:ed)?(?: back| out)?|put off|move[sd]? back|slip(?:s|ped)?)\b")
 _SOONER = lazy(r"앞당|당겨|당기|땡겨|\b(?:bring forward|pull (?:in|forward|up)|move (?:up|forward)|advance)\b|\bearlier\b")
@@ -31,6 +32,11 @@ _APART = lazy(r"순차|차례(?:로|대로)|순서대로|따로따로|하나씩|
 _TO_END = lazy(r"(?:종료일?|마감일?|끝나는 ?날|납기)(?:을|를|은|는)?\s*\S{0,14}?\s*(?:으로|로|에)\s*(?:맞춰|바꿔|변경|옮겨|해|당겨|미뤄|늦춰|잡아)|까지\s*(?:끝나게|끝나도록|끝내게|끝내도록|맞춰)|역산|\b(?:set|move|change|make) (?:the )?(?:end|finish)(?: date)? (?:to|on|be)\b|\b(?:plan|work) backwards?\b|\bso (?:that )?it (?:ends|finishes) (?:on|by)\b")
 _TO_START = lazy(r"(?:시작일?|착수일?)(?:을|를|은|는)?\s*\S{0,14}?\s*(?:으로|로|에)|(?:부터|에)\s*시작(?:해|하)|\b(?:set|move|change|make) (?:the )?start(?: date)? (?:to|on|be)\b|\bstart (?:it )?on\b")
 _DO = lazy(r"해\s?줘|해 ?주세요|춰|겨|꿔|뤄|해\s*$|하자|\b(?:set|move|change|make|plan|work|start|run|do|have|begin|delay|postpone|push|put|bring|pull)\b")
+_REST = lazy(r"공휴일|휴일|휴무|쉬는 ?날|쉰다|쉬(?:어|자|고|기로|어요|ㄴ다|니까)|연휴|\b(?:holidays?|days? off|day-off|closed)\b")
+_WORKED = lazy(r"(?:휴일|휴무|쉬는 ?날|공휴일)[이은는을를]?\s*(?:아니|아닌|취소|빼|지워|없)|(?:근무|일)(?:해|하는 ?날|하기로)|\b(?:not (?:a )?(?:holiday|day off)|is a working day|(?:remove|cancel|drop)\b.*\b(?:holiday|day off))\b")
+_PAUSE = lazy(r"(?:끝나고|끝낸 ?(?:뒤|다음|후)에?|끝난 ?(?:뒤|다음|후)에?|마치고|다음에?|뒤에|후에)\s*(?:나서\s*)?(?P<span>.{1,12}?)\s*(?:만|은|간|동안|정도)?\s*(?:쉬|쉰|비우|비워|여유|버퍼|공백)|\b(?:rest|break|pause|gap|buffer)\b.*\bafter\b|\bafter\b.*\b(?:rest|break|pause|gap|buffer|off)\b")
+_REORDER = lazy(r"순서(?:를|만|도)?\s*(?:서로\s*)?(?:바꿔|바꾸|변경|교체|뒤집)|(?:서로|맞) ?바꿔|\bswap\b|\b(?:switch|change|reverse) (?:the )?order\b")
+_AHEAD = lazy(r"보다\s*(?:먼저|앞에|일찍)|\bbefore\b")
 _BY_DAY = lazy(r"까지|전에|전까지|안에|맞추|\b(?:by|before|until)\b")
 _HOW_LONG = lazy(r"며칠|몇 ?(?:일|주)|얼마(?:나)?|최대|\b(?:how (?:long|many|much)|longest|maximum|most|at most)\b")
 _WHEN_START = lazy(r"(?:언제|며칠).{0,8}(?:시작|착수)|(?:시작|착수).{0,12}(?:언제|며칠)|\b(?:when|latest)\b.{0,30}\b(?:start|begin)")
@@ -56,6 +62,10 @@ class _Plan(NamedTuple):
     @property
     def p(self) -> str:
         return self.job.skill.name + "."
+
+    @property
+    def off(self) -> Tuple[str, ...]:
+        return stages.holidays(self.value("rest"))
 
     @property
     def weekdays(self) -> bool:
@@ -122,7 +132,8 @@ def answer(a: "Agent", text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Opti
         named = [(i, x) for i, x in job.skill.items if re.search((r"(?<![a-z])" if x.isascii() else r"(?<![가-힣])") + re.escape(x.lower()), t)]
         plan = _Plan(a, t, text, n, inquiry.Job(job.skill.on(state), job.state, job.ref), state, named, inquiry._Words(a.lang))
         asks = not speech.does(t) and ("?" in t or "？" in t or speech.asks(t) or speech.supposes(t))
-        for read in _ASKED if asks and not speech.ORDER.search(t) else _CHANGES if _DO.search(t) and not asks else _ASKED[3:4]:
+        rests = not asks and (_REST.search(t) or _WORKED.search(t))
+        for read in (_rest_days, _pause, *_CHANGES) if rests else _ASKED if asks and not speech.ORDER.search(t) else _CHANGES if _DO.search(t) and not asks else _ASKED[3:4]:
             got = read(plan)
             if got is not None:
                 return got
@@ -156,7 +167,7 @@ def _move(plan: _Plan) -> Optional[List["Answer"]]:
         return plan.correct([_lag(plan, i, (stages.held(plan.state, f"{plan.p}lag{i}") or 0) + days)])
     cid = "finish" if stages.held(plan.state, plan.p + "finish") else "start"
     old = plan.state.get(plan.p + cid)
-    return plan.correct([Claim(old.id, old.type, stages.go_on(plan.day(cid), days, plan.weekdays).isoformat(), label=old.label)])
+    return plan.correct([Claim(old.id, old.type, stages.go_on(plan.day(cid), days, plan.weekdays, plan.off).isoformat(), label=old.label)])
 
 
 def _together(plan: _Plan) -> Optional[List["Answer"]]:
@@ -180,6 +191,80 @@ def _together(plan: _Plan) -> Optional[List["Answer"]]:
     return plan.correct(claims)
 
 
+def _days_said(plan: _Plan) -> List[str]:
+    """Every day the message names, a run of them ("1월 11일부터 13일까지") day by day; without a year, in the years of the plan."""
+    t = lists.dates(plan.t, None if re.search(r"\d{4}\s?[-./년]|오늘|내일|모레|이번|다음|\b(?:today|tomorrow|next|this)\b", plan.t) else plan.day("start"))
+    out: List[str] = []
+    last: Optional[datetime.date] = None
+    run = False
+    for m in re.finditer(r"(?P<iso>\d{4}-\d{2}-\d{2})|(?<![\d-])(?P<d>\d{1,2})(?=\s?일|\s*(?:,|and\b|are\b|is\b|$))(?!\d)|(?P<run>부터|에서|~|\b(?:to|through|until)\b)", t):
+        if m.group("run"):
+            run = last is not None
+            continue
+        try:
+            day = datetime.date.fromisoformat(m.group("iso")) if m.group("iso") else last.replace(day=int(m.group("d"))) if last else None
+        except ValueError:
+            continue
+        if day is None:
+            continue
+        if run and last is not None and 0 < (day - last).days <= MAX_REST:
+            out += [(last + datetime.timedelta(k)).isoformat() for k in range(1, (day - last).days)]
+        out.append(day.isoformat())
+        last, run = day, False
+    return sorted(dict.fromkeys(out))
+
+
+def _rest_days(plan: _Plan) -> Optional[List["Answer"]]:
+    """"1월 11일 휴일로 빼줘", "January 11 is a holiday": days no stage is worked on."""
+    said = _days_said(plan)
+    if not said:
+        return None
+    gone = bool(_WORKED.search(plan.t))
+    now = [x for x in plan.off if x not in said] if gone else sorted({*plan.off, *said})
+    if len(now) > MAX_REST:
+        return plan.tell(f"쉬는 날은 {MAX_REST}일까지 넣을 수 있어 바꾸지 않았습니다.", f"A schedule takes {MAX_REST} days off at most, so I changed nothing.")
+    if tuple(now) == plan.off:
+        return plan.tell(f"{', '.join(said)}은 이미 {'일하는 날' if gone else '쉬는 날'}입니다. 바꾼 것은 없습니다.", f"{', '.join(said)}: {'a working day' if gone else 'a day off'} already. Nothing was changed.")
+    _log.info("req.%d: days off are now %s", plan.n, now)
+    return plan.correct([Claim(plan.p + "rest", CONSTRAINT, ", ".join(now) or plan.say(*stages.NONE), label=plan.say("쉬는 날", "days off"))])
+
+
+def _pause(plan: _Plan) -> Optional[List["Answer"]]:
+    """"개발 끝나고 이틀 쉬자": days between a stage and the one after it."""
+    m = _PAUSE.search(plan.t)
+    if not m or len(plan.named) != 1 or _days_said(plan):
+        return None
+    days, items = _span(m.group("span") or plan.t, plan.weekdays), plan.job.skill.items
+    if days is None:
+        return None
+    i, name = plan.named[0]
+    at = [k for k, _ in items].index(i)
+    if at + 1 == len(items):
+        return plan.tell(f"{name} 뒤에는 단계가 없어 바꾸지 않았습니다.", f"No stage comes after {name}, so I changed nothing.")
+    after = items[at + 1][0]
+    return plan.correct([_lag(plan, after, days)])
+
+
+def _reorder(plan: _Plan) -> Optional[List["Answer"]]:
+    """"개발이랑 테스트 순서 바꿔줘", "테스트를 개발보다 먼저 해줘": the stages keep their days, and only their places change."""
+    ahead = _AHEAD.search(plan.t)
+    if len(plan.named) != 2 or not (_REORDER.search(plan.t) or ahead and not re.search(r"\d", plan.t)):
+        return None
+    items = list(plan.job.skill.items)
+    x, y = (items.index(k) for k in plan.named)
+    if ahead and not _REORDER.search(plan.t):
+        spots = {k: plan.t.find(k[1].lower()) for k in plan.named}
+        first, other = sorted(plan.named, key=lambda k: spots[k])
+        if items.index(first) < items.index(other):
+            return plan.tell(f"이미 {i18n.josa(first[1], '이/가')} {other[1]}보다 먼저입니다. 바꾼 것은 없습니다.", f"{first[1]} comes before {other[1]} already. Nothing was changed.")
+        items.remove(first)
+        items.insert(items.index(other), first)
+    else:
+        items[x], items[y] = items[y], items[x]
+    from . import listing
+    return listing._commit(plan.a, plan.text, plan.n, plan.job, items, [])
+
+
 def _pinned(plan: _Plan) -> Optional[List["Answer"]]:
     """The first or the last day set to a date. A last day moves the first one, back to front."""
     p, state = plan.p, plan.state
@@ -194,7 +279,7 @@ def _pinned(plan: _Plan) -> Optional[List["Answer"]]:
         if held:
             old = state.get(p + "finish")
             return plan.correct([Claim(old.id, old.type, day.isoformat(), label=old.label)])
-        first = stages.first_day(day, stages.rows(state, p, plan.job.skill.items), plan.weekdays)
+        first = stages.first_day(day, stages.rows(state, p, plan.job.skill.items), plan.weekdays, plan.off)
         return plan.correct([Claim(p + "start", ASSUMPTION, first.isoformat(), label=state.get(p + "start").label)])
     if not held:
         return plan.correct([Claim(p + "start", ASSUMPTION, day.isoformat(), label=state.get(p + "start").label)])
@@ -215,13 +300,13 @@ def _room(plan: _Plan) -> Optional[List["Answer"]]:
     p, items = plan.p, plan.job.skill.items
     rows, start = stages.rows(plan.state, p, items), plan.day("start")
     if begin:
-        first = stages.first_day(day, rows, plan.weekdays)
+        first = stages.first_day(day, rows, plan.weekdays, plan.off)
         return plan.tell(f"{day}까지 끝내려면 늦어도 {first}에 시작해야 합니다. 지금 시작일은 {start}이고 바꾸지 않았습니다.", f"To finish by {day} it has to start on {first} at the latest. It starts on {start} now, and nothing was changed.")
     i, name = plan.named[0]
     at = [k for k, _ in items].index(i)
 
     def ends(days: int) -> datetime.date:
-        return stages.last_day(start, [[days, *r[1:]] if k == at else r for k, r in enumerate(rows)], plan.weekdays)
+        return stages.last_day(start, [[days, *r[1:]] if k == at else r for k, r in enumerate(rows)], plan.weekdays, plan.off)
 
     now, josa = i18n.number(rows[at][0]), i18n.josa(name, "은/는")
     if ends(1) > day:
@@ -248,10 +333,10 @@ def _moved(plan: _Plan) -> Optional[List["Answer"]]:
     if plan.named:
         rows[[i for i, _ in items].index(plan.named[0][0])][1] += days
     else:
-        start = stages.go_on(start, days, plan.weekdays)
+        start = stages.go_on(start, days, plan.weekdays, plan.off)
     what = plan.named[0][1] if plan.named else plan.say("전체 일정", "the schedule")
-    return plan.tell(f"{i18n.josa(what, '을/를')} {abs(days)}일 {'늦추면' if later else '앞당기면'} 전체가 {stages.last_day(start, rows, plan.weekdays)}에 끝납니다. 지금은 {plan.day('end')}이고 바꾸지 않았습니다.",
-                     f"Moving {what} {'back' if later else 'forward'} by {abs(days)} days, it all ends on {stages.last_day(start, rows, plan.weekdays)}. It is {plan.day('end')} now, and nothing was changed.")
+    return plan.tell(f"{i18n.josa(what, '을/를')} {abs(days)}일 {'늦추면' if later else '앞당기면'} 전체가 {stages.last_day(start, rows, plan.weekdays, plan.off)}에 끝납니다. 지금은 {plan.day('end')}이고 바꾸지 않았습니다.",
+                     f"Moving {what} {'back' if later else 'forward'} by {abs(days)} days, it all ends on {stages.last_day(start, rows, plan.weekdays, plan.off)}. It is {plan.day('end')} now, and nothing was changed.")
 
 
 def _costs(plan: _Plan) -> Optional[List["Answer"]]:
@@ -273,7 +358,7 @@ def _length(plan: _Plan) -> Tuple[int, Tuple[str, str]]:
     for b, e in spans:
         b = max(b, reached + datetime.timedelta(1))
         if e >= b:
-            total, reached = total + stages.count(b, e, plan.weekdays), e
+            total, reached = total + stages.count(b, e, plan.weekdays, plan.off), e
     name = ", ".join(x for _, x in plan.named)
     return total, (name, name) if plan.named else ("전체 일정", "the whole schedule")
 
@@ -303,6 +388,8 @@ def _doing(plan: _Plan) -> Optional[List["Answer"]]:
         nth = (day - on[0][1]).days + 1
         more = plan.say(f" {nth}일째입니다.", f" It is day {nth} of it.") if len(on) == 1 and not plan.weekdays else ""
         return plan.tell(f"{day}에는 {i18n.josa(shown, '을/를')} 진행합니다.{more}", f"On {day}: {shown}.{more}")
+    if day.isoformat() in plan.off:
+        return plan.tell(f"{day}은 쉬는 날로 정하신 날입니다.", f"{day} is a day off in the schedule.")
     if day < first:
         return plan.tell(f"{day}은 시작 전입니다. 일정은 {first}에 시작합니다.", f"Nothing yet on {day}: the schedule starts on {first}.")
     if day > last:
@@ -313,14 +400,14 @@ def _doing(plan: _Plan) -> Optional[List["Answer"]]:
 def margin(skill: Any, state: State, finish: str, say: "inquiry._Words") -> str:
     """How a schedule given both its first and its last day meets the last one."""
     p = skill.name + "."
-    last = stages.last_day(datetime.date.fromisoformat(state.get(p + "start").value), stages.rows(state, p, skill.items), state.get(p + "basis").value in stages.WEEKDAYS)
+    last = stages.last_day(datetime.date.fromisoformat(state.get(p + "start").value), stages.rows(state, p, skill.items), state.get(p + "basis").value in stages.WEEKDAYS, stages.holidays(stages.held(state, p + "rest")))
     over = (last - datetime.date.fromisoformat(finish)).days
     if over > 0:
         return say(f"그 시작일로는 {last}에 끝나 {finish}보다 {over}일 늦습니다.", f"Starting then, it ends on {last}, {over} days after {finish}.")
     return say(f"{finish}까지 {-over}일 여유가 있습니다.", f"That leaves {-over} days before {finish}.")
 
 
-_CHANGES = (_together, _pinned, _move)
+_CHANGES = (_reorder, _pause, _together, _pinned, _move)
 _ASKED = (_room, _costs, _lasts, _doing, _moved)
 
 __all__ = ["answer", "margin"]

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import calculator, listask, listing, log, opening, ownformula, settled, texts
+from . import calculator, listask, listing, log, opening, ownformula, settled, texts, todo
 from .modelled import ModelledSkill
 from .ontology import State
 from .patterns import later, lazy
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
-everyday, instant, stats = later("everyday"), later("instant"), later("stats")
+apart, chain, daily, everyday, instant, plainsums, stats = later("apart"), later("chain"), later("daily"), later("everyday"), later("instant"), later("plainsums"), later("stats")
 
 
 class Pass(Exception):
@@ -40,6 +40,9 @@ _MORE = lazy(r"[?？]|추천|정리|요약|작성|만들|(?:짜|써|찾아|알�
 _CHANGE_WORD = lazy(r"(?:으로|로|을|를|은|는|이|가|도|만|의|에서|까지|라|값|다시|그럼|그러면|그리고|좀|이제|더|덜|씩)"
                     r"|(?:바꿔|바꾸|변경|수정|고쳐|고치|정정|올려|올리|내려|내리|낮춰|늘려|늘리|줄여|줄이|해|하|맞춰|되돌려|취소|추가|빼)\w{0,4}|줘|주세요|부탁\w*|할게\w*"
                     r"|(?:the|a|to|by|from|of|is|are|it|be|now|please|change|update|raise|lower|set|switch|make|increase|decrease|reduce|and|instead|not|value)", re.IGNORECASE)
+
+
+_SPAN = lazy(r"\d\s?일?\s*(?:부터|에서|~)\s*\d.*(?:며칠|몇 ?일)")   # days from one date to another
 
 
 def only_corrects(text: str) -> bool:
@@ -92,13 +95,43 @@ def _strange(clause: str, skill: Any) -> bool:
 
 def takes(a: "Agent", text: str) -> bool:
     """Whether GOA reads `text` first, with a model connected."""
-    if not text or len(text) > 2000 or written(text):
+    if not text or len(text) > 2000 or written(text) and not todo.lists(text):
         return False
+    if todo.lists(text):   # "할 일: 보고서 쓰기, 메일 보내기" is to be kept, not written
+        return True
     if a.waits_for_goa() or a.goa_work():
         return True
     if any(starts(text, s) for s in settled.owners(a.goa_skills, text)) or listing.begins(text, a.goa_skills) or ownformula.read(text) is not None:
         return True
-    return len(text) <= 400 and any(read(text, a.lang) for read in (listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer))
+    if todo.about(a, text) or chain.read(a, text) is not None:
+        return True
+    if several(a, text):
+        return True
+    if _SPAN.search(text) and plainsums.answer(text, a.lang):
+        return True
+    return len(text) <= 400 and any(read(text, a.lang) for read in (daily.answer, listask.once, calculator.answer, stats.answer, everyday.answer, instant.answer))
+
+
+def several(a: "Agent", text: str) -> bool:
+    """Whether `text` asks for several pieces of work and GOA computes every one: one of them says enough to begin on its
+    own, and the rest say a value of theirs and nothing besides."""
+    if len(text) > 400:
+        return False
+    skills = a.goa_skills
+    parts = apart.split(text, skills)
+    if len(parts) == 1 and parts[0] == text:
+        parts = settled.split_jobs(text, skills)
+        if len(parts) == 1:
+            return False
+    sure = False
+    for p in parts:
+        own = settled.owners(skills, p)
+        if any(starts(p, s) for s in own) or listing.begins(p, skills):
+            sure = True
+        elif not apart.compares(p) and not any(isinstance(s, SpecSkill) and opening._reads(s, p) and not s.unread(p) and not s._numbers(p.lower()).loose
+                                               and opening.opens(p, s) and not opening._ELSE.search(opening._without(s, p.lower())) for s in own):
+            return False
+    return sure
 
 
 _AGAIN = lazy(r"다시|재시도|이어서|계속|마저|한 ?번 ?더|\b(?:again|retry|try|continue|carry on|go on|once more|please)\b", re.IGNORECASE)
@@ -114,4 +147,4 @@ def repeats(text: str, earlier: str) -> bool:
     return bool(new) and len(new & old) * 10 >= 7 * max(len(new), len(old))
 
 
-__all__ = ["ModelledSkill", "Pass", "only_corrects", "plainly", "repeats", "starts", "takes", "written"]
+__all__ = ["ModelledSkill", "Pass", "only_corrects", "plainly", "repeats", "several", "starts", "takes", "written"]

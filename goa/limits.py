@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 _log = log.get("limits")
 
 PREFIX = "limit."
+WATCH = "watch."     # a bound the user wants to hear about; it holds no change back
 OPS = {"<=": ("이하", "at most"), "<": ("미만", "less than"), ">=": ("이상", "at least"), ">": ("초과", "more than")}
 _NO = r"(?:으면|면|어서는|서는|어선|선|게 ?하면|지)?\s*(?:절대\s*)?(?:안 ?(?:돼|되|된|됩)|않(?:게|도록|아야)|마(?![가-힣])|말|못|곤란)"
 _KO = (("<=", lazy(rf"(?:을|를|은|는|이|가)?\s*(?:넘|초과하|넘기|넘어가|넘어서){_NO}|이상(?:으로)?\s*(?:올라가|늘어나|커지){_NO}")),
@@ -97,6 +98,47 @@ def kept(state: State) -> List[Tuple[Claim, Limit]]:
     return [(c, x) for c in notes.kept(state, PREFIX) for x in [of(c)] if x is not None]
 
 
+_TELL_ME = lazy(r"(?P<below>이하|미만|밑으로|아래로)?(?P<above>이상|초과|넘)?(?:가|이|으)?\s*(?:되|돼|떨어지|내려가|줄어들|올라가|늘어나|남)?(?:으)?(?:면|거든)\s*(?:꼭 |바로 |나한테 |저한테 )*(?:알려|말해|얘기해|경고해|알림)|\b(?:tell|warn|alert|notify|let) me (?:know )?(?:when|if|once)\b")
+_BELOW_EN = lazy(r"\b(?:below|under|less than|fewer than|at most|or (?:less|fewer|below)|down to|drops? to|falls? to)\b")
+
+
+def _watch(a: "Agent", text: str, n: int, main: State, say: "inquiry._Words") -> Optional[List["Answer"]]:
+    """"볼펜 30개 이하면 알려줘": kept, and said in the answer to the change that gets there."""
+    t = text.lower()
+    m = _TELL_ME.search(t)
+    if not m or re.search(r"[?？]|얼마|몇 ", t):
+        return None
+    numbers = [x for x in _tokens(t) if x.value is not None]
+    down = m.group("below") or re.search(r"이하|미만|밑으로|아래로|떨어지|내려가|줄어들|남으면", t) or _BELOW_EN.search(t)
+    up = m.group("above") or re.search(r"이상|초과|넘|올라가|늘어나", t) or re.search(r"\b(?:over|above|more than|at least|or more|exceeds?|reach(?:es)?)\b", t)
+    hit = _target(a, t, numbers[0].start) if len(numbers) == 1 and (down or up) else None
+    if hit is None:
+        return None
+    job, cid = hit
+    strict = re.search(r"미만|below|under|less than|fewer than(?!.*or)", t) if down else re.search(r"초과|넘|over|above|more than|exceed", t)
+    x = Limit(cid, ("<" if strict else "<=") if down else (">" if strict else ">="), numbers[0].value)
+    claim = Claim(f"{WATCH}{n}", CONSTRAINT, f"{x.target} {x.op} {x.bound}", label=say("알림 기준", "tell me when"))
+    now = job.state.get(cid).value
+    shown = _show(a, job.state, x, say)
+    said = say(f"{i18n.josa(shown, '이/가')} 되면 바로 말씀드리겠습니다. 지금은 {say.exact(job.skill, cid, now)}입니다.", f"I'll tell you when it is so: {shown}. It is {say.exact(job.skill, cid, now)} now.")
+    if inquiry._number(now) and x.holds(now):
+        said = say(f"지금 값이 {i18n.josa(say.exact(job.skill, cid, now), '이라/라')} 이미 {shown}입니다. 다음에 바뀔 때도 말씀드리겠습니다.", f"It is {say.exact(job.skill, cid, now)} now, so it is so already: {shown}. I'll say it again after the next change.")
+    _log.info("req.%d watches %s", n, claim.value)
+    return notes.keep(a, text, n, "limits", said, [claim])
+
+
+def reached(a: "Agent", state: State, requests: Sequence[str]) -> List[str]:
+    """What the user wanted to hear about and `requests` brought about."""
+    say = inquiry._Words(a.lang)
+    out = []
+    for c in notes.kept(state, WATCH):
+        x, now = of(c), state.get((of(c) or Limit("", "", 0)).target)
+        if x is not None and now is not None and now.from_ in requests and inquiry._number(now.value) and x.holds(now.value):
+            out.append(say(f"{i18n.josa(now.label or x.target, '이/가')} {_plain(now.value)}입니다. {say.nth(c.from_)}에서 {_show(a, state, x, say)}이면 알려 달라고 하셨습니다.",
+                           f"The {now.label or x.target} is {_plain(now.value)}. In {say.nth(c.from_)} you asked to hear when it is so: {_show(a, state, x, say)}."))
+    return out
+
+
 def _plain(value: Any) -> str:
     return i18n.number(value) if inquiry._number(value) else str(value)
 
@@ -164,9 +206,15 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
             return got
     main = a.repo.read_state("main")
     held = kept(main)
+    watched = notes.kept(main, WATCH)
+    if watched and re.search(r"알림|알려|\balerts?\b", t) and re.search(r"필요 ?없|취소|꺼|그만|안 ?(?:해|알려)|\b(?:stop|cancel|remove|no)\b", t):
+        return notes.keep(a, text, n, "limits", say("알림 기준을 없앴습니다.", "I'll no longer tell you."), drop=[c.id for c in watched])
     if _LIFT.search(t) and not re.search(r"[?？]", t):
         return _lift(a, text, n, main, held, say) if held or re.search(r"한도|limit", t) else None
     got = _set_day(a, text, n, main, held, say)
+    if got is not None:
+        return got
+    got = _watch(a, text, n, main, say)
     if got is not None:
         return got
     if states(text):
