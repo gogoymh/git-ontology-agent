@@ -823,6 +823,9 @@ class Agent:
             text, shown = pasted.read(self, text)
             if shown is not None:  # a pasted text asks for nothing, and answers no question either
                 return shown
+            about_files = filework.answer(self, text) if self.n and len(text) <= 200 and _FILES.search(text) else None
+            if about_files is not None:
+                return about_files
             steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") else None
             if steered is not None:
                 return steered

@@ -95,13 +95,82 @@ class Talk(unittest.TestCase):
 
 
 class Truth(Talk):
+    def test_what_did_not_land_is_no_confirmed_claim_until_it_does(self):
+        self.claims = [{"id": "files.a", "type": "Finding", "value": "a.txt fixed", "label": "a", "depends_on": [], "evidence": "verified"}]
+        said = self.say("a.txt 고쳐줘", mid=lambda: git(self.ws, "checkout", "-q", "-b", "other"), a_txt="GOA\n")
+        for part in ("a.txt", "main", "other", "보관"):
+            self.assertIn(part, said)
+        main = self.a.repo.read_state("main")
+        self.assertIsNone(main.get("files.a"))
+        self.assertEqual((self.work(1).status, self.work(1).value["why"]), ("in_progress", "branch"))
+        git(self.ws, "checkout", "-q", "main")
+        self.a = self.agent()
+        self.quiet("적용해줘")
+        main = self.a.repo.read_state("main")
+        self.assertEqual((self.read("a.txt"), main.get("files.a").value, self.work(1).status, self.work(1).from_), ("GOA\n", "a.txt fixed", "confirmed", "req.2"))
 
+    def test_cut_off_between_the_files_and_the_record_of_them(self):
+        def die(*args, **kw):
+            raise KeyboardInterrupt
+        with mock.patch.object(agent_module.filework, "record", die), self.assertRaises(KeyboardInterrupt):
+            self.say("a.txt 고쳐줘", a_txt="GOA\n")
+        self.assertEqual(self.read("a.txt"), "GOA\n")
+        self.a = self.agent()
+        self.a.run()
+        self.assertEqual((self.a.open_tasks(), self.read("a.txt"), git(self.ws, "status", "--porcelain")), ([], "GOA\n", ""))
+        self.assertEqual((self.work(1).value["state"], self.work(1).value["files"][0][:2]), ("applied", ["M", "a.txt"]))
+        self.quiet("되돌려줘")
+        self.assertEqual(self.read("a.txt"), LINES)
 
     def test_the_words_of_the_model_do_not_hide_what_happened(self):
         with mock.patch.object(self.a.responder, "write", lambda facts: "a.txt를 다 고쳤습니다."):
             self.assertIn("바뀐 파일이 없습니다", self.say("a.txt 고쳐줘"))
             self.assertIn("바꾼 파일: a.txt", self.say("a.txt 고쳐줘", a_txt="x\n"))
             self.assertNotIn("파일이 없습니다", self.say("a.txt가 무슨 내용인지 설명해줘"))
+
+
+class Turning(Talk):
+    def test_back_and_again_step_by_step(self):
+        self.say("a.txt 고쳐줘", a_txt=("l1\n", "ONE\n"))
+        self.say("a.txt 고쳐줘", a_txt=("l5\n", "TWO\n"))
+        one, two = LINES.replace("l1\n", "ONE\n"), LINES.replace("l1\n", "ONE\n").replace("l5\n", "TWO\n")
+        for text, want in (("되돌려줘", one), ("되돌려줘", LINES), ("다시 적용해줘", one), ("전부 되돌려줘", LINES)):
+            self.quiet(text)
+            self.assertEqual(self.read("a.txt"), want, text)
+        self.quiet("두 번째 요청에서 바꾼 파일 다시 적용해줘")
+        self.assertIn(self.read("a.txt"), (one, two, LINES.replace("l5\n", "TWO\n")))
+        self.assertEqual(git(self.ws, "status", "--porcelain"), "")
+        self.assertIn("되돌릴 파일 변경이 없습니다", self.quiet("전부 되돌려줘") and self.quiet("파일 되돌려줘"))
+
+    def test_a_value_is_not_taken_for_a_file(self):
+        self.say("견적서: 수량 20개, 단가 15000원")
+        self.say("a.txt 고쳐줘", a_txt="x\n")
+        self.say("수량을 20으로 되돌려줘")
+        self.assertEqual(self.read("a.txt"), "x\n")
+
+    def test_an_offer_just_made_comes_before_a_held_file(self):
+        self.say("견적서: 수량 20개, 단가 15000원")
+        self.say("a.txt 고치고 적용하기 전에 먼저 보여줘", a_txt="x\n")
+        self.say("수량이 30개면 얼마야?")
+        self.say("적용해줘")
+        self.assertEqual((self.read("a.txt"), {c.id: c.value for c in self.a.repo.read_state("main")}["invoice.qty"]), (LINES, 30))
+        self.quiet("파일에 적용해줘")
+        self.assertEqual(self.read("a.txt"), "x\n")
+
+    def test_a_held_or_clashing_edit_holds_up_no_other_request(self):
+        self.say("a.txt 고쳐줘", mid=lambda: self.write("a.txt", "mine\n"), a_txt="x\n")
+        self.assertEqual(self.work(1).status, "conflict")
+        self.say("b.txt 고치고 적용하기 전에 먼저 보여줘", b_txt="y\n")
+        self.say("견적서: 수량 20개, 단가 15000원")
+        self.say("a2.txt 만들어줘", a2_txt="new\n")
+        self.assertEqual((self.a.open_tasks(), self.read("a2.txt")), ([], "new\n"))
+        self.assertEqual({c.id: c.value for c in self.a.repo.read_state("main")}["invoice.qty"], 20)
+
+    def test_not_while_the_user_is_merging(self):
+        self.say("a.txt 고쳐줘", a_txt="x\n")
+        self.write(".git/MERGE_HEAD", git(self.ws, "rev-parse", "HEAD") + "\n")
+        self.assertIn("병합", self.quiet("되돌려줘"))
+        self.assertEqual(self.read("a.txt"), "x\n")
 
 
 if __name__ == "__main__":
