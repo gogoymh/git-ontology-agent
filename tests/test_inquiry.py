@@ -35,7 +35,8 @@ class WhatIfTest(unittest.TestCase):
                 asked.agent.run()
                 before = asked.values()
                 self.assertIn("그대로", told)
-                real = Talk(self, request(name), f"{label} 값을 {value}로 바꿔줘").values()
+                asked.say(f"{label} 값을 {value}로 바꿔줘")
+                real = asked.values()
                 self.assertEqual(real[item["id"]], value)
                 moved = [real[c] for c in s.work if real[c] != before[c]]
                 self.assertTrue(not moved or any(says(v, told) for v in moved), told)

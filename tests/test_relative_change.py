@@ -80,13 +80,18 @@ class PercentOfPercentTest(unittest.TestCase):
 
 class UndoTest(unittest.TestCase):
     def test_every_number_of_every_spec(self):
+        never = {name: Talk(self, request(name)).values() for name in dict.fromkeys(name for name, _ in NUMBERS)}   # with no correction at all
+        done = {}
         for i, (name, item) in enumerate(NUMBERS):
             open_ = i % 2 == 0
             with self.subTest(input=item["id"], open=open_):
-                talk = Talk(self)
-                talk.agent.submit(request(name))
+                talk = None if open_ else done.get(name)
+                if talk is None:
+                    talk = Talk(self)
+                    talk.agent.submit(request(name))
                 if not open_:
                     talk.agent.run()
+                    done[name] = talk   # taken back, a correction leaves the work as it was: the next input is corrected there
                 ref = "req/1" if open_ else "main"
                 before = talk.values(ref)
                 value = near(before[item["id"]], item)
@@ -95,7 +100,7 @@ class UndoTest(unittest.TestCase):
                     talk.agent.run()
                 self.assertEqual(talk.values(ref)[item["id"]], value)
                 talk.say("방금 바꾼 거 되돌려줘")
-                self.assertEqual(talk.values(), Talk(self, request(name)).values())
+                self.assertEqual(talk.values(), never[name])
 
     def test_one_correction_at_a_time_and_history_stays(self):
         talk = Talk(self, QUOTE, "수량을 30개로 바꿔줘", "단가를 2만원으로 바꿔줘")

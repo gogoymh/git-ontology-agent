@@ -72,6 +72,7 @@ Built-in specs live in goa/specs/*.json; GOA_SPECS adds folders of the user's ow
 from __future__ import annotations
 
 import bisect
+import itertools
 import json
 import math
 import os
@@ -883,7 +884,9 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]], known: Iterable[
         return {}
     hits = _keyword_hits(t, keywords)
     # a number token must not be inside a keyword ("2m" read as a keyword) or vice versa
-    hits = [h for h in hits if not any(n.start < h[1] and h[0] < n.end for n in every)]
+    spans = sorted((n.start, n.end) for n in every)
+    begins, reach = [a for a, _ in spans], list(itertools.accumulate((b for _, b in spans), max))   # how far the tokens up to each one go
+    hits = [h for h in hits for k in [bisect.bisect_left(begins, h[1])] if not k or reach[k - 1] <= h[0]]
     marks = sorted({(n.start, n.end) for n in every} | {(h[0], h[1]) for h in hits})
     cands = []  # (rank, gap, number index, input id)
     starts, longest = [h[0] for h in hits], max((h[1] - h[0] for h in hits), default=0)
@@ -904,7 +907,8 @@ def bind_numbers(t: str, keywords: List[Tuple[str, List[str]]], known: Iterable[
             gap = " ".join(t[gap_s:gap_e].split())
             if len(gap) > _GAP_MAX or _CLAUSE.search(t[gap_s:gap_e]) or re.search(r"\d", gap):
                 continue
-            if any(gap_s <= a and b <= gap_e for a, b in marks):
+            at = bisect.bisect_left(marks, (gap_s, 0))
+            if any(b <= gap_e for _, b in itertools.takewhile(lambda m: m[0] <= gap_e, itertools.islice(marks, at, None))):
                 continue  # another number or keyword stands between
             if unit and gap:
                 continue
@@ -1013,9 +1017,11 @@ class SpecSkill(Skill):
     # what text is this skill's
     @staticmethod
     def _has(text: str, word: str) -> bool:
+        if word not in text:   # most words of most specs: no pattern is looked up for them
+            return False
         if re.search(r"[A-Za-z0-9]", word):
             return re.search(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])", text) is not None
-        return word in text  # Korean and other scripts: particles attach to the word
+        return True  # Korean and other scripts: particles attach to the word
 
     def owns(self, text: str) -> bool:
         """Whether a message asks for this work; the last one is remembered, as many readers ask about the same message."""

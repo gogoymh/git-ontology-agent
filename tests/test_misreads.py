@@ -55,10 +55,10 @@ class LongMessages(unittest.TestCase):
     FRAMES = ("수량을{}12개로 바꿔줘", "만약{}수량이 12개면?", "1부터{}60까지 더하면?")
 
     def longest(self, size, opening):
-        slow = []
+        slow, opened = [], Talk(self, opening).packed()
         for name, piece in self.PIECES.items():
             for frame in self.FRAMES:
-                talk = Talk(self, opening)
+                talk = opened.again(self)
                 text = frame.replace("{}", piece * (size // len(piece)))
                 start = time.process_time()
                 talk.say(text)
