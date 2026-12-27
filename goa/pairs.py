@@ -44,8 +44,6 @@ def read(t: str) -> Optional[Rows]:
     ordered = bool(g.get("each") or g.get("each2") or "respectively" in (g.get("by") or ""))
     if len(names) != len(re.findall(NAME, t)) or len(numbers) != len(re.findall(NUM, t)) or len(set(names)) != len(names) or len(numbers) < 2 and not ordered:
         return None
-    if len(numbers) < 2:   # "A랑 B를 각각 3으로": the same for both
-        return None
     return Rows(names, numbers, t[:m.start()], t[m.end():], ordered)
 
 

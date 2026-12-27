@@ -329,6 +329,16 @@ def _new_said(m: Marked, p: str) -> str:
     return re.sub(r"(?<=\d)(\s?[^\s\d,]{0,3}?)(?:이랑|랑|하고|과|와)\s", r"\1, ", p)
 
 
+TURNS = lazy(r"올|늘|높|인상|줄|낮|내려|내리|내렸|깎|인하|감소|증가|\b(?:rais|increas|bump|up|lower|decreas|reduc|cut|down|drop|bring|trim)")
+
+
+def how(t: str) -> Optional[relative.Said]:
+    """How far or to what one value is moved in `t` (see goa.relative), whatever is said before it."""
+    if re.search("[가-힣]", t):
+        return relative.said(re.sub(rf"^{_WORK}", "", re.sub(_LEAD_KO, "", t)))
+    return relative.said(re.sub(frames._OH, "", re.sub(rf"{frames._OH}{frames._POL}", "", t)))
+
+
 def _clause(m: Marked, t: str, raw: str) -> Any:
     """What one clause does, or None when it is not read in full."""
     ko = bool(re.search("[가-힣]", t)) or not re.search("[a-z]", t)
@@ -340,7 +350,7 @@ def _clause(m: Marked, t: str, raw: str) -> Any:
     if m.job.skill.kind == lists.SPLIT and _OWES_LESS.search(t):
         return None   # "준호는 5천원 빼줘": what that person owes, not what that person paid (see goa.workmore)
     if n_items == 1 and n_numbers <= 2:
-        said = relative.said(re.sub(rf"^{_WORK}", "", re.sub(_LEAD_KO, "", body)) if ko else re.sub(frames._OH, "", re.sub(rf"{frames._OH}{frames._POL}", "", body)))
+        said = how(body)
         if said is not None and n_numbers <= 1:
             number = next(iter(_amounts(m, t)), None)
             if number is None and said.times is None or number is not None and said.times is not None:
@@ -468,7 +478,7 @@ def _several(m: Marked, t: str, raw: str) -> Optional[List[Any]]:
             stem = re.sub(r"[고며]\s*$", "", seg)
             told = _told(stem)
             if told is not None:   # the same length is not kept, so a new name is taken from the end of what is said
-                got = _clause(m, told, m_raw(m, told, seg, r))
+                got = _clause(m, told, m_raw(told, seg, r))
         if got is None and not ko and verb and re.match(rf"\s*(?:the |my )?{NAME} (?:by|to) ", seg):
             got = _clause(m, f"{verb} {seg.strip()}", f"{verb} {r.strip()}")
         if got is None and len(re.findall(NAME, seg)) == 1 and len(re.findall(NUM, seg)) == 1 and "%" not in seg:
@@ -496,7 +506,7 @@ def _several(m: Marked, t: str, raw: str) -> Optional[List[Any]]:
     return out if explicit else None
 
 
-def m_raw(m: Marked, told: str, seg: str, raw: str) -> str:
+def m_raw(told: str, seg: str, raw: str) -> str:
     """`told`, a clause put another way, with what stays of it as it was written."""
     k = 0
     while k < min(len(told), len(seg)) and told[k] == seg[k]:
@@ -504,16 +514,20 @@ def m_raw(m: Marked, told: str, seg: str, raw: str) -> str:
     return raw[:k] + told[k:]
 
 
-def _paired(m: Marked, t: str) -> Optional[List[Any]]:
-    """The two rows of names and values in `t` (see goa.pairs), as one change each."""
+def paired(t: str) -> Optional[pairs.Rows]:
+    """The two rows of names and values in `t` (see goa.pairs), when all else that is said is that they are to be so."""
     rows = pairs.read(t)
-    if rows is None:
+    if rows is None or "%" in re.sub(NUM + "%", "", t):
         return None
-    ko = bool(re.search("[가-힣]", t))
-    if ko:
-        if not re.match(rf"{_LEAD_KO}{frames._WHO}{_WORK}$", rows.before) or not re.match(rf"(?:{frames._SAYS}){frames._ENDQ}", rows.after):
-            return None
-    elif not re.match(rf"{frames._OH}{frames._POL}(?:{frames._PUT} )?(?:the |my |our |it (?:was|is|should be) )?$", rows.before) or not re.match(rf"{frames._POLITE}{frames._EQ}", rows.after) or "%" in t:
+    if re.search("[가-힣]", t):
+        return rows if re.match(rf"{_LEAD_KO}{frames._WHO}{_WORK}$", rows.before) and re.match(rf"(?:{frames._SAYS}){frames._ENDQ}", rows.after) else None
+    return rows if re.match(rf"{frames._OH}{frames._POL}(?:{frames._PUT} )?(?:the |my |our |it (?:was|is|should be) )?$", rows.before) and re.match(rf"{frames._POLITE}{frames._EQ}", rows.after) else None
+
+
+def _paired(m: Marked, t: str) -> Optional[List[Any]]:
+    """The two rows of `t`, as one change each."""
+    rows = paired(t)
+    if rows is None:
         return None
     if not rows.even:
         return [Unclear(f"이름은 {len(rows.names)}개인데 값은 {len(rows.numbers)}개라 어느 값이 어느 것인지 알 수 없습니다. ‘{_first(m, 0)}, {_first(m, 1)}’처럼 하나씩 알려 주세요.",
@@ -544,9 +558,8 @@ _IF_EN = lazy(r"^\W*(?:(?:and|so|then|ok(?:ay)?|but|hmm|now)[\s,]+)*(?:what (?:h
 _TAIL_EN = lazy(r"(?:,\s*|[.?!]\s+)(?=(?:then )?(?:what|how|where|which|when|does|do|is|are|will|would|show|tell|give|calculate)\b)|\s(?=(?:then )?(?:what|how|where|which|when|show|tell)\b)")
 
 
-def _supposed(m: Marked) -> Optional[Asked]:
+def supposed(t: str, raw: str) -> Optional[Asked]:
     """The change a what-if supposes, in the words of a change, and what it asks."""
-    t, raw = m.t, m.raw
     if re.search("[가-힣]", t):
         found = [x for x in _IF_KO.finditer(t) if not re.search(r"려$", t[:x.start()])]
         if len(found) != 1:
@@ -556,7 +569,7 @@ def _supposed(m: Marked) -> Optional[Asked]:
         told = _told(head.rstrip()) if hit.group("if").startswith(("면", "다고")) else re.sub(r"(?:이|가)?\s*$", "", head) + "이야"
         if told is None and hit.group("if").startswith("다고"):
             return None
-        return Asked(told.lstrip(), m_raw(m, told, head, raw)[len(told) - len(told.lstrip()):], t[hit.end():]) if told else None
+        return Asked(told.lstrip(), m_raw(told, head, raw)[len(told) - len(told.lstrip()):], t[hit.end():]) if told else None
     lead = _IF_EN.match(t)
     if not lead:
         return None
@@ -578,7 +591,7 @@ def _supposed(m: Marked) -> Optional[Asked]:
     first = head2.split(" ")[0]
     if first in past and not re.match(NAME, first):
         head2 = past[first] + head2[len(first):]
-    return Asked(head2, m_raw(m, head2, head, r) if head2 != head else r, t[b:])
+    return Asked(head2, m_raw(head2, head, r) if head2 != head else r, t[b:])
 
 
 _ASKING_KO = lazy(r"(?:그|이|총|전체|최종|전부|모두|다|또|좀|지금|한 ?달에?|매달|월|일 ?년에?|연간|결과|합계|총액|총합|금액|돈|값|비용|평균|종료일|끝|한 ?사람|한 ?명|인당|1인당|정산|순위|총점|점수|표|재고|열량|시간|기간|일정|원가|월급|급여|남는 ?돈|저축률)(?:은|는|이|가|을|를|의|도|만|당|에|로|으로)?")
@@ -616,7 +629,7 @@ def read(a: "Agent", text: str) -> Optional[Read]:
         return None
     if _others(a, low, m, jobs):
         return None
-    supposes = _supposed(m)
+    supposes = supposed(m.t, m.raw)
     if supposes is not None:
         if _UNSURE.search(_OK_NOT.sub(" ", supposes.t)) or not _only_asks(m, supposes.rest):
             return None
@@ -676,6 +689,13 @@ class _No(Exception):
     """Why nothing can be done as it is said: the text of the answer."""
 
 
+def contradicts(said: relative.Said, label: str, was: Any, value: Any, say: Any) -> str:
+    """What is told of "raise it to" a number below what it is."""
+    up = said.way == relative.UP
+    return say(f"{i18n.josa(label, '은/는')} 지금 {i18n.josa(i18n.number(was), '이라/라')} {i18n.josa(i18n.number(value), '으로/로')} {'올릴' if up else '줄일'} 수 없습니다. 바꾼 것은 없습니다. 맞는 값을 알려 주세요.",
+               f"The {label} is {i18n.number(was)} now, so {i18n.number(value)} is no {'raise' if up else 'cut'}. Nothing was changed. Tell me the value you mean.")
+
+
 def _value(m: Marked, e: Entry, s: Set, say: Any) -> Optional[Claim]:
     """The value an item gets, or None when the number is no value of it ("커피 3잔" in a list of what was spent)."""
     skill, state = m.job.skill, m.job.state
@@ -719,9 +739,7 @@ def _value(m: Marked, e: Entry, s: Set, say: Any) -> Optional[Claim]:
     value = int(value) if isinstance(value, float) and value.is_integer() else value
     label = old.label
     if relative.against(s.how, old.value, value):
-        up = s.how.way == relative.UP
-        raise _No(say(f"{i18n.josa(label, '은/는')} 지금 {i18n.number(old.value)}이라 {i18n.josa(i18n.number(value), '으로/로')} {'올릴' if up else '줄일'} 수 없습니다. 바꾼 것은 없습니다. 맞는 값을 알려 주세요.",
-                      f"The {label} is {i18n.number(old.value)} now, so {i18n.number(value)} is no {'raise' if up else 'cut'}. Nothing was changed. Tell me the value you mean."))
+        raise _No(contradicts(s.how, label, old.value, value, say))
     why = skill._outside(old.id, value)
     if why:
         if value < 0:
