@@ -196,6 +196,9 @@ def _impact(t: str, job: Job, say: _Words) -> Optional[str]:
     out = said[0] if said else (decided or ends or [""])[-1]
     if not out:
         return None
+    if not said:   # with no number moving that one, the result the most of them move
+        moves = {c: sum(i["parse"] == "number" and c in base.dependents([i["id"]]) for i in skill.inputs) for c in ends}
+        out = out if moves[out] else max(reversed(ends), key=lambda c: moves[c])
     name, now = base.get(out).label or out, base.get(out).value
     rows: List[Tuple[float, str, Any]] = []
     fixed: List[str] = []

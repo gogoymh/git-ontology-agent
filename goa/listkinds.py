@@ -27,7 +27,7 @@ SCORE, STOCK, VOTE, LEDGER, GPA, WEIGHTED, FLOW, CARD = "score", "stock", "vote"
 SHOPPING, SERIES, MEALS, WORKOUT, COMPARE = "shopping", "series", "meals", "workout", "compare"
 PAY = "pay"
 RECIPE, PORTFOLIO, SUBS, RISK, AGENDA, ROSTER, GOAL, COST, SIZES = "recipe", "portfolio", "subscriptions", "risk", "agenda", "roster", "goal", "cost", "sizes"
-_INCOME = lazy(r"수입|월급|급여|봉급|보너스|상여|용돈|이자 ?소득|매출|환급|연금|\b(?:income|salary|wages?|pay|paycheck|bonus|revenue|pension|refund)\b", re.IGNORECASE)
+_INCOME = lazy(r"수입|월급|급여|연봉|봉급|보너스|상여|용돈|이자 ?소득|매출|환급|연금|\b(?:income|salary|wages?|pay|paycheck|bonus|revenue|pension|refund)\b", re.IGNORECASE)
 
 
 def _t(en: str, ko: str) -> Dict[str, str]:

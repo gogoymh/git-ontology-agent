@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 _log = log.get("taking")
-butone, reworded, whatif, workmore = later("butone"), later("reworded"), later("whatif"), later("workmore")
+butone, frames, reworded, whatif, workmore = later("butone"), later("frames"), later("reworded"), later("whatif"), later("workmore")
 apart, chain, daily, everyday, household, instant, plainsums, stats, sums = later("apart"), later("chain"), later("daily"), later("everyday"), later("household"), later("instant"), later("plainsums"), later("stats"), later("sums")
 
 
@@ -112,6 +112,8 @@ def takes(a: "Agent", text: str) -> bool:
     if text and a.n and workmore.reads(a, text):   # "택시는 환불받았어" about the list there is
         return True
     if text and a.n and spoken.reads(a, text):   # "보고서 쓰기 끝" names what was to be done, and asks for no text
+        return True
+    if text and a.n and frames.reads(a, text):   # "수량 30 기준으로는 합계가 얼마야?", "can you set the quantity to 30?"
         return True
     if not text or len(text) > 2000 or written(text) and not todo.lists(text):
         return False

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, moves, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -51,8 +51,9 @@ from .worktree import NOTES, Worktree, WorktreeManager
 _log = log.get("agent")
 apart, brief, codegraph, listfollow, phrased, rewind, shortly, steering = map(later, ("apart", "brief", "codegraph", "listfollow", "phrased", "rewind", "shortly", "steering"))
 _DO_IT = lazy(r"(?:줘|주세요|줄래|주라|해라|하자|할래|주실래요|부탁[가-힣]*|바꿔|고쳐|줄여|늘려|빼|넣어)\W*$|^\W*(?:please |can you |could you |let['’]?s |just )?(?:make|set|change|tone|cut|lower|raise|reduce|increase|add|remove|drop|move|use|switch|keep|put|try|give|do|redo|fix|update|adjust|trim)\b|\bplease\W*$", re.IGNORECASE)
+_REVIVES = lazy(r"살려|취소\s?(?:취소|철회)|\b(?:bring .{0,30}back|revive|un-?cancel)\b", re.IGNORECASE)   # may be said of work no stop took away
 _HEADED = lazy(r"\s*[^\W\d][^:\n]{0,20}:\s")   # "견적서: 수량 20개": a form filled in, not a fact told or a sum asked for
-butone, reworded, together, trips, truth, workmore = map(later, ("butone", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
+butone, frames, reworded, together, trips, truth, workmore = map(later, ("butone", "frames", "reworded", "together", "trips", "truth", "workmore"))   # nothing to read before there is a conversation
 
 # only work with a model needs these
 admit, excuse, filework, http, modelled, replies, taking, worked = map(later, ("admit", "excuse", "filework", "http", "modelled", "replies", "taking", "worked"))
@@ -826,7 +827,7 @@ class Agent:
             about_files = filework.answer(self, text) if self.n and len(text) <= 200 and _FILES.search(text) else None
             if about_files is not None:
                 return about_files
-            steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") else None
+            steered = steering.answer(self, text) if self.open_tasks() or self.repo.branches("cancelled/") or self.n and _REVIVES.search(text) else None
             if steered is not None:
                 return steered
             text = tails.cut(text)
@@ -864,6 +865,9 @@ class Agent:
             self._relink()
             if self.offline:
                 text = self._not_that(self._prepared(text))
+                framed = frames.answer(self, text) if self.n else None   # a wording of a change or a question, whatever words name
+                if framed is not None:
+                    return framed
                 text = brief.full(self, text) if self.n else text
                 waited = waiting.answer(self, text) or (brief.answer(self, text) or whatif.answer(self, text) if self.n else None)
                 if self.n:   # about the work there is
@@ -894,7 +898,7 @@ class Agent:
                     self._relink()   # what the part before it made, or named, is there for this one
                 self._now.sure = sure
                 try:
-                    answers.extend(self._handled(clause))
+                    answers.extend(self.offline and self._jobs() and edits.answer(self, clause) or self._handled(clause))
                 except taking.Pass:
                     if not i:
                         raise   # nothing was written: the model takes the whole message
@@ -1012,8 +1016,13 @@ class Agent:
         tasks = [t for t in self.open_tasks() if t.skill.settled]
         held = {ref: self._held(ref) for ref in ["main", *(t.branch for t in tasks)]}
         self._read_states = held   # the states of the refs asked about now, and no others
-        out = [inquiry.Job(t.skill, held[t.branch][1], t.branch) for t in tasks]
-        main, busy = held["main"][1], {j.skill.name for j in out}
+        main = held["main"][1]
+        out = [j for t in tasks for j in inquiry.running(t.skill, held[t.branch][1], t.branch, self.skills, main)]
+        for k, j in enumerate(out):   # a link to work that runs too is answered with what that work comes to now
+            if links.awaited(j.skill, j.state):
+                lent = links.lent(j.skill, held[j.ref][1], [x.state for x in out if x is not j] + [main], [trips.source(self, t) for t in self.open_tasks()])
+                out[k] = inquiry.running(j.skill.on(lent), lent, j.ref, self.skills, main)[0]
+        busy = {j.skill.name for j in out}
         return out + [inquiry.Job(s, main, "main") for s in settled.jobs(self.skills, main) if s.name not in busy]
 
     def _inquire(self, text: str, n: int) -> Optional[List[Answer]]:
@@ -1176,6 +1185,8 @@ class Agent:
             if inquiry.undo_asked(text) or edits.taken_back(self, text) is not None:
                 return self._undo(text, n)
             answered = self._inquire(text, n) or self._ask_percent(text, n) or self._ask_apart(text, n)
+            if answered is None and self._jobs():
+                answered = moves.untold(self, text, n) or opening.again(self, text, n)
             if answered is not None:
                 return answered
         if not open_ and self._side == "goa":
@@ -1188,6 +1199,9 @@ class Agent:
             return self._begin(text, n, independent=self._busy_elsewhere())
         if isinstance(text, apart.Piece):   # cut from one message: beside the pieces before it, never more of one
             _log.info("%s is a piece of work of its own beside %s", req, [t.branch for t in open_])
+            return self._begin(text, n, independent=True)
+        if self.offline and opening.anew(text, self.skills, open_):
+            _log.info("%s asks for one more piece of the work that runs", req)
             return self._begin(text, n, independent=True)
         target, rel, conf, probed = self._judge(pasted.own_words(text), open_)
         if self._side == "goa" and not getattr(self._now, "sure", False) and self._not_ours(text, open_, rel, probed):
@@ -1469,7 +1483,8 @@ class Agent:
                 elif self._awaits_selection(task) or (self.pending and self.pending["target"] is task):
                     _log.debug("holding merge of %s while clarification is pending", task.branch)
                 elif task.skill.waiting(state):
-                    out += self._hold(task, state, task.skill.waiting(state), main_head or "")
+                    fed = links.feed(self, task, state) if isinstance(task.skill, SpecSkill) else None
+                    out += fed if fed is not None else self._hold(task, state, task.skill.waiting(state), main_head or "")
                 else:
                     gate_err = self._check_completion_gate(task, state)
                     if gate_err is not None:
@@ -2448,6 +2463,9 @@ class Agent:
         if isinstance(target.skill, SpecSkill) and rules.live(state):
             self._notices += rules.turned(target.skill, state, held, inquiry._Words(self.lang))
         target.skill = target.skill.on(state)  # an item that came or went changes what the work is made of
+        for cid in target.skill._items if undo is not None and isinstance(target.skill, lists.ListSkill) else ():
+            if state.get(cid) is not None:
+                state.get(cid).label = target.skill.label(cid)   # an item that has its old name again
         invalid += [c.id for c in state if c.status == INVALID and c.id not in before and c.id not in invalid]
         # a claim the state still holds as before was only said again, not corrected
         same = [old for old in olds if old is not None and state.get(old.id) is old]
@@ -2466,7 +2484,7 @@ class Agent:
         if target.skill.owns(text) and any(c.type == ASSUMPTION for c, _ in fixed):
             target.title = target.skill.title(text)
         # a condition the plan did not have yet is applied, not changed: the reply says it as a supplement does
-        added = [c for c, old in zip(claims, olds) if old is None and not links.beside(c.id)]
+        added = [c for c, old in zip(claims, olds) if old is None and not links.beside(c.id) and c.value is not None]
         if added and not fixed:
             _log.debug("correction on %s only adds %s", target.branch, [c.id for c in added])
             return self._supplement_facts(target, state, added, same, invalid)
@@ -3006,12 +3024,14 @@ class Agent:
                        extra: Optional[Dict[str, str]] = None, quick: bool = False, brief: str = "") -> Answer:
         waiting.stop(self)
         source = f"{ref}@{self.repo.short(sha)}"
+        if extra and extra.get("Inquiry") and ("Worth" not in extra or extra.get("Of")) and any(t.skill.settled for t in self.open_tasks()):
+            text = inquiry.so_far(text, self._jobs(), ref, self.lang)
         if self._notices:
             brief = " ".join([brief, *self._notices]) if brief else ""
             text, self._notices = " ".join([text, *self._notices]), []
         if self._aside_of:
             extra = {**(extra or {}), "Aside": f"req.{self._aside_of}"}
-        offered = offers.take(sha) if extra and extra.get("Inquiry") else ""
+        offered = offers.take(sha, self.repo.rev) if extra and extra.get("Inquiry") else ""
         if (offered or extra and extra.get("Inquiry") == "what-if" and whatif.CLOSED not in extra) and not getattr(self._now, "weighed", False):   # the one gate behind every what-if
             refused = whatif.refused(self, user_text)
             if refused:

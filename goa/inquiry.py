@@ -18,8 +18,8 @@ from . import explain, i18n, links, lists, log, offers, relative, rules, seek, s
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
-from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, _readable_alias,
-                       link_id, same_value)
+from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, PROGRESS, REQUEST, Claim, State,
+                       _readable_alias, link_id, same_value)
 from .skills import Skill
 from .specskill import DEFAULT, CalcError, SpecSkill, _tokens
 
@@ -77,7 +77,7 @@ _NTH = lazy(rf"(?P<ko>{'|'.join(_ORDINAL_KO)}) ?번째|(?P<n>\d+) ?(?:번째|st\
                   rf"|\b(?P<en>{'|'.join(_ORDINAL_EN)})\b|(?P<last>지난번?|저번|이전|\b(?:previous|last)\b)")
 # Words such a question may hold besides the names of values and of the work.
 _SMALL_TALK = lazy(
-    r"왜|이유[가-힣]*|근거[가-힣]*|어째서|이렇게|그렇게|이런|그런|나왔[가-힣]*|나온[가-힣]*|된|됐[가-힣]*|된거야|거야|건가요?|건지|거지|그래[가-힣]*|그런[가-힣]*|거기[가-힣]*|거예요|계산[가-힣]*"
+    r"왜|이유[가-힣]*|근거[가-힣]*|어째서|이렇게|그렇게|이런|그런|나왔[가-힣]*|나온[가-힣]*|된|됐[가-힣]*|된거야|거야|건가요?|건지|거지|그래[가-힣]*|그런[가-힣]*|거기[가-힣]*|그거[가-힣]*|그|값[가-힣]*|금액[가-힣]*|거예요|계산[가-힣]*"
     r"|설명[가-힣]*|원래[가-힣]*|처음[가-힣]*|최초[가-힣]*|당초|이전[가-힣]*|전에[가-힣]*|전엔|직전[가-힣]*|바뀌기|바꾸기|고치기|전|였[가-힣]*|이었[가-힣]*"
     r"|얼마였[가-힣]*|몇|개였[가-힣]*|[개명원일년주시간회건]+(?:였|이었)[가-힣]*|번째|첫|두|세|네|\d+|요청[가-힣]*|했[가-힣]*|줬[가-힣]*|높[가-힣]*|많[가-힣]*|낮[가-힣]*|비싸[가-힣]*|적[가-힣]*"
     r"|why|come|because|so|high|low|much|calculated|computed|worked|get|got|reason|explain|like|original(?:ly)?"
@@ -111,7 +111,9 @@ class Said(NamedTuple):
     cid: str
 
 
-_TOTAL = lazy(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total)\b")
+_TAX = lazy(r"(?<![가-힣])(?:세금|부가세액?|부가 ?가치세액?|vat)(?![가-힣]*\s*(?:율|몇 ?(?:%|퍼센트|프로)))|\b(?:tax|vat)\b(?! rate)")   # what a person calls the amount
+_TAX_NAME = lazy(r"세액|원천징수액|\btax (?:amount|withheld)\b")
+_TOTAL = lazy(r"총 ?금액|총액|총합계?|전체 ?금액|전체 ?합계|합계 ?액|최종 ?금액|(?<![가-힣])합산|\b(?:total amount|overall total|total price|final amount|total|sum)\b")
 _TOTAL_NAME = lazy(r"^합계|총액$|\btotal$")
 
 
@@ -147,7 +149,7 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
         take(name, by_name[name])
     if isinstance(skill, SpecSkill):
         for word, cid in parts_of.items():
-            if cid in ids:
+            if cid in ids and not (_TOTAL.fullmatch(word) and skill.produces and " " in t):   # "지출 총액" is no word for the item "견적 총액"
                 take(word, [cid])
     # parts of names: results only (an input's short names are its keywords), a decision before a finding
     parts: Dict[str, List[str]] = {}
@@ -167,6 +169,11 @@ def _spoken(t: str, skill: Skill, state: State) -> List[Said]:
         totals = [c for c in totals if state.get(c).type == DECISION] or totals
         if len(totals) == 1:
             out.append(Said(m.start(), m.end(), totals[0]))
+    m = _TAX.search(left)
+    if m:
+        taxes = list(dict.fromkeys(cid for name, cid in rows if cid in skill.produces and _TAX_NAME.search(name) and _number(state.get(cid).value)))
+        if len(taxes) == 1:
+            out.append(Said(m.start(), m.end(), taxes[0]))
     return sorted(out)
 
 
@@ -227,6 +234,44 @@ def done(job: "Job") -> State:
         if len(view.claims) != many:
             view._names.clear()  # type: ignore[attr-defined]
     return view
+
+
+def running(skill: Skill, state: State, ref: str, skills: Sequence[Skill], main: State) -> List[Job]:
+    """The jobs of an open request, as they will be with the conditions there are now: every reader is given finished work and
+    work that still runs alike. The steps that are left are done in memory; `early` names what the branch does not hold as
+    confirmed yet (see `so_far`). Formulas and linked work that lean on this work and are not on main come with it."""
+    view = done(Job(skill, state, ref)) if isinstance(skill, SpecSkill) else state
+    if view is not state and getattr(view, "early", None) is None:
+        view.early = {c.id for c in view if c.type in (FINDING, DECISION) and "#" not in c.id and c.status == CONFIRMED  # type: ignore[attr-defined]
+                      and (state.get(c.id) is None or state.get(c.id).status != CONFIRMED)}
+    out = [Job(skill.on(view), view, ref)]
+    if view is not state:
+        out += [Job(s, view, ref) for s in links.followers(skill, view) if s.name != skill.name and any(main.get(c) is None for c in s.produces if view.get(c) is not None)]
+    return out
+
+
+_FIGURE = lazy(r"\d+(?:,\d{3})*(?:\.\d+)?(?:[-:]\d\d)*")
+
+
+def so_far(text: str, jobs: Sequence[Job], ref: str, lang: str) -> str:
+    """`text`, an answer, with a word that the work is not done when it says a result that is not confirmed yet."""
+    say, open_ = _Words(lang), [j for j in jobs if j.ref != "main" and (ref == "main" or j.ref == ref)]
+    if any(w in text for w in (say(*_OPEN_NOW), say(*_NOT_DONE))):
+        return text
+    said = set(_FIGURE.findall(text))
+    for j in open_:
+        for cid in getattr(j.state, "early", ()):
+            c = j.state.get(cid)
+            shown = {format(c.value, ","), j.skill.shown(cid, c.value) if isinstance(j.skill, SpecSkill) else ""} if _number(c.value) else {str(c.value)}
+            for v in shown:
+                found = _FIGURE.findall(str(v))
+                if found and set(found) <= said and (len(found[0]) > 2 or (c.label or "").lower() in text.lower()):
+                    return f"{text}{chr(10) if chr(10) in text else ' '}{say(*_OPEN_NOW)}"
+    return text
+
+
+_OPEN_NOW = ("작업이 끝나지 않아 지금 조건으로 계산한 값입니다.", "The work is still open; this is computed from what is set now.")
+_NOT_DONE = ("작업이 끝나지 않아", "The work is still open")
 
 
 def _suppose(skill: Skill, base: State, claims: Iterable[Claim]) -> State:
@@ -290,9 +335,9 @@ class _Words:
         return f"{nth} 요청" if self.ko else f"your {nth} request"
 
     def unfinished(self, job: Job) -> str:
-        if not job.skill.pending(job.state):
+        if not getattr(job.state, "early", None) and not job.skill.pending(job.state):
             return ""
-        return self("작업이 끝나지 않아 지금 조건으로 계산한 값입니다.", "The work is still open; this is computed from what is set now.")
+        return self(*_OPEN_NOW)
 
 
 def _rows(skill: Skill, ids: List[str], state: State) -> List[str]:
@@ -389,9 +434,16 @@ def _why_moved(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
     ids = [cid for cid in dict.fromkeys(s.cid for s in _spoken(t, skill, state))] or [c for c in skill.produces if state.get(c) is not None and state.get(c).type == DECISION and _number(state.get(c).value)][-1:]
     if not ids:
         return None
-    lines = _lines(repo, job.ref, _owned_ids(job))
+
+    def moved_by(cid: str, lines: Dict[str, List[Claim]]) -> List[Tuple[str, List[Claim]]]:
+        """The conditions that changed with the last change of `cid`."""
+        new = lines[cid][-1]
+        return [(k, v) for k, v in lines.items() if k not in skill.produces and k != cid and len(v) > 1 and (v[-1].from_ == new.from_ or v[-1].at == new.at)]
+
+    asked = ids[:MAX_JOBS]
+    lines = _lines(repo, job.ref, _owned_ids(job), lambda got: all(len(got.get(c, ())) > 1 and (c not in skill.produces or moved_by(c, got)) for c in asked))
     out = []
-    for cid in ids[:MAX_JOBS]:
+    for cid in asked:
         values = lines.get(cid) or []
         label = state.get(cid).label or cid
         if len(values) < 2:
@@ -399,7 +451,7 @@ def _why_moved(text: str, job: Job, say: _Words, repo: Repo) -> Optional[str]:
                            f"The {label} has not changed: it has been {say.exact(skill, cid, state.get(cid).value)} from the start."))
             continue
         old, new = values[-2], values[-1]
-        causes = [(k, v) for k, v in lines.items() if k not in skill.produces and len(v) > 1 and k != cid and v[-1].from_ == new.from_ or k not in skill.produces and k != cid and len(v) > 1 and v[-1].at == new.at]
+        causes = moved_by(cid, lines)
         because = ", ".join(f"{v[-1].label or k} {say.value(skill, k, v[-2].value)} → {say.value(skill, k, v[-1].value)}" for k, v in causes)
         if not because:
             later = [(k, v) for k, v in lines.items() if k in skill._items and len(v) > 1] if isinstance(skill, SpecSkill) else []
@@ -708,21 +760,37 @@ def _value_of(text: str, job: Job, say: _Words) -> Optional[str]:
     if not said or not _only_about(t, said, skill, job.state):
         return None
     rows = [job.state.get(cid) for cid in dict.fromkeys(s.cid for s in said)]
-    return " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.exact(skill, c.id, c.value)}입니다.",
-                        f"The {c.label or c.id} is {say.exact(skill, c.id, c.value)}.") for c in rows)
+    out = " ".join(say(f"{i18n.josa(c.label or c.id, '은/는')} {say.exact(skill, c.id, c.value)}입니다.",
+                       f"The {c.label or c.id} is {say.exact(skill, c.id, c.value)}.") for c in rows)
+    early = getattr(job.state, "early", set())
+    left = [job.state.get(cid).label or cid for cid in skill.produces if cid in early]
+    if left and not early.intersection(c.id for c in rows) and any(c.type in (FINDING, DECISION) for c in rows):   # settled, and the rest is not
+        out += say(f" {i18n.josa(', '.join(left[:3]), '은/는')} 아직 진행 중입니다.", f" The {i18n.join(left[:3], 'en')} {'is' if len(left) == 1 else 'are'} still in progress.")
+    return out
 
 
 # --- the past ---------------------------------------------------------------------------------------------------------------
-def _lines(repo: Repo, ref: str, ids: Iterable[str]) -> Dict[str, List[Claim]]:
-    """Claim id -> its confirmed values on the way to `ref`, oldest first, a value that stayed the same once."""
-    ids, out = set(ids), {}
-    for sha in reversed([s for s, _ in repo.first_parents(ref, MAX_COMMITS)]):
-        state = repo.read_state(sha)
+def _lines(repo: Repo, ref: str, ids: Iterable[str], enough: Optional[Callable[[Dict[str, List[Claim]]], bool]] = None) -> Dict[str, List[Claim]]:
+    """Claim id -> its confirmed values on the way to `ref`, oldest first, a value that stayed the same once.
+
+    Read from the newest commit back, and no further than `enough` says: why a value moved last is in the last few commits
+    of a long conversation. A run of one value is told by the claim that began it."""
+    ids, back = set(ids), {}   # newest first
+    for sha, _ in repo.first_parents(ref, MAX_COMMITS):
+        state, moved = repo.read_state(sha, shared=True), False
         for cid in ids:
             c = state.get(cid)
-            if c is not None and c.status == CONFIRMED and (cid not in out or not same_value(out[cid][-1].value, c.value)):
-                out.setdefault(cid, []).append(c)
-    return out
+            if c is None or c.status != CONFIRMED:
+                continue
+            runs = back.setdefault(cid, [])
+            if runs and (runs[-1] is c or same_value(runs[-1].value, c.value)):
+                runs[-1] = c
+            else:
+                runs.append(c)
+                moved = moved or len(runs) > 1
+        if moved and enough is not None and enough({k: v[::-1] for k, v in back.items()}):
+            break
+    return {k: [c.clone() for c in reversed(v)] for k, v in back.items()}
 
 
 def _owned_ids(job: Job) -> List[str]:

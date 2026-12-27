@@ -63,6 +63,7 @@ _NUMBER = lazy(r"\d{4}-\d{2}-\d{2}|[₩$€]?\d[\d,.]*(?:\s?(?:천만|백만|십
 _WORDS = lazy(r"·*[가-힣]+|·*[a-z]+(?:['’][a-z]+)?|·+")
 # --- English -------------------------------------------------------------------------------------------------------------------
 _EN = frozenset("""
+undo undid redo redid reapply re-apply
 a an the this that these those it its it's it’s they them their there he him his she her we us our you your i me my mine i'll i’ll i'd i’d i'm i’m we'll we’ll we'd we’d let's let’s lets let who which what that's that’s there's one's
 and or but so then than also too plus with without for of on in at to from by per as into onto up down off out over under about around after before again back away instead rather only just even still now today yesterday tomorrow already later earlier sooner
 please thanks thank kindly sorry oh ok okay yes yeah yep no nope not hi hello hey well actually wait right sure fine great good perfect hmm um uh oops pls btw anyway maybe

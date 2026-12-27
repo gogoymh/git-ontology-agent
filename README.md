@@ -316,6 +316,11 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | You say | What happens |
 | --- | --- |
 | "What if the quantity were 30?" | the results with 30 next to the ones now; nothing is stored |
+| "Can you set the quantity to 30?", "Oops, wrong quantity. It's 30", "Redo it with a quantity of 30" | the same correction as "change the quantity to 30", in English and in Korean, on finished and running work |
+| "What quantity gives a total of 3,300,000?", "Compare the total for a quantity of 10 and 20" | answered with the result you named; nothing is stored |
+| "How does the total depend on the quantity?" | a row for each of five quantities around the current one |
+| "What did you assume?" | the values you gave, each with its request, and the defaults |
+| "What matters most?", "Who set the VAT?", "Remind me of the total" | one short answer from the stored claims |
 | "What if the unit price goes up 10%?", "What if the quantity doubled?" | the ratio worked out on the value there is: ₩363,000 |
 | "What if the quantity were 30?", then "OK, go with that" | the value on offer becomes one ordinary correction, from the request that accepts it; if the work changed in between, it asks first |
 | "What if the quantity were 30?", "and with a 10% discount on top?", then "do both" | the second stands on the first: ₩445,500; both values go in as one correction |
@@ -333,6 +338,9 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Keep the total under 400,000", then "Change the quantity to 30" | held back, with the highest quantity that fits (24); "Change it anyway" goes ahead |
 | "What unit price makes the grand total exactly 440,000?" | 20,000, or the nearest value and what it gives |
 | "Save this as plan A", "Compare plan A and plan B", "Go back to plan A" | plans are commits: compared side by side, restored as a correction |
+| Any of these before the work is done | the same answer and the same end state as afterwards; a result that is not committed yet is computed in memory and said to be unfinished, and nothing is stored |
+| A quote, a list of expenses, "Add the quote total to the expenses" while both run | the quote merges first, its total flows into the list, and a later change of the quote recomputes only what leans on it; if the quote is stopped, the list ends without the link and says why |
+| "Show me the quote", "Prepare the quote for the client" when there is one | the quote there is; a second one begins only when you ask for a new one |
 | "Don't change the quantity", "Keep the quantity as it is and set the unit price to 20,000" | what you rule out stays; only the rest changes |
 | "Set the discount to 30,000 won", "make it 30" | a number that fits no input, or could mean several, is asked about; a known unit such as 240 months on a loan in years is converted |
 | "New quote: 10 units at 15,000 won", then "Change the first quote's quantity to 30" | both quotes stay on `main`; only the first is worked out again |
@@ -417,6 +425,10 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Quote: 4 chairs and 2 desks", then "chairs are 120,000 won and desks 300,000 won" | the prices left out are asked for, then worked out: ₩1,188,000 with VAT |
 | "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
 | "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
+| "Set lunch and coffee to 13,000 and 5,000 respectively", "Take 500 off coffee", "Bring lunch down to 10,000" | each name takes its own value; 4,000; 10,000. "Raise lunch to 10,000" stores nothing when it is 12,000 already, and says so |
+| "Swap taxi for bus 1,500", "I forgot snacks 3,000", "That was dinner, not lunch" | the item is replaced, added or renamed; a new name keeps the numbers and rewrites the results that say it |
+| "What if I raise lunch by 1,000?", "What would it be without taxi?" | what that change would come to, next to what it is now; nothing is stored |
+| "What is the difference between lunch and taxi?", "Is coffee bigger than taxi?", "What is the median?" | 3,500; "No"; 8,500 |
 | "What share is lunch?", "What is the total without taxi?", "Which items are over 5000?", "Sort by amount" | 48%; 16,500; lunch and taxi; largest first. The list stays as it is |
 | "Set the desk price to the same as the chair" | 120,000, worked out this once; "Always set the desk price to the same as the chair" keeps them linked |
 | "Split a $90 dinner between 3. I paid $60 and Sam paid $30" | $30 each: the other one → I $30 |

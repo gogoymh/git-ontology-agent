@@ -59,12 +59,7 @@ def read(text: str) -> Optional[Wish]:
 
 def _offered(a: "Agent") -> Optional[Dict[str, Any]]:
     """The newest offer in the answers: its request, the commit it was worked out on ("at"), and the sets of values."""
-    try:
-        rows = a.repo.log("answers", n=LOOK_BACK)
-    except RuntimeError:
-        return None
-    for _, body in rows:
-        tr = inquiry.trailers(body)
+    for _, tr in notes.replies(a, LOOK_BACK):
         if tr.get(whatif.CLOSED):
             return None   # the question after the offer worked out nothing that can be taken up
         if tr.get("Offers"):
@@ -83,11 +78,11 @@ def _together(a: "Agent", got: Dict[str, Any], count: int) -> Optional[Dict[str,
     """"둘 다 반영해줘" after what-ifs asked one by one: their values in one set, or None when two of them set the same input."""
     row = got["sets"][0]
     values = {cid: v for cid, v in row["values"]}
-    for _, body in a.repo.log("answers", n=count)[1:]:
+    for _, tr in notes.replies(a, count)[1:]:
         if len(values) >= count:
             break
         try:
-            before = json.loads(inquiry.trailers(body).get("Offers", ""))
+            before = json.loads(tr.get("Offers", ""))
         except ValueError:
             break
         if len(before["sets"]) != 1 or before["sets"][0]["skill"] != row["skill"]:
@@ -226,7 +221,7 @@ def _put(a: "Agent", text: str, n: int, got: Dict[str, Any], row: Dict[str, Any]
     line, ids = _line(a, row, say), [cid for cid, _ in row["values"]]
     then = a.repo.read_state(got["at"])
     held = lambda s: {c.id: c.value for c in s if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and job.skill.names(c.id)}  # noqa: E731
-    was, has = held(then), held(now)
+    was, has = held(_ended(job.skill, then)), held(_ended(job.skill, now))
     moved = [cid for cid in {**was, **has} if cid not in was or cid not in has or not same_value(was[cid], has[cid])]
     if moved and not all(cid in has and same_value(has[cid], v) for cid, v in row["values"]):
         names = ", ".join(dict.fromkeys(f"{(now.get(c) or then.get(c)).label or c}" for c in moved[:3]))
@@ -243,6 +238,12 @@ def _put(a: "Agent", text: str, n: int, got: Dict[str, Any], row: Dict[str, Any]
         return a._correct_main(settled.Reading(job.skill, claims, []), text, n, bool(a.open_tasks()))
     task = next(x for x in a.open_tasks() if x.branch == job.ref)
     return a._correct_open(task, claims, text, n, {})
+
+
+def _ended(skill: Any, state: State) -> State:
+    """`state` with every step of `skill` taken: a usual value GOA put in on the way there is no change of anybody's."""
+    skill = skill.on(state)
+    return inquiry._finish(skill, state.copy()) if skill.settled else state
 
 
 def _order(job: "inquiry.Job", row: Dict[str, Any], say: Any) -> str:

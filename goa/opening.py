@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 
 from . import i18n, inquiry, log, notes, settled, speech
 from .ontology import State
-from .patterns import lazy
+from .patterns import later, lazy
 from .skills import CalendarSkill, TripSkill
 from .specskill import SpecSkill
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("opening")
+handover = later("handover")
 
 _ASKED_KO = lazy(r"(?:계산|산출|산정|추산|추정|작성|준비|정리|계획|관리|배분|보충|검토|분석|비교|견적|예약|정산|생성|시작|진행|처리|확인|요청|설계|구성|편성|배차)\s?(?:을|를|도|좀|서)?\s?(?:다시 |새로 |한번 |좀 )*(?:해|부탁|하자|하고|할래|할게|해야|하려|하고 ?싶|시켜|돌려|내|봐|필요)"
                  r"|(?:만들|짜|세워|뽑|잡아|맡|꾸려|그려|써|작성해|내|보내|돌려|구해|맞춰|나눠|시작해|끝내|챙겨|해)(?:어|아)?\s?(?:줘|주세요|주라|줄래|주실|주시|봐|보자|둬|달라|드려|야 ?(?:해|돼|하|되)|놓)"
@@ -120,9 +121,14 @@ def starter(skill: Any) -> str:
 
 def answer(a: "Agent", text: str, n: int, skill: Any) -> Optional[List["Answer"]]:
     """What a message that names work without asking for it gets; None when it opens the work."""
-    if opens(text, skill):
+    of = _there(a, text, skill)
+    if of is None and opens(text, skill):
         return None
     say, t = inquiry._Words(a.lang), text.lower()
+    if of is not None:
+        _log.info("req.%d says no value of a %s that can be used, and there is one: nothing opened", n, skill.name)
+        return notes.tell(a, text, n, "talk", say(f"말씀하신 내용을 어디에 반영할지 알 수 없어 {i18n.josa(of, '은/는')} 그대로 두었습니다. 바꿀 항목 이름과 값을 함께 말씀해 주세요.",
+                                                  f"I can't tell what that changes, so the {of} stays as it is. Tell me the name of the value to change and the new value."))
     _log.info("req.%d names %s but asks for no work: nothing opened", n, skill.name)
     if isinstance(skill, CalendarSkill):
         return notes.tell(a, text, n, "talk", say("회의에 관한 말씀이라 일정은 조회하지 않았습니다. 내일 회의 시간이 필요하면 ‘내일 회의 몇 시야?’라고 물어 주세요.",
@@ -131,6 +137,55 @@ def answer(a: "Agent", text: str, n: int, skill: Any) -> Optional[List["Answer"]
         return notes.tell(a, text, n, "talk", say("출장 일정은 새로 짜지 않았습니다. 일정이 필요하면 ‘부산 출장 계획 짜줘’처럼 말씀해 주세요.",
                                                   "I planned no trip, since you did not ask for one. Say “Plan a Busan trip” when you want one."))
     return notes.tell(a, text, n, "talk", " ".join(filter(None, [_about(skill, say, bool(_DEFINE.search(t) or _HOW.search(t) or _WORTH.search(t))), _start_with(skill, say)])))
+
+
+_RESULT_OF = lazy(r"(?:총액|합계|총합|결과|세액)의\s|\b(?:of|from) the [a-z ]{0,20}(?:total|result|sum)\b")
+
+
+def _there(a: "Agent", text: str, skill: Any) -> Optional[str]:
+    """The title of the `skill` work there is when `text` ("견적 총액의 10%를 상여금으로 해줘") speaks of its result and says no value a new
+    one could begin with; else None. A second piece made of nothing but usual values is never what is asked for."""
+    if not isinstance(skill, SpecSkill) or not _RESULT_OF.search(text.lower()):
+        return None
+    job = next((j for j in a._jobs() if j.skill.name == skill.name), None)
+    if job is None or any(c.value is not None for c in skill.interpret(text, "probe", State(), 0)):
+        return None
+    return job.skill.title_on("", job.state)
+
+
+_ANOTHER = lazy(r"새로|새 |새로운|또 |하나 ?더|한 ?(?:개|건|장|부) ?더|다른|별도|따로|추가로|두 ?번째|\b(?:another|new|second|separate|different|one more|other)\b")
+_IN = lazy(r"(영어|영문)|(한국어|한글|국문)|\bin (english)\b|\bin (korean)\b")
+
+
+_NEW_ONE = lazy(r"(?:새로|새롭게|새|또|다른|하나 ?더|별도로?|따로|추가로)\s[가-힣 ]{0,12}?(?:만들|작성|뽑|짜)|(?:하나|한 ?(?:개|건|장|부)) ?더 ?(?:만들|작성|뽑|짜)|^\W*(?:please |now )*(?:make|create|write|draft|prepare|start|begin)(?: me| us)? (?:a new|another|a second|one more|a separate)\b")
+
+
+def anew(text: str, skills: Any, open_: Any) -> bool:
+    """Whether `text` asks for one more piece of a work that runs: its values are no corrections of the one there is."""
+    if len(text) > 400 or not _NEW_ONE.search(text.lower()):
+        return False
+    own = settled.owners(skills, text)
+    return len(own) == 1 and isinstance(own[0], SpecSkill) and any(t.skill.name == own[0].name for t in open_)
+
+
+def again(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
+    """What a message gets that calls work by its name and says no value of it, when there is such work: that work is shown,
+    and no second piece with nothing but usual values is begun ("견적 내용 정리해서 줘"). Asking for another one is said so."""
+    t = text.lower()
+    if len(t) > 80 or re.search(r"\d", t) or _ANOTHER.search(t) or _COLON.match(t):
+        return None
+    own = settled.owners(a.skills, text)
+    if len(own) != 1 or type(own[0]) is not SpecSkill or not opens(text, own[0]) or _reads(own[0], text):
+        return None
+    job = next((j for j in a._jobs() if j.skill.name == own[0].name), None)
+    if job is None:
+        return None
+    m = _IN.search(t)
+    code = ("en" if m.group(1) or m.group(3) else "ko") if m else "ko" if inquiry._Words(a.lang).ko else "en"
+    _log.info("req.%d calls %s by name and says no value: shown, nothing opened", n, job.skill.name)
+    if not m:
+        a._notices.append(inquiry._Words(a.lang)("하나 더 만들려면 새 값과 함께 ‘새로 만들어줘’라고 말씀해 주세요.", "To make another one, say “a new one” with its values."))
+    return handover._shown(a, text, n, [job], code)
 
 
 def _about(skill: SpecSkill, say: "inquiry._Words", asked: bool) -> str:

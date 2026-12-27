@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, log, measure, notes, several, settled
+from . import earlier, i18n, inquiry, log, measure, notes, several, settled
 from .lists import ListSkill
 from .ontology import CONFIRMED, State
 from .patterns import lazy
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 _log = log.get("across")
 MAX_CHARS = 160
 _GAP = lazy(r"차이|차액|보다|격차|빼면|\b(?:difference|gap|more than|less than|minus|exceed|compared (?:to|with))\b|\bhow much (?:more|less|higher|lower|bigger|smaller)\b")
-_SUM = lazy(r"더하|더한|합치|합친|합하|합한|합쳐|플러스|\b(?:add(?:ed)?|plus|sum of|together|combined|in total)\b")
+_SUM = lazy(r"더하|더한|더해|합치|합친|합하|합한|합쳐|플러스|\b(?:add(?:ed)?|plus|sum of|together|combined|in total)\b")
 _AND = lazy(r"[가-힣](?:이랑|랑|하고|과|와|보다|에서|에|이)(?=\s|$)|\b(?:and|than|plus|to|from|minus)\b")
 _STORE = lazy(r"(?:넣어|바꿔|변경|추가|저장|수정)\s?(?:줘|주세요)|\b(?:set|change|store|save|put)\b")
 _TWO = lazy(r"(?P<a>\d+(?:\.\d+)?)\s?(?P<u>%|퍼센트|percent|개|박스|명|개월|년|시간|units?|months?|years?)\s*(?:할인)?(?:일 ?때|이면|일|면|인 ?경우|으로 하면)?\s*(?:와|과|랑|이랑|하고|보다|vs|discount than(?: with| for| at)?|discount and|than(?: with| for| at)?|and|or)\s*(?:a |the )?(?P<b>\d+(?:\.\d+)?)\s?(?P=u)")
@@ -52,11 +52,29 @@ def _titled(a: "Agent", rows: Sequence[Tuple[int, str, Any, "inquiry.Job"]]) -> 
     return [f"{j.skill.title_on('', j.state)} {label}" for _, label, _, j in rows]
 
 
+_THE_TWO = lazy(r"\b(?:both|the two|them|the totals)\b|(?<![가-힣])(?:둘|두 (?:개|업무|합계|결과))")
+
+
+def _the_two(a: "Agent", t: str) -> List[Tuple[int, str, Any, "inquiry.Job"]]:
+    """What each of the only two pieces of work comes to, for "add up the two totals"."""
+    if not _THE_TWO.search(t):
+        return []
+    out = []
+    for i, job in enumerate(j for j in a._jobs() if isinstance(j.skill, SpecSkill)):
+        state = inquiry.done(job)
+        c = state.get(measure._ends(job, state) or "")
+        if c is None or not inquiry._number(c.value):
+            return []
+        out.append((i, c.label, c.value, job))
+    return out
+
+
 def _both(a: "Agent", t: str, text: str, n: int) -> Optional[List["Answer"]]:
     gap, total = _GAP.search(t), _SUM.search(t)
-    if not (gap or total) or not _AND.search(t) or re.search(r"\d", t):
+    if not (gap or total) or re.search(r"\d", t):
         return None
-    rows = _results(a, t)
+    rows = _results(a, t) if _AND.search(t) else []
+    rows = rows or (_the_two(a, t) if total else [])
     if len(rows) != 2 or rows[0][3].skill.name == rows[1][3].skill.name:
         return None
     if len({str(c.value) for r in rows for c in r[3].state if c.id.partition("@")[0].endswith(".currency") and c.value} | {"KRW"}) > 1:
@@ -135,7 +153,7 @@ def _aside(a: "Agent", t: str, text: str, n: int) -> Optional[List["Answer"]]:
 
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     t = " ".join(text.lower().split())
-    if len(t) > MAX_CHARS or _STORE.search(t) or not (inquiry._asks(t) or re.search(r"차이|얼마|알려|[?？]", t)):
+    if len(t) > MAX_CHARS or _STORE.search(t) or not (inquiry._asks(t) or re.search(r"차이|얼마|알려|[?？]", t) or earlier.SUM_UP.search(t) and _THE_TWO.search(t)):
         return None
     for read in (_aside, _versus, _both):
         got = read(a, t, text, n)

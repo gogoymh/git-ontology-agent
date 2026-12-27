@@ -44,37 +44,49 @@ class Amounts(unittest.TestCase):
                 self.assertNotIn("부산", said + str(talk.values()))
 
 
+PIECES = {"blank": " ", "tab": "\t", "line": "\n", "comma": ",", "digit": "3", "sentence": "수량을 12개로 바꿔줘 ", "date": "2027-01-04 ", "step": "거기서 3만원 빼면 ", "point": "두 번째 요청 때로 ",
+          "both": "수량은 3개로 하고 ", "check": "총액이 3만원 맞아 ", "span": "10부터 50까지 ", "paid": "내가 3만원 냈고 ", "with": "민지랑 ",
+          "asks": "총액이 3만원 넘는지 알려주고 ", "part": "12개 중 3개만 ", "fee": "설치비 3만원 넣고 ", "city": "대구 출장도 ", "slip": "제작이 2일 밀리면 ", "did": "빨래랑 ",
+          "waits": "고객이 승인하면 ", "but": "의자 빼고 ", "tier": "50개 이상이면 5%, ", "sold": "컵 9개 팔았는데 ",
+          "refund": "택시 환불받았고 ", "worth": "환율 얼마야 ", "of": "견적 총액의 ", "again": "새로 하나 더 ", "back": "최근 정정 2개 ", "show": "견적서 다시 보여 "}
+FRAMES = ("수량을{}12개로 바꿔줘", "만약{}수량이 12개면?", "1부터{}60까지 더하면?")
+
+
+def longest(case, size, opening):
+    slow, opened = [], Talk(case, opening).packed()
+    for name, piece in PIECES.items():
+        for frame in FRAMES:
+            talk = opened.again(case)
+            text = frame.replace("{}", piece * (size // len(piece)))
+            start = time.process_time()
+            talk.say(text)
+            spent = time.process_time() - start
+            if spent > 3:
+                slow.append((name, frame, round(spent, 1)))
+    return slow
+
+
 class LongMessages(unittest.TestCase):
     """CPU time, so that a busy machine fails nothing; the bound is the three seconds a user would wait."""
 
-    PIECES = {"blank": " ", "tab": "\t", "line": "\n", "comma": ",", "digit": "3", "sentence": "수량을 12개로 바꿔줘 ", "date": "2027-01-04 ", "step": "거기서 3만원 빼면 ", "point": "두 번째 요청 때로 ",
-              "both": "수량은 3개로 하고 ", "check": "총액이 3만원 맞아 ", "span": "10부터 50까지 ", "paid": "내가 3만원 냈고 ", "with": "민지랑 ",
-              "asks": "총액이 3만원 넘는지 알려주고 ", "part": "12개 중 3개만 ", "fee": "설치비 3만원 넣고 ", "city": "대구 출장도 ", "slip": "제작이 2일 밀리면 ", "did": "빨래랑 ",
-              "waits": "고객이 승인하면 ", "but": "의자 빼고 ", "tier": "50개 이상이면 5%, ", "sold": "컵 9개 팔았는데 "}
-    FRAMES = ("수량을{}12개로 바꿔줘", "만약{}수량이 12개면?", "1부터{}60까지 더하면?")
-
-    def longest(self, size, opening):
-        slow = []
-        for name, piece in self.PIECES.items():
-            for frame in self.FRAMES:
-                talk = Talk(self, opening)
-                text = frame.replace("{}", piece * (size // len(piece)))
-                start = time.process_time()
-                talk.say(text)
-                spent = time.process_time() - start
-                if spent > 3:
-                    slow.append((name, frame, round(spent, 1)))
-        return slow
-
     def test_two_thousand_characters(self):
-        self.assertEqual(self.longest(2000, QUOTE), [])
+        self.assertEqual(longest(self, 2000, QUOTE), [])
 
-    def test_twenty_thousand_characters(self):
-        self.assertEqual(self.longest(20000, QUOTE), [])
+    def test_while_the_work_still_runs(self):
+        slow = []
+        for piece in ("i got the taxi refunded ", "make a new ", "견적서 새로 ", "환율은 얼마 ", "견적 총액의 10% ", " ", "the last 2 corrections "):
+            for frame in ("{}", "{}보여줘", "취소{}해줘", "how much is the {}"):
+                talk = Talk(self)
+                talk.submit(QUOTE)
+                start = time.process_time()
+                talk.submit(frame.replace("{}", piece * (20000 // len(piece))))
+                if time.process_time() - start > 3:
+                    slow.append((piece, frame))
+        self.assertEqual(slow, [])
 
     def test_beside_a_schedule(self):
         """Dates blanked out side by side once made a run of blanks three patterns shared out in every way."""
-        self.assertEqual(self.longest(190, "일정 짜줘: 조사 4일, 구축 6일, 시작일 2027-03-02"), [])
+        self.assertEqual(longest(self, 190, "일정 짜줘: 조사 4일, 구축 6일, 시작일 2027-03-02"), [])
 
 
 if __name__ == "__main__":
