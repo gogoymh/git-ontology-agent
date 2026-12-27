@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 _log = log.get("frames")
 entries = later("entries")     # the same for the items of a list
+entryask = later("entryask")   # and what is asked of them
 MAX_CHARS = 240      # a longer message says more than one thing
 NAME, NUM, JOB = "[\ue100-\ue1ff]", "[\ue280-\ue37f]", "[\ue000-\ue03f]"
 
@@ -486,6 +487,8 @@ def _begins(a: "Agent", text: str) -> bool:
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """What a message in one of these wordings gets; None for any other message."""
     got = entries.answer(a, text)
+    if got is None:
+        got = entryask.answer(a, text)
     if got is not None:
         return got
     m = _read(a, text)
@@ -520,7 +523,7 @@ def _tell(a: "Agent", text: str, kind: str, said: str, ref: str) -> List["Answer
 
 def reads(a: "Agent", text: str) -> bool:
     """Whether `answer` would take `text` (see goa.taking)."""
-    if entries.reads(a, text):
+    if entries.reads(a, text) or entryask.read(a, text) is not None:
         return True
     m = _read(a, text)
     if m is None:

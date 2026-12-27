@@ -136,6 +136,7 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
                     break
         elif skill.kind != lists.QUOTE:
             m = _OWN_FIELD.match(t, b)
+            m = None if m and m.group().strip() == "pay" and skill.kind != listkinds.PAY else m    # "who does Park pay?"
             b = m.end() if m else b
             before = re.search(r"\b(?:amount|cost|price|score|value|quantity|number|votes|pay|days) (?<![\d,] days )(?:of|for) (?:the |my )?$", t[:a])
             a = before.start() if before else a
@@ -154,6 +155,10 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
         a, b, value = n.start, n.end, n.value
         if re.match(r"월(?![가-힣]*\s?\d*원)", left[b:]) and re.fullmatch(r"\d{1,2}", left[a:b]):
             continue   # "4월": a name
+        if re.match(r"\s?(?:등(?![가-힣]*급)|위(?!스키)|년(?=[에이간]|\s|$)|시(?=\s|에|부터))", left[b:]) and re.fullmatch(r"\d{1,2}", left[a:b]):
+            continue   # "1등", "1년에", "10시에": a place and a time, and no value
+        if re.match(r"\s?(?:달(?=에|\s|$|간|이면)|사람|번(?!째))", left[b:]) and re.fullmatch(r"한|1|일", left[a:b]):
+            continue   # "한 달에", "한 사람당"
         times = re.match(r"\s?배|\s?times\b|x\b", left[b:])
         if value is None and times and re.fullmatch(r"\d{1,6}(?:\.\d{1,4})?", left[a:b]):
             value = float(left[a:b]) if "." in left[a:b] else int(left[a:b])
@@ -226,6 +231,10 @@ class Rename(NamedTuple):
     name: str
 
 
+class Bought(NamedTuple):
+    items: List[str]             # of a shopping list; all of it when empty
+
+
 class Unclear(NamedTuple):
     """A clause that is about the list, and cannot be done as it is said."""
     ko: str
@@ -246,7 +255,7 @@ _OFF_EN = r"(?:remove|delete|drop|exclude|cancel|scratch|cut|skip|omit|strike|ge
 _LIST_EN = rf"(?: (?:from|off|of|on|in)(?: of)? (?:the |my |our |this )?(?:{JOB}|list|total|it|there))?"
 _DROP_EN = lazy(rf"{frames._OH}{frames._POL}(?:{_OFF_EN} (?:the |my |our )?{_SOME}(?: entirely| altogether| completely)?|(?:take|leave|cut|cross|throw|get|pull) (?:the |my |our )?(?P<items2>{NAME}(?:{_SEP}{NAME})*) (?:out|off|away))(?: entirely| altogether)?{_LIST_EN}{frames._POLITE}{_END}"
                 rf"|{frames._OH}(?:(?:we|i) (?:no longer|do not|don['’]?t) (?:need|want|have|buy|use) (?:the |my |our )?(?P<items3>{NAME}(?:{_SEP}{NAME})*)(?: any ?more| any longer| after all)?|(?:the |my |our )?(?P<items4>{NAME}(?:{_SEP}{NAME})*) (?:(?:is|are|was|were|got) (?:no longer needed|not needed|not needed any ?more|cancel(?:l)?ed|off the list|out|gone|called off)|(?:can|should) (?:go|be removed|be dropped|come off))|(?:forget|never ?mind) (?:about )?(?:the |my )?(?P<items5>{NAME}(?:{_SEP}{NAME})*)){frames._POLITE}{_END}")
-_OK_NOT = lazy(r"안 ?(?:사기로|하기로|해도 ?(?:돼|됩)|사도 ?(?:돼|됩)|쓰기로|쓸래|할래|할게|살래|살게)[가-힣]*|필요 ?(?:가 |는 )?없[가-힣]*|\b(?:do not|don['’]?t) (?:need|want|have|forget)\b|깜[빡박]|못 ?(?:적|넣|썼|말)[가-힣]*")
+_OK_NOT = lazy(r"안 ?(?:냈|낸 ?(?:걸|거|것)|사기로|하기로|해도 ?(?:돼|됩)|사도 ?(?:돼|됩)|쓰기로|쓸래|할래|할게|살래|살게)[가-힣]*|필요 ?(?:가 |는 )?없[가-힣]*|\b(?:do not|don['’]?t) (?:need|want|have|forget)\b|깜[빡박]|못 ?(?:냈|낸|적|넣|썼|말)[가-힣]*")
 # a new item: what is said is an item, and one of these says that it was missing
 _P = r"(?P<p>[^\ue000-\ue1ff?？]{1,120}?)"
 _ADDV = r"(?:추가|넣|더해|더하|포함|끼워|끼우|적어|써 ?(?=줘|주|넣))"
@@ -325,6 +334,9 @@ def _clause(m: Marked, t: str, raw: str) -> Any:
     ko = bool(re.search("[가-힣]", t)) or not re.search("[a-z]", t)
     n_items, n_numbers = len(re.findall(NAME, t)), len(re.findall(NUM, t))
     body = re.sub(r"^\s*(?:(?:그리고|그럼|또|아|참|근데|그런데|and|then|also|please|now|so|ok(?:ay)?)[\s,]+)+", "", t).strip()
+    own = _of_kind(m, t, raw, ko)
+    if own is not None:
+        return own
     if m.job.skill.kind == lists.SPLIT and _OWES_LESS.search(t):
         return None   # "준호는 5천원 빼줘": what that person owes, not what that person paid (see goa.workmore)
     if n_items == 1 and n_numbers <= 2:
@@ -372,6 +384,42 @@ def _clause(m: Marked, t: str, raw: str) -> Any:
         hit = _ADD_APART.match(t) if ko and not n_items else None
         if hit:
             return Add(_new_said(m, raw[hit.start("name"):hit.end("name")] + " " + raw[hit.start("n"):hit.end("n")]))
+    return None
+
+
+# what is only said of one kind of list
+_NONE_KO = {lists.SPLIT: lazy(rf"{_LEAD_KO}(?P<l>{NAME})(?:은|는|이|가)?\s?(?:돈(?:을|은)?\s?)?(?:하나도\s|아무것도\s|한 ?푼도\s)?(?:안|못) ?(?:냈[가-힣]*|낸 ?(?:걸|거|것)(?:으)?로\s?{_E}|냄){_END}"),
+            listkinds.STOCK: lazy(rf"{_LEAD_KO}(?P<l>{NAME})(?:은|는|이|가|도)?\s?(?:이제\s|벌써\s)?(?:다\s|전부\s|모두\s|하나도\s)?(?:없(?:어|다|음|네|습니다|어요|네요)|떨어졌[가-힣]*|떨어짐|동났[가-힣]*|동남|품절[가-힣]*|소진됐[가-힣]*|바닥났[가-힣]*){_END}")}
+_NONE_EN = {lists.SPLIT: lazy(rf"{frames._OH}(?P<l>{NAME}) (?:paid (?:nothing|zero)|(?:did not|didn['’]?t|never) (?:pay|put in|chip in)(?: anything| a thing| any of it)?|has(?:n['’]?t| not) paid(?: anything)?){_END}"),
+            listkinds.STOCK: lazy(rf"{frames._OH}(?:(?:we|i)(?:['’](?:re|m)| are| am| have| ['’]ve)? (?:all |completely |fresh |now )?(?:out of|ran out of|run out of|have no more|have no)|there (?:are|is) no(?: more)?) (?:the |any )?(?P<l>{NAME})(?: left| any ?more| in stock)?{_END}|{frames._OH}(?:the )?(?P<l2>{NAME}) (?:is|are|has|have) (?:all |now |completely )*(?:gone|out|sold out|out of stock|run out){_END}")}
+_JOINS_KO = lazy(rf"{_LEAD_KO}(?P<name>[가-힣A-Za-z]{{1,12}}?)(?:도|까지)\s?(?:같이\s?|함께\s?)?(?:껴|끼워|끼우|나눠|나누|내기로|포함|넣어|추가|참여|합류|낼){_E}{_END}")
+_JOINS_EN = lazy(rf"{frames._OH}(?P<name>[A-Za-z]{{1,20}}) (?:is|was|will be) (?:splitting|sharing|joining|chipping in|in on|part of)(?: (?:it|this|the bill|us|with us|in|on it))*(?: too| as well| also)?{_END}|{frames._OH}{frames._POL}(?:add|include|count) (?P<name2>[A-Za-z]{{1,20}})(?: in)?(?: too| as well| also)?(?: (?:to|in) the (?:split|bill))?{_END}")
+_HAVE = [lazy(rf"{_LEAD_KO}{_SOME}(?:은|는|이|가|도)?\s?(?:이미|벌써|집에)\s?(?:집에\s?)?(?:있[가-힣]*|샀[가-힣]*|사 ?뒀[가-힣]*|사 ?놨[가-힣]*){_END}"), lazy(rf"{frames._OH}(?:i|we)(?:['’]ve| have)? already (?:have|got|bought|have got) (?:the |some |any )?{_SOME}{_END}")]
+_HAVE_ALL = lazy(rf"{_LEAD_KO}(?:이제\s)?(?:다|전부|모두|싹 ?다)\s?(?:샀|구매했|구입했|사 ?왔|담았|챙겼)(?:어요?|다|음|습니다|네|지)?{_END}|{frames._OH}(?:i|we)(?:['’]ve| have)? (?:already )?(?:bought|got|have|picked up|gotten) (?:everything|it all|all of (?:it|them)|them all|the whole list)(?: on the list| already| now)?{_END}")
+_EVERYONE = lazy(r"\b(?:everyone|everybody|every(?: single)? (?:item|one|score|person|entry|student)|each (?:of them|item|one|person|score)|all of them|all (?:the )?(?:items|scores|entries|students)|all)(?:['’]s? score)?\b")
+
+
+def _of_kind(m: Marked, t: str, raw: str, ko: bool) -> Any:
+    """What is said of one kind of list in words of its own: nobody paid, nothing is left, one more shares, it is bought."""
+    kind = m.job.skill.kind
+    pat = (_NONE_KO if ko else _NONE_EN).get(kind)
+    hit = pat.match(t) if pat else None
+    if hit:
+        return Set(hit.group("l") or hit.group("l2"), _NEW, Number(0, "0", ""))
+    if kind == lists.SPLIT and not m.items and not m.numbers:
+        hit = (_JOINS_KO if ko else _JOINS_EN).match(raw if not ko else t)
+        if hit:
+            k = "name" if hit.group("name") else "name2"
+            name = raw[hit.start(k):hit.end(k)]
+            if re.search("[가-힣]이$", name) and (ord(name[-2]) - 0xAC00) % 28:   # "지훈이도"
+                name = name[:-1]
+            return None if _NO_CALLED.match(name.lower()) or name.lower() in ("everyone", "she", "he", "who", "nobody", "우리", "누구", "나") else Add(f"{name} 0")
+    if kind == listkinds.SHOPPING and not m.numbers:
+        if not m.items and _HAVE_ALL.match(t):
+            return Bought([])
+        hit = _HAVE[0 if ko else 1].match(t)
+        if hit:
+            return Bought(re.findall(NAME, hit.group("items")))
     return None
 
 
@@ -576,6 +624,17 @@ def read(a: "Agent", text: str) -> Optional[Read]:
         return Read(m, does, True, supposes.rest) if does else None
     if _UNSURE.search(_OK_NOT.sub(" ", m.t)) or _QUESTION.search(m.t) and not _REQUESTS.search(m.t):
         return None
+    if not m.items and len(m.numbers) == 1 and _EVERYONE.search(m.t):   # "add 5 points to everyone": what is done to one, done to each
+        one = chr(0xE100)
+        m.items[one] = Entry(m.job.skill.items[0][0], "", "")
+        got = _clause(m, _EVERYONE.sub(one, m.t, 1), m.raw)
+        if not isinstance(got, Set) or got.how.op == relative.TO:
+            return None
+        out = []
+        for k, (i, _) in enumerate(m.job.skill.items):
+            m.items[chr(0xE100 + k)] = Entry(i, "", "")
+            out.append(got._replace(item=chr(0xE100 + k)))
+        return Read(m, out, False, "")
     does = _paired(m, m.t) or _several(m, m.t, m.raw)
     return Read(m, does, False, "") if does else None
 
@@ -717,6 +776,10 @@ def _changed(a: "Agent", r: Read, req: str, say: Any) -> Optional[Changed]:
                 return None
             claims[c.id] = c
             continue
+        if isinstance(d, Bought):
+            said_of = [m.items[c].i for c in d.items] or [i for i, _ in items]
+            claims.update({f"{skill.name}.got{i}": Claim(f"{skill.name}.got{i}", ASSUMPTION, say("샀음", "bought"), label=say(f"{x} 구입", f"{x} bought")) for i, x in items if i in said_of})
+            continue
         if isinstance(d, Drop):
             gone += [m.items[c].i for c in d.items]
             continue
@@ -822,12 +885,14 @@ def _store(a: "Agent", text: str, job: Any, got: Changed) -> Optional[List["Answ
 
 
 # --- the answer to a what-if ------------------------------------------------------------------------------------------------------------------------
-_LEADS = ("end", "left", "share", "mean", "net", "total")
+_LEADS = ("end", "left", "share", "mean", "total", "net")
 
 
 def _outcome(a: "Agent", r: Read, got: Changed, say: Any) -> Optional[str]:
     """What the list would come to, the result first, beside what it is."""
     job, skill = r.m.job, r.m.job.skill
+    if skill.kind == listkinds.SHOPPING and re.search(r"합|\btotal\b", r.m.t):
+        return None   # it has no total of its own (see goa.entryask)
     base = inquiry.done(job)
     trial = job.state.copy()
     claims = list(got.claims)
@@ -867,7 +932,8 @@ def _outcome(a: "Agent", r: Read, got: Changed, say: Any) -> Optional[str]:
     if came:
         what.append(say(f"{i18n.josa(', '.join(came), '을/를')} 넣음", f"with {i18n.join(came, 'en')}"))
     base_said = say(f"지금은 {shown(lead[0], lead[1])}입니다.", f"it is {shown(lead[0], lead[1])} now.") if lead[1] is not None and not same_value(lead[1], lead[2]) else say("지금과 같습니다.", "the same as now.")
-    more = [x for x in rows if x[0] != lead[0] and x[1] is not None and not same_value(x[1], x[2]) and "." in x[0] and not re.search(r"\.[a-z]+\d+$", x[0])][:3]
+    more = [x for x in rows if x[0] != lead[0] and x[1] is not None and not same_value(x[1], x[2]) and "." in x[0] and not re.search(r"\.[a-z]+\d+$", x[0])]
+    more = sorted(more, key=lambda x: order.get(x[0], len(order)))[:4]
     tail = ", ".join(say.moved(then, trial, cid, w, v) for cid, w, v in more)
     if not other and not got.names:
         offers.put(skill.name, job.ref, [(c.id, c.value) for c in claims])
