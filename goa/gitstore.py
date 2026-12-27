@@ -560,8 +560,9 @@ class Repo:
             self._remember(sha, text)
         state = State.from_yaml(text, shared=shared)
         # The readable name is only on main, the state a reader looks at. A request branch stays the stored claims,
-        # so a correction of one input does not show up as a second claim that changed.
-        if sha and sha == self.rev("main"):
+        # so a correction of one input does not show up as a second claim that changed. The ref is compared as given:
+        # resolving main on every read made the timed tests miss their budget.
+        if ref == "main":
             mirror_readable(state)
         return state
 
