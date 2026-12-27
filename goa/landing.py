@@ -168,8 +168,11 @@ class Place:
                 raise Trouble(_brief(err))
 
     def _entries(self, index: str, paths: Set[str]) -> Dict[str, Tuple[str, str]]:
+        """The mode and blob of `paths` in `index`. Only those paths are read: a folder of thousands of files is not listed whole for one edit."""
+        if not paths:
+            return {}
         out = {}
-        for row in self.git("ls-files", "-s", "-z", index=index).split("\0"):
+        for row in self.git("--literal-pathspecs", "ls-files", "-s", "-z", "--", *paths, index=index).split("\0"):
             head, _, path = row.partition("\t")
             if path in paths:
                 mode, sha, stage = head.split()
