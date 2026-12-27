@@ -406,6 +406,10 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Quote: 4 chairs and 2 desks", then "chairs are 120,000 won and desks 300,000 won" | the prices left out are asked for, then worked out: ₩1,188,000 with VAT |
 | "lunch 12000 won, taxi 8500 won, coffee 4500 won", then "How much in total?" | a list needs no heading: 25,000 |
 | "Expenses: lunch 12000, taxi 8500, coffee 4500" | the total; "What is the biggest item?" answers lunch |
+| "Set lunch and coffee to 13,000 and 5,000 respectively", "Take 500 off coffee", "Bring lunch down to 10,000" | each name takes its own value; 4,000; 10,000. "Raise lunch to 10,000" stores nothing when it is 12,000 already, and says so |
+| "Swap taxi for bus 1,500", "I forgot snacks 3,000", "That was dinner, not lunch" | the item is replaced, added or renamed; a new name keeps the numbers and rewrites the results that say it |
+| "What if I raise lunch by 1,000?", "What would it be without taxi?" | what that change would come to, next to what it is now; nothing is stored |
+| "What is the difference between lunch and taxi?", "Is coffee bigger than taxi?", "What is the median?" | 3,500; "No"; 8,500 |
 | "What share is lunch?", "What is the total without taxi?", "Which items are over 5000?", "Sort by amount" | 48%; 16,500; lunch and taxi; largest first. The list stays as it is |
 | "Set the desk price to the same as the chair" | 120,000, worked out this once; "Always set the desk price to the same as the chair" keeps them linked |
 | "Split a $90 dinner between 3. I paid $60 and Sam paid $30" | $30 each: the other one → I $30 |

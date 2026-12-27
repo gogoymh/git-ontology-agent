@@ -16,15 +16,17 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, inquiry, links, lists, log, offers, seek, settled, several, specskill, speech, tables, whatif
+from . import i18n, inquiry, links, lists, log, offers, relative, seek, settled, several, specskill, speech, tables, whatif
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State, link_id, same_value
-from .patterns import lazy
+from .patterns import later, lazy
 from .specskill import SpecSkill
 
 if TYPE_CHECKING:
     from .agent import Agent, Answer
 
 _log = log.get("frames")
+entries = later("entries")     # the same for the items of a list
+entryask = later("entryask")   # and what is asked of them
 MAX_CHARS = 240      # a longer message says more than one thing
 NAME, NUM, JOB = "[\ue100-\ue1ff]", "[\ue280-\ue37f]", "[\ue000-\ue03f]"
 
@@ -96,6 +98,9 @@ def _vocabulary(jobs: Sequence[Any]) -> Tuple[Dict[str, List[Ref]], Dict[str, Li
             decided = [c for c in cids if job.state.get(c).type == DECISION]
             if len(cids) == 1 or len(decided) == 1:
                 short.setdefault(w, []).append(Ref(job, (cids if len(cids) == 1 else decided)[0], False))
+    for w in [w for w in (*out, *short) if w[-1] in "와과" and w[:-1] in out]:   # "몸무게와" of "몸무게와 키로 본 …": the name and a particle
+        out.pop(w, None)
+        short.pop(w, None)
     return out, short
 
 
@@ -107,7 +112,7 @@ def _spots(words: Sequence[str], t: str, whole: Any = ()) -> Iterator[Tuple[int,
             many = "" if not re.search(r"[a-z]{3}$", w) or w in specskill.UNITS else "(?:e?s)?" if w[-1] != "y" else "|" + re.escape(w[:-1]) + "ies"
             pat = r"(?<![a-z0-9])(?:" + re.escape(w) + many + ")" + (r"(?![a-z0-9])" if re.search(r"[a-z0-9]$", w) else "")
         else:
-            pat = r"(?<![가-힣])" + re.escape(w) + (r"(?=(?:은|는|이|가|을|를|만|도|의|에|로|으로|와|과|랑|별로?|마다)?(?:$|[^가-힣]))" if len(w) == 1 or w in whole else "")
+            pat = r"(?<![가-힣])" + re.escape(w) + (r"(?=(?:은|는|이|가|을|를|만|도|의|에|로|으로|와|과|랑|하고|별로?|마다)?(?:$|[^가-힣]))" if len(w) == 1 or w in whole else "")
         if w in specskill.UNITS:
             pat = r"(?<!\d)(?<!\d )" + pat   # not the unit of a number
         for m in re.finditer(pat, left):
@@ -484,12 +489,23 @@ def _begins(a: "Agent", text: str) -> bool:
 
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """What a message in one of these wordings gets; None for any other message."""
+    got = entries.answer(a, text)
+    if got is None:
+        got = entryask.answer(a, text)
+    if got is not None:
+        return got
     m = _read(a, text)
     if m is None:
         return None
     change = _change(m)
     if change is not None:
         return _correct(a, text, m, change)
+    two = _two(m)
+    if two is not None:
+        return _pairs(a, text, m, *two)
+    against = _against(a, m)
+    if against is not None:
+        return _tell(a, text, "wrong", *against)
     f = frame(m)
     if f is None or f.kind not in _HOW:
         return None
@@ -504,6 +520,9 @@ def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     return whatif._tell(a, text, got[0], got[1]) if f.kind == "if" else _tell(a, text, f.kind, *got)
 
 
+Got = Optional[Tuple[str, str]]
+
+
 def _tell(a: "Agent", text: str, kind: str, said: str, ref: str) -> List["Answer"]:
     from . import notes
     a.n += 1
@@ -516,12 +535,16 @@ def _tell(a: "Agent", text: str, kind: str, said: str, ref: str) -> List["Answer
 
 def reads(a: "Agent", text: str) -> bool:
     """Whether `answer` would take `text` (see goa.taking)."""
+    if entries.reads(a, text) or entryask.read(a, text) is not None:
+        return True
     m = _read(a, text)
     if m is None:
         return False
     change = _change(m)
     if change is not None:
         return _target(m, change) is not None
+    if _two(m) is not None or _against(a, m) is not None:
+        return True
     f = frame(m)
     return f is not None and f.kind in _HOW and (f.kind in ("mine", "key") or f.kind in ("who", "value") and bool(f.names or f.asked) or _pair(f) is not None)
 
@@ -557,6 +580,80 @@ def _correct(a: "Agent", text: str, m: Marked, change: Change) -> Optional[List[
         from . import notes
         return notes.tell(a, text, n, "check", " ".join([*refused[:1], inquiry._Words(a.lang)("바꾼 것은 없습니다.", "Nothing was changed.")]), job.ref)
     _log.info("req.%d corrects %s to %s, however it was worded", n, claim.id, claim.value)
+    return _store(a, text, n, job, claims)
+
+
+def _two(m: Marked) -> Optional[Tuple[List[Ref], List[Number], str]]:
+    """The inputs of one work and the values said for them in two rows (see goa.pairs), and what is asked when it is a what-if."""
+    if not m.numbers or len(m.names) < 2 or len(m.numbers) < 2 and not re.search(r"각각|각자|\brespectively\b", m.t):
+        return None
+    rows, rest = entries.paired(m.t), ""
+    if rows is None:
+        asked = entries.supposed(m.t, m.t) if re.search(r"면|때|경우|기준|\b(?:if|suppose|with|say|imagine|assume)\b", m.t) else None
+        rows = entries.paired(asked.t) if asked is not None and _only_asks(asked.rest) else None
+        rest = "if"
+    if rows is None:
+        return None
+    named = [m.names[c] for c in rows.names]
+    works = set.intersection(*({r.job.skill.name for r in refs if r.given} for refs in named))
+    if len(works) > 1:
+        works &= {j.skill.name for js in m.works.values() for j in js} or works
+    if len(works) != 1:
+        return None
+    refs = [_one([r for r in refs if r.job.skill.name in works], (), True) for refs in named]
+    if None in refs or len({r.cid for r in refs}) != len(refs):   # type: ignore[union-attr]
+        return None
+    return refs, [m.numbers[c] for c in rows.numbers], rest   # type: ignore[return-value]
+
+
+def _against(a: "Agent", m: Marked) -> Got:
+    """"체중 늘려서 60" of a value that is 70 already: nothing to store, and what is meant is asked."""
+    if len(m.names) != 1 or len(m.numbers) != 1 or not entries.TURNS.search(m.t):
+        return None
+    said = entries.how(m.t)
+    ref = _one(next(iter(m.names.values())), [j for js in m.works.values() for j in js], True) if said is not None and said.op == relative.TO and said.way else None
+    now = ref.job.state.get(ref.cid) if ref is not None else None
+    if ref is None or now is None or not inquiry._number(now.value):
+        return None
+    claim, _ = _value(ref, next(iter(m.numbers.values())))
+    if claim is None or not relative.against(said, now.value, claim.value):
+        return None
+    return entries.contradicts(said, _called(ref.job.skill, ref.cid), now.value, claim.value, inquiry._Words(a.lang)), ref.job.ref
+
+
+def _pairs(a: "Agent", text: str, m: Marked, refs: List[Ref], numbers: List[Number], how: str) -> Optional[List["Answer"]]:
+    """Each input its own value, all or none of them."""
+    from . import notes
+    say, job = inquiry._Words(a.lang), refs[0].job
+    claims, why = [], ""
+    if len(refs) != len(numbers):
+        first = f"{_called(job.skill, refs[0].cid)} {numbers[0].said}"
+        why = say(f"이름은 {len(refs)}개인데 값은 {len(numbers)}개라 어느 값이 어느 것인지 알 수 없습니다. ‘{first}’처럼 하나씩 알려 주세요.",
+                  f"There are {len(refs)} names and {len(numbers)} values, so I can't tell which goes with which. Say them one by one, like “{first}”.")
+    else:
+        for ref, n in zip(refs, numbers):
+            claim, refused = _value(ref, n)
+            if claim is None and not refused:
+                return None
+            if claim is None:
+                why = refused[0]
+                break
+            claims.append(claim)
+    if not why and how:
+        said = inquiry.suppose(str(text).lower(), job, claims, [], say)
+        return whatif._tell(a, text, said, job.ref) if said else None
+    a.n += 1
+    n = a.n
+    a._incoming = (f"req.{n}", text)
+    a._now.decider = ""
+    offers.clear()
+    if why:
+        return notes.tell(a, text, n, "check", why + " " + say("바꾼 것은 없습니다.", "Nothing was changed."), job.ref)
+    _log.info("req.%d corrects %s, each to the value said for it", n, ", ".join(c.id for c in claims))
+    return _store(a, text, n, job, claims)
+
+
+def _store(a: "Agent", text: str, n: int, job: Any, claims: List[Claim]) -> List["Answer"]:
     was, a._now.all_read = getattr(a._now, "all_read", False), True
     try:
         task = next((x for x in a.open_tasks() if x.branch == job.ref), None)
@@ -570,9 +667,6 @@ def _correct(a: "Agent", text: str, m: Marked, change: Change) -> Optional[List[
 def _as_said(ref: Ref, n: Number) -> Any:
     got, _ = _value(ref, n)
     return got.value if got is not None else n.value
-
-
-Got = Optional[Tuple[str, str]]
 
 
 def _unit(skill: SpecSkill, cid: str) -> str:

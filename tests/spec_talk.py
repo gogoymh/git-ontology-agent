@@ -66,6 +66,14 @@ class Talk:
         return self.agent.repo.rev(ref)
 
 
+def says(value, text):
+    """Whether `text` holds the value, however its digits are grouped."""
+    shown = [str(value)]
+    if isinstance(value, (int, float)):
+        shown += [format(value, ","), format(round(value, 2), ",")]
+    return any(s in text for s in shown)
+
+
 def near(value, item):
     """Another value the input can take, one away from `value`."""
     return int(value) + 1 if value + 1 <= item.get("max", 1e15) else int(value) - 1

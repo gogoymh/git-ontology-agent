@@ -525,7 +525,8 @@ def _uncounted(seg: str) -> str:
     m = _VALUE.search(seg)
     if not m or not m.group("unit") or re.match(r"\s?(?:%|퍼센트|percent)", m.group("unit")):
         return seg
-    return seg[:m.start("unit")] + seg[m.end("unit"):]
+    after = seg[m.end("unit"):]
+    return seg[:m.start("unit")] + (" " if after[:1] in tuple("만천백십억조") else "") + after   # "4분만" is 4, and not 40,000
 
 
 def _braced(name: str) -> str:
@@ -871,6 +872,9 @@ def _read_kind(head: str, body: str, known: Sequence[str]) -> Optional[Read]:
 _PART_OF_PAY = lazy(r"수당|기본급|상여|보너스|공제|세금|식대|연장|야근|시급|주휴|퇴직|월급|급여|연봉|근속|성과급|교통비|\b(?:pay|bonus|tax|overtime|allowance|hours?|hourly|deduction|base|gross|net|rate)\b", re.IGNORECASE)
 
 
+_LEDGER_TITLE = lazy(r"^\W*(?:(?:우리 ?집|이번 ?달|이달|\d{1,2}월|내|my|our|monthly|household|home|family)\s?)*(?:가계부|household (?:budget|ledger)|budget)\W*$", re.IGNORECASE)   # "월급" is an item of it, and no payslip
+
+
 def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Optional[Read]:
     parts = [p.strip() for p in _PART.split(body) if p and p.strip()]
     if kind == listkinds.CARD:
@@ -892,7 +896,7 @@ def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Opti
         items = [x for x in items if x.y == items[0].y]
     if kind in (listkinds.MEALS, listkinds.WORKOUT) and any(x.y != items[0].y for x in items) or kind == listkinds.SHOPPING and unread:
         return None  # minutes and kilometres make no sum; a list with prices is one of what was spent
-    if len(items) < KINDS[kind].least or len(unread) >= len(items) or any(x.name.lower() == k.lower() for x in items for k in known):
+    if len(items) < KINDS[kind].least or len(unread) >= len(items) or not (kind == listkinds.LEDGER and _LEDGER_TITLE.match(head)) and any(x.name.lower() == k.lower() for x in items for k in known):
         return None
     if kind == listkinds.PAY and any(x.a is None or x.a < 100000 or _PART_OF_PAY.search(x.name) for x in items):
         return None  # hours, a rate or an allowance: one payslip

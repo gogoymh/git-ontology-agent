@@ -179,3 +179,87 @@ def as_ratio(text: str, change: Change) -> str:
 def _swap(text: str, change: Change, unit: str) -> str:
     said = text[change.start:change.end]
     return text[:change.start] + re.sub(r"\s*(?:" + _PERCENT + r")\s*$", unit, said, flags=re.IGNORECASE) + text[change.end:]
+
+
+# --- one clause about one name -------------------------------------------------------------------------------------------------
+# A clause with its name and its number replaced by one mark each (see goa.frames) is read here whole: "by how much" or "to how much".
+TO = "to"
+_I, _N = "[\ue100-\ue1ff]", "[\ue280-\ue37f]"
+_UPS = r"(?:올려|올리|올릴|올렸|올랐|올라|오른|오르|늘려|늘리|늘릴|늘렸|늘었|늘어|늘여|높여|높이|높일|높였|더해|더하|더했|더할|더 ?넣|인상|증가|증액|추가|보태|보탰|얹|키워|키우|키울|플러스|가산)"
+_DOWNS = r"(?:내려|내리|내릴|내렸|낮춰|낮추|낮출|낮췄|줄여|줄이|줄일|줄였|줄었|줄어|깎아|깎|깍아|빼|뺄|뺐|덜어|덜자|인하|감소|감액|떨어|차감|할인|삭감|마이너스)"
+_ENDS_KO = (r"[가-힣]{0,6}(?:\s?(?:줘요?|주세요|주라|주시고|줄래요?|주실래요?|줄 ?수 ?있[가-힣]{1,3}|주시겠[가-힣]{1,3}|봐요?|부탁[가-힣]{0,5}|할게요?|할래요?|하자|합시다|돼요?|됩니다|드려요?|바랍니다|바람))?[\s.!~?？]*$")
+_OF_KO = r"(?:의)?\s?(?:값|금액)?(?:은|는|이|가|을|를|도|만|에서|에다가?|에|한테서?|에게서?)?\s?"
+_BY_KO = r"(?:만큼만?|정도만?|쯤만?|씩만?|만|을|를|어치)?\s?(?:(?:더|추가로|또|좀|다시|그냥)\s?)*"
+_AS_KO = r"(?:\s?(?:맞춰|해|바꿔|변경|고쳐|수정|잡아|적용|조정|하|두|가)" + _ENDS_KO + r"|\s?(?:이|이었|였|입|이에|예|임|요|다|야|네|이네|이죠|죠)[가-힣]{0,4}[\s.!~]*$|[\s.!~?？]*$)"
+_KO_SAID = [
+    (lazy(rf"{_I}{_OF_KO}(?:좀 |약 |최대 )?{_N}(?:까지|으로|로)(?:만|까지)?\s?(?:더 ?|좀 ?|다시 ?|조금 ?)*(?:(?P<up>{_UPS})|(?P<down>{_DOWNS})){_ENDS_KO}"), TO),
+    (lazy(rf"{_I}{_OF_KO}(?:좀 )?(?:(?P<up>{_UPS})|(?P<down>{_DOWNS}))서\s{_N}(?:까지|으로|로)?{_AS_KO}"), TO),
+    (lazy(rf"{_I}{_OF_KO}{_N}(?P<p>%)?{_BY_KO}(?:(?P<up>{_UPS})|(?P<down>{_DOWNS})){_ENDS_KO}"), "by"),
+    (lazy(rf"{_N}(?P<p>%)?{_BY_KO}{_I}{_OF_KO}(?:(?P<up>{_UPS})|(?P<down>{_DOWNS})){_ENDS_KO}"), "by"),
+    (lazy(rf"{_I}{_OF_KO}{_N}(?P<p>%)?(?:만큼만?|정도만?|만|을|를)?\s?(?:(?P<up>더|추가로)|(?P<down>덜))(?:\s?(?:해|넣|줘|주|하|부탁|필요)" + _ENDS_KO + r"|\s?(?:이요|요)?[\s.!~]*$)"), "by"),
+    (lazy(rf"{_I}{_OF_KO}(?P<half>절반|반)(?:으로|만|만큼|을)?(?:\s?(?:{_DOWNS}|해|하|바꿔|만들|뚝){_ENDS_KO}|[\s.!~]*$)"), "times"),
+    (lazy(rf"{_I}{_OF_KO}(?:(?P<k>두|세|네|다섯|열)|(?P<n>{_N}))\s?배(?:로|만큼|가|나)?(?:\s?(?:{_UPS}|해|하|바꿔|만들|나왔|나옴|됐|되|돼|뛰|커){_ENDS_KO}|[\s.!~]*$)"), "times"),
+]
+_THE_EN = r"(?:(?:the|my|our|his|her|their) )?"
+_ENDS_EN = r"(?:,? ?(?:please|pls|now|instead|thanks|thank you|for me|then|too|as well|in total|from (?:now|here) on|from what it (?:is|was)))*[\s.!?]*$"
+_UPV = r"(?:raise[sd]?|increase[sd]?|bump(?:s|ed)?|lift|boost|hike|grow|extend|jack|push|up)"
+_DOWNV = r"(?:lower(?:s|ed)?|decrease[sd]?|reduce[sd]?|cut|cuts|drop(?:s|ped)?|trim|shave|shorten|slash|shrink)"
+_MORE_EN, _LESS_EN = r"(?:more|higher|longer|bigger|larger|greater|extra)", r"(?:less|lower|shorter|smaller|fewer|cheaper)"
+_EN_SAID = [
+    (lazy(rf"(?:(?P<up>{_UPV})|(?P<down>{_DOWNV})) {_THE_EN}{_I}(?: up| down| back)? (?:all the way )?to {_N}{_ENDS_EN}"), TO),
+    (lazy(rf"(?:bring|take|move|get|push|turn|put) {_THE_EN}{_I} (?:back )?(?:(?P<up>up)|(?P<down>down)) to {_N}{_ENDS_EN}"), TO),
+    (lazy(rf"{_THE_EN}{_I} (?:(?P<up>went up|goes up|go up|is up|rose|increased|grew|climbed|jumped)|(?P<down>went down|goes down|go down|is down|fell|decreased|dropped|shrank)) to {_N}{_ENDS_EN}"), TO),
+    (lazy(rf"(?:(?P<up>{_UPV})|(?P<down>{_DOWNV})) {_THE_EN}{_I}(?: up| down)? by (?:another |an extra |about )?{_N}(?P<p>%)?(?: {_MORE_EN}| {_LESS_EN})?{_ENDS_EN}"), "by"),
+    (lazy(rf"(?:(?P<up>{_UPV})|(?P<down>{_DOWNV})) {_THE_EN}{_I}(?: up| down)? {_N}(?P<p>%){_ENDS_EN}"), "by"),
+    (lazy(rf"(?:bring|take|move|get|push|turn|put) {_THE_EN}{_I} (?:(?P<up>up)|(?P<down>down)) (?:by )?(?:another )?{_N}(?P<p>%)?{_ENDS_EN}"), "by"),
+    (lazy(rf"(?P<up>add|put|tack|throw) (?:another |an extra |an additional )?{_N}(?P<p>%)?(?: more| extra)? (?:to|on|onto|on to|into|in) {_THE_EN}{_I}{_ENDS_EN}"), "by"),
+    (lazy(rf"(?P<down>take|knock|shave|cut|trim|get|drop|subtract|deduct|remove|lop) (?:another )?{_N}(?P<p>%)? (?:off(?: of)?|from|out of|away from) {_THE_EN}{_I}{_ENDS_EN}"), "by"),
+    (lazy(rf"(?:make|give|have|set|let) {_THE_EN}{_I}(?: be)? (?:another |an extra )?{_N}(?P<p>%)? (?:(?P<up>{_MORE_EN})|(?P<down>{_LESS_EN})){_ENDS_EN}"), "by"),
+    (lazy(rf"{_THE_EN}{_I} (?:is|was|should be|needs to be|has to be|needs|costs?|will be|gets?|takes?|took|got)? ?(?:actually |now |another )?{_N}(?P<p>%)? (?:(?P<up>{_MORE_EN})|(?P<down>{_LESS_EN})){_ENDS_EN}"), "by"),
+    (lazy(rf"{_THE_EN}{_I} (?:has |have )?(?:(?P<up>went up|gone up|goes up|go up|is up|was up|rose|rises|increased|increases|grew|grows|climbed|jumped)|(?P<down>went down|gone down|goes down|go down|is down|was down|fell|falls|decreased|decreases|dropped|drops|shrank)) (?:by )?(?:another )?{_N}(?P<p>%)?{_ENDS_EN}"), "by"),
+    (lazy(rf"{_N}(?P<p>%)? (?:(?P<up>{_MORE_EN})|(?P<down>{_LESS_EN})) (?:for|on|to|in) {_THE_EN}{_I}{_ENDS_EN}"), "by"),
+    (lazy(rf"(?:cut|slash|reduce|slice|split|drop|bring|take) {_THE_EN}{_I}(?: down)? (?P<half>in half|by half|to half)(?: of what it (?:is|was))?{_ENDS_EN}|(?P<half2>halve) {_THE_EN}{_I}{_ENDS_EN}|{_THE_EN}{_I} (?:has |was |is |got )?(?:(?P<half3>halved)|cut (?P<half4>in half)){_ENDS_EN}"), "times"),
+    (lazy(rf"(?:(?P<two>double)|(?P<three>triple)) {_THE_EN}{_I}{_ENDS_EN}|{_THE_EN}{_I} (?:has |have |was |is )?(?:(?P<two2>doubled|doubles|twice as (?:much|many|long|high))|(?P<three2>tripled|triples)){_ENDS_EN}|make {_THE_EN}{_I} (?P<two3>twice as (?:much|many|long|high|big)|double){_ENDS_EN}"), "times"),
+]
+
+
+class Said(NamedTuple):
+    op: str        # TO, UP, DOWN, TIMES or RATIO (the number is a percentage of the value there is)
+    way: str       # UP or DOWN where a new value is told with a direction: "줄여서 30만원"
+    times: Any     # for TIMES; None when the number in the clause says it
+
+
+def said(clause: str) -> Optional[Said]:
+    """Whether a clause of one marked name moves its value by the number in it, or to it; None when it says neither in full."""
+    for pat, kind in _KO_SAID if re.search("[가-힣]", clause) else _EN_SAID:
+        m = pat.match(clause)
+        if m is None:
+            continue
+        g = m.groupdict()
+        way = UP if g.get("up") else DOWN if g.get("down") else ""
+        if kind == TO:
+            return Said(TO, way, None)
+        if kind == "by":
+            return Said(RATIO if g.get("p") else way, way, None)
+        if any(g.get(k) for k in ("half", "half2", "half3", "half4")):
+            return Said(TIMES, DOWN, 0.5)
+        if g.get("n"):
+            return Said(TIMES, UP, None)
+        return Said(TIMES, UP, _KO_N[g["k"]] if g.get("k") else 2 if g.get("two") or g.get("two2") or g.get("two3") else 3)
+    return None
+
+
+def moved(s: Said, current: Any, number: Any) -> Any:
+    """The value `s` asks for, from the `current` one and the number said."""
+    if s.op == TO:
+        return number
+    if s.op == TIMES:
+        return current * (number if s.times is None else s.times)
+    if s.op == RATIO:
+        return current * (100 + (number if s.way == UP else -number)) / 100
+    return current + number if s.op == UP else current - number
+
+
+def against(s: Said, current: Any, value: Any) -> bool:
+    """Whether the direction said ("올려서") and the new value contradict each other."""
+    return s.op == TO and (s.way == UP and value <= current or s.way == DOWN and value >= current)
