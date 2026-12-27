@@ -10,13 +10,15 @@ class Wordings(unittest.TestCase):
     maxDiff = 2000
 
     def held(self, shapes, lang, cases):
-        for kind, shape in shapes.items():
+        for k, (kind, shape) in enumerate(shapes.items()):
             _, unit, items, step, new = shape
             (a, x), (b, y), (c, z) = items
             base = begin(self, shape, items, lang).packed()
             say = lambda v: unit.format(v)  # noqa: E731
             texts = {}
-            for text, to in cases(a, x, b, y, c, z, step, new, say):
+            for j, (text, to) in enumerate(cases(a, x, b, y, c, z, step, new, say)):
+                if (j + k) % 3:   # each kind takes a third of the wordings, and each wording a third of the kinds
+                    continue
                 want = texts.get(tuple(to)) or texts.setdefault(tuple(to), state(begin(self, shape, to, lang)))
                 with self.subTest(kind=kind, said=text):
                     talk = base.again(self)

@@ -374,7 +374,6 @@ _WITH = r"\s?(?:이랑|랑|와|과|하고|이?와|, ?)\s?"
 _UNITS_WORD = r"(?:몇 ?(?:점|표|개|원|일|분|시간|칼로리|명)|얼마나?|어느 ?정도)"
 _ITEM_WORD = r"(?:항목|품목|것|거|게|사람|달|단계|메뉴|지출|안건|과목|구독|월|주|날)"
 _PLACE_KO = r"(?P<place>1 ?등|일 ?등|1 ?위|일 ?위|우승|선두|꼴찌|꼴등|이겼|이긴|이기고|이겨|당선|(?:제일|가장) (?:높|커|크|많))[가-힣]*"
-_ONE = r"(?:the )?"
 
 _TABLE: Tuple[Tuple[Tuple[str, ...], str, Callable[[_Q], Optional[str]]], ...] = (
     # what people ask of one kind of list
