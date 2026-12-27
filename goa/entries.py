@@ -57,7 +57,7 @@ _FIELD_KO = {"q": "수량|개수|갯수", "u": "단가|개당 ?가격|가격"}
 _FIELD_EN = {"q": "quantity|qty|count|number", "u": "unit price|price|unit cost"}
 _OWN_FIELD = lazy(r"\s?(?:금액|비용|가격|점수|득표수?|표 ?수|재고|수량|개수|기간|일수|급여|월급|매출|값|칼로리|시간)(?=\s|$|은|는|이|가|을|를|도|만)|(?:['’]s)? (?:amount|cost|price|score|votes|value|figure|number|quantity|days|duration|length|pay|salary|calories|budget)\b")
 _UNIT = lazy(r"\s?(%p?|퍼센트|프로|percent(?![a-z])|원|won(?![a-z])|krw(?![a-z])|개월|시간|분|minutes?(?![a-z])|mins?(?![a-z])|hours?(?![a-z])|일간|일|주일|주|days?(?![a-z])|weeks?(?![a-z])|점|points?(?![a-z])|pts?(?![a-z])|표|votes?(?![a-z])|kcal(?![a-z])|칼로리|calories(?![a-z])|kg(?![a-z])|킬로그램|킬로|그램|grams?(?![a-z])|g(?![a-z])|ml(?![a-z])|밀리리터|리터|l(?![a-z])|km(?![a-z])|큰술|작은술|스푼|컵|cups?(?![a-z])|"
-              r"개|대|명|장|권|병|잔|박스|상자|세트|벌|켤레|자루|통|팩|봉지|판|단|마리|그루|건|회|units?(?![a-z])|pcs(?![a-z])|pieces?(?![a-z])|boxes(?![a-z])|packs?(?![a-z])|bottles?(?![a-z])|loaves(?![a-z])|sets?(?![a-z]))(?=$|[^0-9a-z가-힣]|(?:이|가|은|는|을|를|으|로|의|인|일|라|만|도|에|야|였|네|입|정|짜|씩|와|과|랑|하|까|면|임|지|죠|말|아|요|대|때|나|더|어|쯤|보|빼|추))")
+              r"개|대|명|장|권|병|잔|박스|상자|세트|벌|켤레|자루|통|팩|봉지|판|단|마리|그루|건|회|번|병|units?(?![a-z])|pcs(?![a-z])|pieces?(?![a-z])|boxes(?![a-z])|packs?(?![a-z])|bottles?(?![a-z])|loaves(?![a-z])|sets?(?![a-z]))(?=$|[^0-9a-z가-힣]|(?:이|가|은|는|을|를|으|로|의|인|일|라|만|도|에|야|였|네|입|정|짜|씩|와|과|랑|하|까|면|임|지|죠|말|아|요|대|때|나|더|어|쯤|보|빼|추))")
 _PERCENT = ("%", "퍼센트", "프로", "percent")
 _ORDER_KO = ("첫", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열")
 _ORDER_EN = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
@@ -90,7 +90,8 @@ def _named(t: str, skill: Any) -> List[Tuple[int, int, int]]:
             continue
         for m in re.finditer(_pattern(w), t):
             if not any(a < m.end() and m.start() < b for a, b, _ in out):
-                out.append((m.start(), m.end(), i))
+                friendly = re.match(r"이(?=(?:는|가|를|도|만|한테|네|의)(?![가-힣]))", t[m.end():])     # "도윤이는"
+                out.append((m.start(), m.end() + (1 if friendly else 0), i))
     for m in _NTH.finditer(t):
         g = m.groupdict()
         k = len(skill.items) if g["kolast"] or g["enlast"] else _ORDER_KO.index(g["ko"]) + 1 if g["ko"] in _ORDER_KO else int(g["ko"]) if g["ko"] else _ORDER_EN.index(g["en"]) + 1
@@ -123,7 +124,13 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
     job, _ = _job(t, jobs)
     if job is None or job.skill.kind not in KINDS:
         return None
-    skill, ko = job.skill, bool(re.search("[가-힣]", t))
+    skill = job.skill
+    if skill.kind == lists.PLAN:
+        for word, as_said in (("하루", "1일"), ("이틀", "2일"), ("사흘", "3일"), ("나흘", "4일"), ("열흘", "10일"), ("보름", "15일"), ("일주일", "1주일")):
+            raw = re.sub(rf"(?<![가-힣]){word}", as_said, raw)
+    for k, word in enumerate(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), 1):
+        raw = re.sub(rf"\b{word}(?= (?:more|extra|additional|fewer|less) (?:days?|weeks?|minutes?|points?|votes?|units?|hours?)\b)", str(k), raw, flags=re.IGNORECASE)
+    t = raw.lower()
     spots: List[Tuple[int, int, str, Any]] = []
     for a, b, i in _named(t, skill):
         field, word = "", t[a:b]
@@ -151,18 +158,21 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
     left = "".join(blank)
     left = re.sub(r"(?<=[\da-z원개명표점분일대%])에서(?=\s?[₩$]?\d)", "→→", left)     # "8에서 12로": two numbers, and no range
     left = re.sub(r"(?<=[\da-z]) to (?=[₩$]?\d)", " \x02\x03 ", left)
+    left = re.sub(r"(?<=\bby )an?(?= (?:day|week|minute|point|vote|hour|unit)\b)", lambda x: "1" + " " * (len(x.group()) - 1), left)
     for n in specskill._tokens(left):
         a, b, value = n.start, n.end, n.value
         if re.match(r"월(?![가-힣]*\s?\d*원)", left[b:]) and re.fullmatch(r"\d{1,2}", left[a:b]):
             continue   # "4월": a name
         if re.match(r"\s?(?:등(?![가-힣]*급)|위(?!스키)|년(?=[에이간]|\s|$)|시(?=\s|에|부터))", left[b:]) and re.fullmatch(r"\d{1,2}", left[a:b]):
             continue   # "1등", "1년에", "10시에": a place and a time, and no value
+        if left[a:b] == "one" and re.match(r"\s?(?:[:,.\-–?]|$|more\b|item\b|thing\b|else\b)", left[b:]):
+            continue   # "I forgot one: …"
         if re.match(r"\s?(?:달(?=에|\s|$|간|이면)|사람|번(?!째))", left[b:]) and re.fullmatch(r"한|1|일", left[a:b]):
             continue   # "한 달에", "한 사람당"
         times = re.match(r"\s?배|\s?times\b|x\b", left[b:])
         if value is None and times and re.fullmatch(r"\d{1,6}(?:\.\d{1,4})?", left[a:b]):
             value = float(left[a:b]) if "." in left[a:b] else int(left[a:b])
-        if value is None or value != value or n.currency not in ("", "KRW") or value < 0 or value > lists.MAX_ITEMS * 10 ** 15 or a and left[a - 1] in "-−":
+        if value is None or value != value or value < 0 or value > lists.MAX_ITEMS * 10 ** 15 or a and left[a - 1] in "-−":
             return None
         while a and left[a - 1] in "₩":
             a -= 1
@@ -172,8 +182,13 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
             spots.append((a, b, "number", Number(value, t[a:b], "%")))
             spots.append((b, u.end(), "percent", None))
             continue
+        more = re.match(r" (?:more|extra|additional|fewer|less)( [a-z]+)\b", left[b:]) if not unit else None    # "two more days"
+        apart = _UNIT.match(left, b + more.start(1)) if more else None
+        if apart and apart.end() == b + more.end(1):
+            unit = apart.group(1)
+            spots.append((b + more.start(1), apart.end(), "gone", None))
         b = u.end() if u else b
-        spots.append((a, b, "number", Number(value, t[a:b].strip(), unit or ("원" if n.currency else ""))))
+        spots.append((a, b, "number", Number(value, t[a:b].strip(), "원" if n.currency == "KRW" else n.currency.lower() or unit)))
     if len(spots) > 90:
         return None
     out_t, out_r, last = [], [], 0
@@ -184,8 +199,8 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
     for a, b, kind, what in sorted(spots, key=lambda s: s[0]):
         if a < last:
             return None
-        if kind == "percent":
-            c = "%"
+        if kind in ("percent", "gone"):
+            c = "%" if kind == "percent" else ""
         else:
             c = chr(0xE100 + len(items)) if kind == "item" else chr(0xE280 + len(numbers)) if kind == "number" else chr(0xE000 + works)
             said[c] = raw[a:b]
@@ -268,6 +283,7 @@ _ADD_KO = [
 _ADD_APART = lazy(rf"{_LEAD_KO}{_WORK}(?P<name>[^\ue000-\ue37f.,?？]{{1,24}}?)(?:을|를|도)?\s?{_ADDV}{_E}[\s.,!:]+(?P<n>{NUM}[^\ue000-\ue37f.?？]{{0,4}}?)(?:으로|로|이야|야|이에요|예요|입니다|임|이요|요)?\s?{_E}?{_END}")
 _WITH_EN = rf"(?:,? ?(?:too|as well|also|please|pls|thanks|thank you)|{_LIST_EN[3:-2]})*"
 _ADD_EN = [
+    lazy(rf"{frames._OH}(?:(?:i|we) (?:forgot|missed|left out|skipped|have) (?:one|something|an item|another)(?: more| else| thing| item)*)\s?[:,.\-–]\s*{_P}{_WITH_EN}{_END}"),
     lazy(rf"{frames._OH}{frames._POL}(?:also )?(?:add|include|insert|append|throw in|toss in|put in|count in|put(?= .* (?:on|in|to|after|before)\b)) (?:in )?(?:an? (?=[a-z])|the |another )?{_P}(?: (?P<at>before|after|right after|right before) (?:the )?(?P<by>{NAME}))?(?:{_LIST_EN})?{_WITH_EN}{_END}"),
     lazy(rf"^\W*(?:(?:oh|ah|and|ok|wait|sorry|so)[\s,]+){{0,3}}(?:also|and|plus|oh)[\s,:]+(?:there(?:['’]s| is| was| are) )?(?:the )?{_P}{_WITH_EN}{_END}"),
     lazy(rf"{frames._OH}(?:(?:i|we) (?:also )?(?:forgot|missed|left out|left off|skipped|overlooked)(?: to (?:add|mention|include|put(?: in)?|say|list))?|don['’]?t forget|i also have|we also have|there(?:['’]s| is| was) also|also had) (?:about )?(?:the |an? (?=[a-z]))?{_P}{_WITH_EN}{_END}"),
@@ -316,7 +332,7 @@ def _amounts(m: Marked, seg: str) -> List[Number]:
 
 def _new_name(m: Marked, name: str) -> str:
     """What an item is to be called, or "" when it is no name."""
-    name = m.plain(name).strip(" '\"‘’“”")
+    name = re.sub(r"^(?:an?|the|some|for)\s+(?=\w)", "", m.plain(name).strip(" '\"‘’“”"), flags=re.IGNORECASE)
     return "" if not name or _NO_CALLED.match(name.lower()) or re.search(r"\d(?!\d?월)", name) and not re.search(r"[^\W\d_]", name) or len(name.split()) > 4 else name
 
 
@@ -386,7 +402,7 @@ def _clause(m: Marked, t: str, raw: str) -> Any:
     if n_items <= 1:
         for pat in _ADD_KO if ko else _ADD_EN:
             hit = pat.match(t)
-            if hit and (n_numbers or m.job.skill.kind == lists.SPLIT and pat is (_ADD_KO if ko else _ADD_EN)[0]):
+            if hit and (n_numbers or m.job.skill.kind == lists.SPLIT and pat is (_ADD_KO[0] if ko else _ADD_EN[1])):
                 g = hit.groupdict()
                 if n_items and not g.get("by"):
                     return None
@@ -445,6 +461,8 @@ def _told(seg: str) -> Optional[str]:
     s = seg.rstrip()
     if re.search(rf"{NUM}%?(?:이|이라|라|이었으|였으|이라고 하|라고 하|이라 치|라 치)?$", s):
         return re.sub(r"(?<=[\ue280-\ue37f])(?:이|이라|라|이었으|였으|이라고 하|라고 하|이라 치|라 치)?$", "이야", s)
+    if re.search(rf"{NUM}(?:이|가|으로|로)?\s?(?:걸리|걸린다|들|나오|나온다|되|잡히)$", s):
+        return re.sub(r"(?<=[\ue280-\ue37f])\D*$", "이야", s)
     hits = [(hit.start(), k, hit, told) for k, (pat, told) in enumerate(_ENDING) for hit in [pat.search(s)] if hit]
     if hits:   # the longest stem: "추가하" and not "하"
         _, _, hit, told = min(hits, key=lambda h: h[:2])
@@ -598,6 +616,7 @@ _ASKING_KO = lazy(r"(?:그|이|총|전체|최종|전부|모두|다|또|좀|지�
 
 
 def _only_asks(m: Marked, rest: str) -> bool:
+    rest = re.sub(r"(?:언제|며칠에|몇 ?일에)\s?(?:쯤\s?)?(?:끝|종료|완료|마무리)[가-힣]*|(?:한|1) ?(?:달|년|해)(?:에|이면|간|동안)?(?![가-힣])", " ", rest)
     names = sorted({w.lower() for cid in m.job.skill.produces for w in m.job.skill.names(cid) if w}, key=len, reverse=True)
     for w in names:
         rest = rest.replace(w, " ")
@@ -696,6 +715,12 @@ def contradicts(said: relative.Said, label: str, was: Any, value: Any, say: Any)
                f"The {label} is {i18n.number(was)} now, so {i18n.number(value)} is no {'raise' if up else 'cut'}. Nothing was changed. Tell me the value you mean.")
 
 
+def unfit(label: str, n: Number, say: Any) -> str:
+    """What is told of "주유비 2시간": a number that counts something else than the item does."""
+    said = n.said + ("%" if n.unit == "%" else "")
+    return say(f"{i18n.josa(said, '은/는')} {i18n.josa(label, '으로/로')} 볼 수 없는 값이라 넣지 않았습니다. 바꾼 것은 없습니다.", f"“{said}” is no value of the {label}, so nothing was changed.")
+
+
 def _value(m: Marked, e: Entry, s: Set, say: Any) -> Optional[Claim]:
     """The value an item gets, or None when the number is no value of it ("커피 3잔" in a list of what was spent)."""
     skill, state = m.job.skill, m.job.state
@@ -728,7 +753,7 @@ def _value(m: Marked, e: Entry, s: Set, say: Any) -> Optional[Claim]:
     if n is not None and not plain and old is not q and old is not u:
         number = _fits(skill, state, e.i, n)
         if number is None:
-            return None
+            raise _No(unfit(old.label, n, say))
     if s.was is not None:
         was = s.was.value if old is q or old is u else _fits(skill, state, e.i, s.was)
         if was is None or not same_value(was, old.value):
@@ -833,7 +858,7 @@ def _changed(a: "Agent", r: Read, req: str, say: Any) -> Optional[Changed]:
     return Changed(left, list(claims.values()), names)
 
 
-_NO_ITEM = lazy(r"^(?:합계|총액|할인|부가세|예산|수량|단가|시작일?|종료일?|total|budget|discount|vat|tax|it|that|them|this|then|so)$|(?:으로|에서|에게|한테|까지|부터|보다)$|\b(?:at|to|for|by|with|from|is|was)$", re.IGNORECASE)
+_NO_ITEM = lazy(r"^(?:합계|총액|할인|부가세|예산|수량|단가|시작일?|종료일?|total|budget|discount|vat|tax|it|that|them|this|then|so)$|(?:으로|에서|에게|한테|까지|부터|보다)$|\b(?:me|you|i|we|us|he|she|they|remind|call|tell|email|text|meet|please|question|questions|thing|things|what|how)\b|\b(?:at|to|for|by|with|from|is|was)$", re.IGNORECASE)
 
 
 def _particle(name: str, item: str) -> bool:
@@ -854,30 +879,63 @@ def _head(job: Any, items: Sequence[Tuple[int, str]]) -> Claim:
     return Claim(old.id, CONSTRAINT, ", ".join(x for _, x in items), label=old.label, source_ref=f"{job.skill.kind}:{' '.join(str(i) for i, _ in items)}")
 
 
+_ELSE = lazy(r"[?？]|\d ?시(?!간)|알려|예약|회의|약속|뒤에|후에|전에|있다가|까지|얼마|이면|으면|라면|하면|\b(?:remind|in|after|before|until|if|when|at|meeting|call)\b")
+_SOMEONE = lazy(r"\b(?:my|a|his|her|our) (?:friend|neighbou?r|brother|sister|mom|dad|cousin|coworker|colleague|roommate|uncle|aunt)s?\b.*\b(?:pays?|paid|spen[dt]s?|has|had|got|gets|said|says)\b")
+
+
+def _apart(a: "Agent", text: str) -> Optional[Tuple[Any, str]]:
+    """What is told of a sentence not read here that names one item and a number that is none of it ("세차 2시간 걸렸어", "my friend
+    paid 5,000 for parking"): the readers after this one would take the number for the item's."""
+    s = str(text)
+    if not a.n or len(s) > MAX_CHARS or not re.search(r"\d", s) or _ELSE.search(s.lower()):
+        return None
+    jobs = a._jobs()
+    if not any(isinstance(j.skill, lists.ListSkill) for j in jobs):
+        return None
+    m = mark(s, jobs)
+    if m is None or len(m.items) != 1 or len(m.numbers) != 1 or "%" in m.t or _others(a, " ".join(s.lower().split()), m, jobs):
+        return None
+    e, n, state, skill = next(iter(m.items.values())), next(iter(m.numbers.values())), m.job.state, m.job.skill
+    c = state.get(f"{skill.name}.{'d' if skill.kind == lists.PLAN else 'a'}{e.i}")
+    if c is None or type(c.value) not in (int, float):
+        return None
+    say = inquiry._Words(a.lang)
+    if _SOMEONE.search(s.lower()):
+        return m.job, say("다른 사람의 이야기로 보고 바꾸지 않았습니다.", f"That is about someone else, so nothing was changed. To use it, say “change {dict(skill.items)[e.i]} to {n.said}”.")
+    if not n.unit or _COUNTS.fullmatch(n.unit) and skill.kind != lists.SPENT or _fits(skill, state, e.i, n) is not None:
+        return None
+    return m.job, unfit(c.label, n, say)
+
+
 def answer(a: "Agent", text: str) -> Optional[List["Answer"]]:
     """What a message about the items of a list gets; None for one that is not read in full."""
     r = read(a, text)
-    if r is None:
-        return None
     say = inquiry._Words(a.lang)
+    if r is None:
+        no = _apart(a, text)
+        return _refuse(a, text, no[1], no[0].ref) if no is not None else None
     job = r.m.job
     try:
         got = _changed(a, r, f"req.{a.n + 1}", say)
     except _No as e:
-        a.n += 1
-        offers.clear()
-        _log.info("req.%d is about %s but cannot be done as said", a.n, job.skill.name)
-        a._now.weighed = True
-        try:
-            return notes.tell(a, text, a.n, "what-if" if r.supposed else "check", str(e), job.ref, **({whatif.CLOSED: "yes"} if r.supposed else {}))
-        finally:
-            a._now.weighed = False
+        return _refuse(a, text, str(e), job.ref, r.supposed)
     if got is None:
         return None
     if r.supposed:
         said = _outcome(a, r, got, say)
         return whatif._tell(a, text, said, job.ref, shut=got.items != list(job.skill.items)) if said else None
     return _store(a, text, job, got)
+
+
+def _refuse(a: "Agent", text: str, said: str, ref: str, supposed: bool = False) -> List["Answer"]:
+    a.n += 1
+    offers.clear()
+    _log.info("req.%d is about a list but cannot be done as said", a.n)
+    a._now.weighed = True
+    try:
+        return notes.tell(a, text, a.n, "what-if" if supposed else "check", said, ref, **({whatif.CLOSED: "yes"} if supposed else {}))
+    finally:
+        a._now.weighed = False
 
 
 def _store(a: "Agent", text: str, job: Any, got: Changed) -> Optional[List["Answer"]]:
@@ -968,7 +1026,7 @@ def reads(a: "Agent", text: str) -> bool:
     """Whether `answer` would take `text` (see goa.taking)."""
     r = read(a, text)
     if r is None:
-        return False
+        return _apart(a, text) is not None
     try:
         return _changed(a, r, f"req.{a.n + 1}", inquiry._Words(a.lang)) is not None
     except _No:

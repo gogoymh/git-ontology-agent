@@ -407,6 +407,7 @@ _TABLE: Tuple[Tuple[Tuple[str, ...], str, Callable[[_Q], Optional[str]]], ...] =
     ((), rf"{_K}(?P<a>{NAME}){_WITH}(?P<b>{NAME})(?:의|은|는)?\s?(?:값\s|금액\s)?차이", _apart),
     ((), rf"{_K}(?P<a>{NAME}){_IS}\s?(?P<b>{NAME})보다\s{_UNITS_WORD}\s{_ADJ_KO}", _apart),
     ((), rf"{_O}(?:what(?:['’]s| is) )?(?:the )?(?:difference|gap|distance) between (?:the )?(?P<a>{NAME}) and (?:the )?(?P<b>{NAME})", _apart),
+    ((), rf"{_O}how far apart (?:are|is|were) (?:the )?(?P<a>{NAME}) and (?:the )?(?P<b>{NAME})", _apart),
     ((), rf"{_O}(?:by )?how much {_ADJ_EN} (?:is|are|was|were|does|did) (?:the )?(?P<a>{NAME})(?: cost| take)? than (?:the )?(?P<b>{NAME})", _apart),
     ((), rf"{_K}(?P<a>{NAME}){_IS}\s?(?P<b>{NAME})보다\s{_ADJ_KO}", _bigger),
     ((), rf"{_O}(?:is|are|does|did|was|were) (?:the )?(?P<a>{NAME}) (?:cost |take |weigh |get |have )?{_ADJ_EN}(?: (?:votes|points))?(?: than)? (?:the )?(?P<b>{NAME})", _bigger),

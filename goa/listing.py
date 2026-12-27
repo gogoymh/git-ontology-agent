@@ -422,6 +422,8 @@ def item_in(part: str, skill: lists.ListSkill) -> Optional[lists.Item]:
     if skill.kind == lists.SPLIT and not re.search(r"\d", part):   # someone who paid nothing
         name = re.sub(r"(?<=[가-힣]{2})이$", "", re.sub(r"(?<=[가-힣]{2})(?:도|을|를)$", "", part))
         return lists.Item(name, a=0) if re.fullmatch(r"[^\W\d_]{1,12}(?: [^\W\d_]{1,12})?", name) else None
+    if re.match(r"\W*(?:remind|call|text|email|tell|ask) (?:me|us|him|her|them)\b", part, re.IGNORECASE):   # "remind me at 3"
+        return None
     x = lists.item(part, skill.kind)
     return x if x is not None or skill.kind != lists.SPENT else None
 

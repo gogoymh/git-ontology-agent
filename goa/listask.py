@@ -402,7 +402,7 @@ def _stock(q: _Ask) -> Optional[List["Answer"]]:
 # --- changes ------------------------------------------------------------------------------------------------------------------------
 _CAT_KO = lazy(r"(?P<names>[^\d?？]{1,80}?)(?:은|는|도|을|를)\s+(?:모두\s+|다\s+|전부\s+)?(?P<cat>[가-힣a-z]{2,12}?)\s?(?:항목|분류|카테고리)?(?P<how>이야|야|이고|고|이며|입니다|이에요|예요|(?:으로|로)\s*(?:분류|묶|넣|처리|바꿔|해)[가-힣 ]*)(?=[\s,.!]|$)")
 _CAT_EN = lazy(r"(?:^|,\s*(?:and\s+)?|\band\s+|;\s*)(?:please )?(?:(?P<names>[a-z][a-z ,]*?) (?:is|are|belongs? to|goes? (?:to|under)) (?:the )?(?P<cat>[a-z]{3,14})|(?:put|file|categorize|group) (?P<names2>[a-z][a-z ,]*?) (?:under|in|as|into) (?:the )?(?P<cat2>[a-z]{3,14}))(?= category|\s*[,.;!]|\s*$)", re.IGNORECASE)
-_NO_CAT = lazy(r"뭐|무엇|얼마|누구|언제|어디|그대로|마지막|최고|최저|필수|제외|삭제|취소|정답|비밀|맞|아니|이미|별로|나중|다음|먼저|(?:not|wrong|right|there|expensive|cheap|missing|done|fine|good|ok|okay|too|more|less|biggest|the)")
+_NO_CAT = lazy(r"뭐|무엇|얼마|누구|언제|어디|그대로|마지막|최고|최저|필수|제외|삭제|취소|정답|비밀|맞|아니|이미|별로|나중|다음|먼저|(?:not|wrong|right|there|expensive|cheap|missing|done|fine|good|great|nice|awesome|amazing|cool|smart|happy|tired|late|ok|okay|too|more|less|biggest|the)")
 
 
 def categorize(a: "Agent", t: str, text: str, n: int, jobs: Sequence["inquiry.Job"]) -> Optional[List["Answer"]]:
