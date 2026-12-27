@@ -142,7 +142,7 @@ def _delete(a: "Agent", text: str, n: int, main: State, picked: List[Target], sa
 
     titles = [p.title for p in picked]
     said = say(f"{i18n.josa(', '.join(titles), '을/를')} 지웠습니다. 값은 기록에 남아 있어 ‘되돌려줘’라고 하면 돌아옵니다.",
-               f"I deleted the {i18n.join(titles, 'en')}. The history keeps it: say “undo that” to bring it back.")
+               f"I deleted the {i18n.join([t[4:] if t.startswith('the ') else t for t in titles], 'en')}. The history keeps it: say “undo that” to bring it back.")
     rows = [c for c in (main.get(x) for x in leans) if c is not None and c.type in (FINDING, DECISION)]
     if rows:
         owners: Dict[str, List[str]] = {}

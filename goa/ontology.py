@@ -241,6 +241,51 @@ def link_id(cid: str) -> str:
 # number or "@2") -> what it bears on. Once redone, those claims name it themselves.
 BEARS_ON: Dict[str, Tuple[str, ...]] = {}
 
+# The quantity input is stored as invoice.qty. It is also readable as invoice.quantity, the English name of that
+# input, so a reader can use either id. The second id is added when a state is read and is left out of what is stored.
+READ_AS = {"invoice.qty": "invoice.quantity"}
+_READ_AS_VALUES = frozenset(READ_AS.values())
+
+
+def _readable_id(cid: str) -> str:
+    """The other id `cid` can be read as, or "" when it has none. A "#req.1" or "@2" suffix is kept."""
+    head, mark, rest = cid.partition("#")
+    base, at, n = head.partition("@")
+    alias = READ_AS.get(base, "")
+    if not alias:
+        return ""
+    return alias + ("@" + n if at else "") + (mark + rest if mark else "")
+
+
+def _readable_alias(cid: str) -> bool:
+    head, _, _ = cid.partition("#")
+    base, _, _ = head.partition("@")
+    return base in _READ_AS_VALUES
+
+
+def canonical_id(cid: str) -> str:
+    """The stored id of a readable alias, or `cid` when it is already stored. A "#req.1" or "@2" suffix is kept."""
+    head, mark, rest = cid.partition("#")
+    base, at, n = head.partition("@")
+    src = next((stored for stored, alias in READ_AS.items() if alias == base), "")
+    if not src:
+        return cid
+    return src + ("@" + n if at else "") + (mark + rest if mark else "")
+
+
+def mirror_readable(state: "State") -> None:
+    """Give each stored id in READ_AS its readable id, on this state only."""
+    claims = state.claims
+    extra: List[Claim] = []
+    for cid, claim in claims.items():
+        alias = _readable_id(cid)
+        if alias and alias not in claims:
+            copied = claim.clone()
+            copied.id = alias
+            extra.append(copied)
+    for copied in extra:
+        claims[copied.id] = copied
+
 
 def _late(cid: str) -> List[str]:
     name, at, n = cid.partition("@")
@@ -477,7 +522,8 @@ class State:
         conflicts: List[str] = []
         unverified: List[str] = []
         for c in self:
-            if c.type in (REQUEST, PROGRESS):
+            # A file edit that waits for the user's word (goa/filework.py) holds up no other request.
+            if c.type in (REQUEST, PROGRESS) or c.id.startswith("worktree.files."):
                 continue
             if c.status == INVALID:
                 invalid.append(c.id)
@@ -1055,7 +1101,8 @@ class State:
     # --- serialization ----------------------------------------------------
     def to_yaml(self) -> str:
         lines = ["# Git Ontology Agent state: one claim per line"]
-        lines += [_line(c) for c in self]
+        # The readable name is added when a state is read and is not part of what is stored.
+        lines += [_line(c) for c in self if not _readable_alias(c.id)]
         return "\n".join(lines) + "\n"
 
     @classmethod

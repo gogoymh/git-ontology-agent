@@ -693,7 +693,7 @@ class Responder:
                f"결과입니다. {plan}." if ko else f"Here is the result: {plan}.")
         if not ko and f.get("is_plan"):
             out = f"Here is your plan: {plan}."
-        if not plan and f.get("provenance"):  # a correction nothing depends on: what changed is the whole answer
+        if not plan and (f.get("provenance") or f.get("files")):  # a correction nothing depends on: what changed is the whole answer
             out = ""
         if created_line:
             out = f"{created_line} {out}" if plan else created_line

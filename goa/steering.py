@@ -205,6 +205,7 @@ def _far(a: "Agent", text: str, open_: List["Task"], works: List[targets.Work], 
 _BACK = lazy(r"(?:되|다시\s?)?살려(?:\s?(?:내|줘|주세요|줄래|둬|보자))*|(?:다시\s?)?(?:재개|복구|복원)(?:해|하자|할게|시켜)?(?:\s?(?:줘|주세요|줄래))?|취소\s?(?:한|했던|된)?\s?(?:거|것|건|작업|일)?(?:를|을)?\s?(?:취소|철회|되돌려|되돌리|물러|없던\s?(?:걸로|일로))(?:해|자|하자)?(?:\s?(?:줘|주세요|줄래))?|(?:취소|중단|멈춘|멈췄던)(?:한|했던|된)?\s?(?:거|것|건|작업|일)?(?:를|을)?\s?다시\s?(?:해|시작|진행|열어)[가-힣]*(?:\s?(?:줘|주세요|줄래))?"
              r"|\b(?:resume|restore|un-?cancel|reopen|revive|bring back|bring|undo the (?:cancel\w*|stop))\b(?:\s+back)?")
 _AGAIN = lazy(r"다시\s?(?:해|하자|할래|할게|시작|진행|이어|열어|계속|돌려)(?:[가-힣]{0,3})(?:\s?(?:줘|주세요|줄래|주실래))?|(?:취소|중단)하지\s?(?:마|말아)[가-힣]*(?:\s?줘)?|(?:계속|이어서|마저)\s?(?:해|하자|진행)[가-힣]*(?:\s?(?:줘|주세요|줄래))?|(?:되돌려|돌려놔|원래대로)(?:\s?(?:놔|줘|주세요|해))*|\b(?:continue|go on|carry on|keep going|start (?:it )?again|undo(?: that)?|restart|don['’]?t (?:cancel|stop))\b(?:\s+(?:it|that))?")
+_THE_STOPPED = lazy(r"(?:취소|중단|정지)(?:한|했던|된|됐던)|멈춘|멈췄던|그만둔|그만뒀던|\b(?:what (?:you|i|we) (?:just )?)?(?:cancell?ed|stopped)\b", re.IGNORECASE)   # names the work that was stopped, whichever it is
 _STOPPED = lazy(r"(?:뭐|뭘|무엇을?|어떤\s?(?:거|것|작업|일)(?:을|를)?|취소\s?(?:한|된|했던)\s?(?:거|것|작업|일|요청)?(?:은|는|이|가)?).{0,12}(?:취소|중단|멈췄|뭐|무엇|있|보여|알려|목록)|취소\s?(?:목록|내역)|\b(?:what|which)\b.{0,24}\b(?:cancel|stop|drop)", re.IGNORECASE)
 
 
@@ -262,10 +263,10 @@ def _back(a: "Agent", text: str) -> Optional[List["Answer"]]:
     last = notes.last(a).get("Relation", "").startswith("k4")
     works = sorted((g.work for g in gone), key=lambda w: w.n)
     said = targets.read(text, works)
-    if not _says_only(said.rest, _BACK, _AGAIN) or re.search(r"[?？]", t) and not _POLITE.search(t):
+    if not _says_only(_THE_STOPPED.sub(" ", _BACK.sub(" ", said.rest)), _AGAIN) or re.search(r"[?？]", t) and not _POLITE.search(t):
         return None
     if said.how in (targets.NONE, targets.MANY) and not said.numbers:
-        if not strong and not last:
+        if not strong and not last and not _THE_STOPPED.search(t):
             return None   # "다시 해줘" with nothing just stopped is about something else
         pick = [g for g in gone if g.by == gone[0].by]   # all that one message stopped
     elif said.how == targets.MISSING:

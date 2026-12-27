@@ -189,9 +189,11 @@ class WorktreeIsolationAndMerge(BaseWorktreeTest):
             a1 = Agent(os.path.join(plain, ".goa"), llm="claude-code", decision=RoutingDecision(), lang="en")
             self.assertFalse(a1.worktrees.available)
             a1.submit("check plain")
-            self.assertIsNone(a1.open_tasks()[0].worktree)
+            root = a1.open_tasks()[0].worktree.root   # a copy to work in, with its versions in GOA's own repository
             a1.run()
-            self.assertEqual(os.path.realpath(seen[-1]), os.path.realpath(plain))
+            self.assertEqual(os.path.realpath(seen[-1]), os.path.realpath(root))
+            self.assertFalse(os.path.exists(root))
+            self.assertEqual(os.listdir(plain), [".goa"])
 
             # 2. GOA_WORKTREE=0 disables worktrees even in a git repo
             with um.patch.dict(os.environ, {"GOA_WORKTREE": "0"}):
@@ -360,12 +362,13 @@ class CancelAndConflict(BaseWorktreeTest):
         with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "version one\n")
         self.assertEqual(_git(self.ws, "status", "--porcelain", "--", "shared.txt"), "")
-        # Conflicting branch goa/req/2 is preserved in git, and main state records the conflict claim
-        self.assertIn("goa/req/2", _branches(self.ws))
-        conflict_claim = main_state.get("worktree.conflict.2")
+        # The clashing work is kept under a ref that `git branch` does not list, and main records the conflict
+        self.assertEqual(_branches(self.ws), ["main"])
+        conflict_claim = main_state.get("worktree.files.2")
         self.assertIsNotNone(conflict_claim)
         self.assertEqual(conflict_claim.status, CONFLICT)
         self.assertIn("shared.txt", str(conflict_claim.value))
+        self.assertEqual(_git(self.ws, "show", conflict_claim.value["ref"] + ":shared.txt"), "version two")
 
     def test_restart_restores_open_worktree_and_clear_cleans_up(self):
         def on_work(req_text, cwd, tools):
@@ -441,95 +444,77 @@ class CancelAndConflict(BaseWorktreeTest):
 
         return on_work, worker_calls
 
-    def test_conflict_announced_and_apply_branch_resolves_without_extra_llm(self):
-        on_work, worker_calls = self._make_conflict_session("en")
-        with um.patch.object(oauth, "runner", _make_worker_runner(on_work)):
-            agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang="en")
-            agent.submit("update shared.txt to version-one")
-            agent.submit("update shared.txt to version-two")
-            answers = agent.run()
+    def _clash(self, lang):
+        """An agent whose second request clashed with the first, and how often the model was asked."""
+        on_work, calls = self._make_conflict_session(lang)
+        self.enterPatch(um.patch.object(oauth, "runner", _make_worker_runner(on_work)))
+        agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang=lang)
+        for v in ("one", "two"):
+            agent.submit(f"update shared.txt to version-{v}" if lang == "en" else f"shared.txt를 version-{v}으로 수정해줘")
+        return agent, agent.run(), calls
 
-            # Both independent interim and final answers surface the conflict choices
-            ind_answers = [a for a in answers if a.relation == "k3" and a.kind == "interim"]
-            final_answers = [a for a in answers if a.kind == "final"]
-            self.assertTrue(ind_answers)
-            self.assertTrue(final_answers)
-            for ans in (ind_answers[-1], final_answers[-1]):
-                self.assertIn("shared.txt", ans.text)
-                self.assertIn("keep current workspace", ans.text)
-                self.assertIn("apply branch goa/req/2", ans.text)
+    def enterPatch(self, patch):
+        patch.start()
+        self.addCleanup(patch.stop)
 
-            calls_before_settle = worker_calls[0]
-            settle_ack = agent.submit("apply branch goa/req/2")
-            self.assertEqual(len(settle_ack), 1)
-            self.assertEqual(len(agent.open_tasks()), 1)
-            self.assertIsNone(agent.open_tasks()[0].worktree)
-            settle_done = agent.run()
-            self.assertTrue(settle_done)
-            self.assertEqual(worker_calls[0], calls_before_settle)
-
-            main_state = agent.repo.read_state("main")
-
+    def _shared(self):
         with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), "version two\n")
-        self.assertNotIn("goa/req/2", _branches(self.ws))
-        c = main_state.get("worktree.conflict.2")
-        self.assertIsNotNone(c)
-        self.assertEqual((c.status, c.value), (CONFIRMED, "apply branch goa/req/2"))
+            return f.read()
 
-    def test_conflict_korean_keep_current_workspace_cleans_branch(self):
-        on_work, worker_calls = self._make_conflict_session("ko")
-        with um.patch.object(oauth, "runner", _make_worker_runner(on_work)):
-            agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang="ko")
-            agent.submit("shared.txt를 version-one으로 수정해줘")
-            agent.submit("shared.txt를 version-two로 수정해줘")
-            answers = agent.run()
+    def test_conflict_shows_both_lines_and_apply_it_resolves_without_extra_llm(self):
+        for reply in ("apply it", "apply branch goa/req/2"):
+            with self.subTest(reply=reply):
+                self.setUp()
+                agent, answers, calls = self._clash("en")
+                said = next(a.text for a in answers if a.relation == "k3" and a.kind == "interim")
+                for part in ("shared.txt", "version one", "version two", "apply it"):
+                    self.assertIn(part, said)
+                before = calls[0]
+                agent.submit(reply)
+                self.assertEqual((calls[0], agent.open_tasks(), self._shared()), (before, [], "version two\n"))
+                claim = agent.repo.read_state("main").get("worktree.files.2")
+                self.assertEqual((claim.status, claim.value["state"]), (CONFIRMED, "applied"))
 
-            final_answers = [a for a in answers if a.kind == "final"]
-            self.assertTrue(final_answers)
-            self.assertIn("shared.txt", final_answers[-1].text)
-            self.assertIn("어느 쪽으로 할까요?", final_answers[-1].text)
+    def test_conflict_korean_discard_keeps_the_file(self):
+        for reply in ("버려줘", "현재 작업 폴더 유지"):
+            with self.subTest(reply=reply):
+                self.setUp()
+                agent, answers, calls = self._clash("ko")
+                said = "\n".join(a.text for a in answers)
+                self.assertIn("같은 줄", said)
+                self.assertNotRegex(said, "keep current|apply branch|merge conflict")
+                before = calls[0]
+                agent.submit(reply)
+                self.assertEqual((calls[0], self._shared()), (before, "version one\n"))
+                claim = agent.repo.read_state("main").get("worktree.files.2")
+                self.assertEqual((claim.status, claim.value["state"]), (CONFIRMED, "dropped"))
 
-            calls_before_settle = worker_calls[0]
-            agent.submit("현재 작업 폴더 유지")
-            agent.run()
-            self.assertEqual(worker_calls[0], calls_before_settle)
-            main_state = agent.repo.read_state("main")
-
-        with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), "version one\n")
-        self.assertNotIn("goa/req/2", _branches(self.ws))
-        c = main_state.get("worktree.conflict.2")
-        self.assertIsNotNone(c)
-        self.assertEqual((c.status, c.value), (CONFIRMED, "keep current workspace"))
-
-    def test_dirty_workspace_blocks_apply_and_keeps_conflict_open(self):
-        on_work, worker_calls = self._make_conflict_session("en")
-        with um.patch.object(oauth, "runner", _make_worker_runner(on_work)):
-            agent = Agent(self.repo, llm="claude-code", decision=RoutingDecision(), lang="en")
-            agent.submit("update shared.txt to version-one")
-            agent.submit("update shared.txt to version-two")
-            agent.run()
-
-            # Make the main workspace dirty before applying
-            with open(os.path.join(self.ws, "base.txt"), "w", encoding="utf-8") as f:
-                f.write("uncommitted user edit\n")
-
-            replies = agent.submit("apply branch goa/req/2")
-            self.assertEqual(len(replies), 1)
-            self.assertIn("uncommitted changes", replies[0].text)
-            self.assertEqual(agent.open_tasks(), [])
-            main_state = agent.repo.read_state("main")
-
-        # Conflict remains open, branch is preserved, and user's dirty edit is intact
-        self.assertIn("goa/req/2", _branches(self.ws))
-        c = main_state.get("worktree.conflict.2")
-        self.assertIsNotNone(c)
-        self.assertEqual(c.status, CONFLICT)
+    def test_an_uncommitted_file_of_the_user_stays_when_a_clash_is_settled(self):
+        agent, _, _ = self._clash("en")
+        with open(os.path.join(self.ws, "base.txt"), "w", encoding="utf-8") as f:
+            f.write("uncommitted user edit\n")
+        agent.submit("apply it")
         with open(os.path.join(self.ws, "base.txt"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "uncommitted user edit\n")
-        with open(os.path.join(self.ws, "shared.txt"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), "version one\n")
+        self.assertEqual(self._shared(), "version two\n")
+        self.assertNotIn("uncommitted", _git(self.ws, "log", "-p", "HEAD"))
+
+    def test_a_clash_branch_of_an_earlier_version_is_applied_or_put_aside(self):
+        from goa.worktree import WorktreeManager
+        for apply in (True, False):
+            _git(self.ws, "checkout", "-q", "-b", "goa/req/5")
+            with open(os.path.join(self.ws, "shared.txt"), "w", encoding="utf-8") as f:
+                f.write(f"old clash {apply}\n")
+            _git(self.ws, "add", "-A")
+            _git(self.ws, "commit", "-qm", "kept")
+            tip = _git(self.ws, "rev-parse", "HEAD")
+            _git(self.ws, "checkout", "-q", "main")
+            mgr = WorktreeManager(self.repo, self.ws)
+            self.assertEqual(mgr.resolve_conflict("goa/req/5", apply=apply).status, "clean")
+            self.assertEqual(self._shared(), "old clash True\n")
+            self.assertEqual(_branches(self.ws), ["main"])
+            if not apply:
+                self.assertIn(tip, _git(self.ws, "for-each-ref", "--format=%(objectname)", "refs/goa"))
 
     def test_resolve_conflict_noop_when_branch_already_absent(self):
         from goa.worktree import WorktreeManager
