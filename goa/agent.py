@@ -38,8 +38,8 @@ from .patterns import later, lazy
 from .llm import LLM, make_llm
 from .oauth import CancelToken, Cancelled, cancel_scope
 from .ontology import (ASSUMPTION, CONFIRMED, CONFLICT, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, PROGRESS,
-                       REQUEST, SUPERSEDED, Claim, State, _copy_val, _same_effective_claim, link_id, merge3, same_value,
-                       stale_after_merge)
+                       REQUEST, SUPERSEDED, Claim, State, _copy_val, _readable_alias, _same_effective_claim, link_id,
+                       merge3, same_value, stale_after_merge)
 from .respond import Responder, shown
 from .skills import (CITIES, _LEFT, Skill, TripSkill, UnownedSkill, _merge_created_missions, count_turn_mission_lines,
                      LLMSkill, default_skills, goa_skills, extract_created_missions_from_claims, find_all_agents_md, read_turn_missions,
@@ -2858,6 +2858,8 @@ class Agent:
         prov = []
         for c in merged:
             if c.id.startswith("worktree.files."):  # said as `files`
+                continue
+            if _readable_alias(c.id):  # a second id added on read, the same claim as the one that is stored
                 continue
             if c.id.startswith("own.") and not c.corrects:  # a formula is said back when it is made
                 continue

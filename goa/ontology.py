@@ -263,6 +263,16 @@ def _readable_alias(cid: str) -> bool:
     return base in _READ_AS_VALUES
 
 
+def canonical_id(cid: str) -> str:
+    """The stored id of a readable alias, or `cid` when it is already stored. A "#req.1" or "@2" suffix is kept."""
+    head, mark, rest = cid.partition("#")
+    base, at, n = head.partition("@")
+    src = next((stored for stored, alias in READ_AS.items() if alias == base), "")
+    if not src:
+        return cid
+    return src + ("@" + n if at else "") + (mark + rest if mark else "")
+
+
 def mirror_readable(state: "State") -> None:
     """Give each stored id in READ_AS its readable id, on this state only."""
     claims = state.claims
@@ -1104,7 +1114,6 @@ class State:
             for seen, kept in _TEXTS:
                 if seen == text:
                     state.claims = {c.id: c if shared else c.clone() for c in kept}
-                    mirror_readable(state)
                     return state
             kept = {}
             for raw_line in text.split("\n"):
@@ -1121,7 +1130,6 @@ class State:
                 claims[known.id] = known if shared else known.clone()
             _TEXTS.append((text, tuple(kept.values())))
             del _TEXTS[:-_TEXTS_MAX]
-            mirror_readable(state)
             return state
         raw_lines = text.split("\n")
         if raw_lines and raw_lines[-1] == "":
@@ -1160,7 +1168,6 @@ class State:
                 raise ValueError(f"invalid state record on line {number}")
         if not state and text.strip() != cls().to_yaml().strip():
             raise ValueError("missing serialized state")
-        mirror_readable(state)
         return state
 
 

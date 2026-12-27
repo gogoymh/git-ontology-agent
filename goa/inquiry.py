@@ -18,7 +18,8 @@ from . import explain, i18n, links, lists, log, offers, relative, rules, seek, s
 from .patterns import lazy
 from .gitstore import Repo
 from .intake import reading
-from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, link_id, same_value)
+from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, PROGRESS, REQUEST, Claim, State, _readable_alias,
+                       link_id, same_value)
 from .skills import Skill
 from .specskill import DEFAULT, CalcError, SpecSkill, _tokens
 
@@ -943,7 +944,7 @@ def last_correction(text: str, repo: Repo, open_: Sequence[Tuple[str, str, Skill
             return None
         new, old = repo.read_state(sha), repo.read_state(f"{sha}^")
         rows = [(c.id, old.get(c.id)) for c in new
-                if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req
+                if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req and not _readable_alias(c.id)
                 and not links.computed(new, c) and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
         rows = [(cid, c) for cid, c in rows if not named or cid in named]
         return (req, rows, [c.id for c in old if "#" in c.id]) if rows else None
