@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import arith, log, worked
 from .admit import RESERVED
-from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, Claim, State
+from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, Claim, State, _readable_alias
 from .skills import Skill
 from .specskill import CalcError, Called, SpecError, SpecSkill, _Num, _is_number, _num, _show
 
@@ -99,7 +99,8 @@ def skill_on(state: State, skills: Sequence[Skill], lang: str) -> Optional[Model
     """The skill over what a model settled on `state`, None when it settled nothing."""
     claims = [c for c in state if c.type in (CONSTRAINT, ASSUMPTION, FINDING, DECISION) and c.status == CONFIRMED and c.value is not None
               and not c.id.startswith(RESERVED) and not any(x in c.id for x in "#@")
-              and not c.id.endswith((".link", ".rule")) and not any(s.names(c.id) for s in skills if isinstance(s, SpecSkill))]
+              and not c.id.endswith((".link", ".rule")) and not _readable_alias(c.id)
+              and not any(s.names(c.id) for s in skills if isinstance(s, SpecSkill))]
     if not any(c.type in (FINDING, DECISION) for c in claims):
         return None
     try:
