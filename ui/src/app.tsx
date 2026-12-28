@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Static, Text, useApp} from 'ink';
 import {copyToClipboard, defaultExportPath, formatTranscriptMarkdown, saveExportFile, type TranscriptEntry} from './commands.js';
+import {ConversationLookup, type LookupView} from './conversation_lookup.js';
 import {
 	AnswerLine,
 	Asked,
@@ -34,6 +35,7 @@ import type {
 	Engine,
 	EngineEvent,
 	LogoutResult,
+	LookupRequest,
 	OpenTask,
 	Pending,
 	PolicyEvent,
@@ -93,6 +95,8 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 	const [clearSeq, setClearSeq] = useState(0);
 	const [auth, setAuth] = useState<AuthInfo | null>(null);
 	const [ready, setReady] = useState<Ready | null>(null);
+	const [lookup, setLookup] = useState<LookupView | null>(null);
+	const lookupSeq = useRef(0);
 	const readyRef = useRef<Ready | null>(null);
 	const [sessionLang, setSessionLang] = useState<string | null>(null);
 	const [tasks, setTasks] = useState<OpenTask[]>([]);
@@ -155,6 +159,9 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 
 	const handle = (e: EngineEvent) => {
 		switch (e.type) {
+			case 'conversation_lookup':
+				setLookup(v => v && 'id' in v && v.id === e.id ? {...v, result: e} : v);
+				break;
 			case 'ready': {
 				readyRef.current = e;
 				setReady(e);
@@ -276,6 +283,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				break;
 			case 'cleared': {
 				log(`cleared conversation${e.archived ? ` (archived ${e.archived})` : ''}`);
+				setLookup(null);
 				shown.current.clear();
 				lastAnswer.current = '';
 				transcript.current = [];
@@ -309,6 +317,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				const tail = e.stderr.trim().split('\n').slice(-3).join('\n');
 				add({kind: 'note', text: [strings(detectLang(boot.lang)).exited(e.code), tail].filter(Boolean).join('\n'), tone: 'error'});
 				setPhase('stopped');
+				setLookup(null);
 				setTunePick(null);
 				setTasks([]);
 				setTaskStarted({});
@@ -361,6 +370,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		model.current = {llm, decision};
 		log(`connect llm=${llm} decision=${decision}${repo.current ? ` repo=${repo.current}` : ''}${wait ? ' (waiting for the previous engine to stop)' : ''}`);
 		setPhase('starting');
+		setLookup(null);
 		setTunePick(null);
 		setTasks([]);
 		setTaskStarted({});
@@ -565,6 +575,14 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		}
 	};
 
+	const openLookup = (request: LookupRequest, previous: (number | undefined)[] = []) => {
+		const e = engine.current;
+		if (!e) return;
+		const id = ++lookupSeq.current;
+		setLookup({id, request, previous});
+		e.send({...request, id});
+	};
+
 	const runSlash = (text: string) => {
 		const [head, arg] = text.split(/\s+/);
 		const cmd = head!.toLowerCase();
@@ -618,6 +636,16 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 			const n = arg === undefined ? 50 : Number(arg);
 			if (Number.isInteger(n) && n > 0) engine.current?.send({type: 'history', limit: n});
 			else add({kind: 'note', text: strs.current.historyUsage, tone: 'error'});
+		} else if (cmd === '/timeline') {
+			if (!rest) openLookup({type: 'timeline', limit: 8});
+			else {
+				const n = /^r?[1-9][0-9]*$/i.test(rest) ? Number(rest.replace(/^r/i, '')) : 0;
+				if (Number.isSafeInteger(n) && n > 0) openLookup({type: 'request_detail', n});
+				else setLookup({id: ++lookupSeq.current, request: {type: 'request_detail', n: 0}, result: {error: 'request'}, previous: []});
+			}
+		} else if (cmd === '/search') {
+			if (rest) openLookup({type: 'search', query: rest, limit: 8});
+			else if (engine.current) setLookup({input: true});
 		} else if (cmd === '/connect') void choose(true);
 		else if (cmd === '/logout') void logout(rest);
 		else if (cmd === '/clear' || cmd === '/new') {
@@ -648,7 +676,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 		engine.current?.send({type: 'stop', branch: ''});
 	};
 
-	const overlayOpen = phase === 'pick' || phase === 'resume' || phase === 'tune' || phase === 'theme' || phase === 'palette';
+	const overlayOpen = lookup !== null || phase === 'pick' || phase === 'resume' || phase === 'tune' || phase === 'theme' || phase === 'palette';
 
 	return (
 		<ThemeProvider mode={themeMode} resolved={resolvedTheme}>
@@ -682,6 +710,21 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				}}
 			</Static>
 			<Box flexDirection="column" marginTop={1} width="100%" overflowX="hidden">
+				{lookup && (
+					<ConversationLookup
+						key={'id' in lookup ? lookup.id : 'search-input'}
+						view={lookup}
+						t={t}
+						onClose={() => setLookup(null)}
+						onSearch={query => openLookup({type: 'search', query: query.trim(), limit: 8})}
+						onOpen={n => openLookup({type: 'request_detail', n})}
+						onPage={(before, previous) => {
+							if ('request' in lookup && lookup.request.type !== 'request_detail') {
+								openLookup({...lookup.request, before}, previous);
+							}
+						}}
+					/>
+				)}
 				{phase === 'checking' && <Busy text={t.checking} />}
 				{phase === 'finding' && <Busy text={t.resumeLoading} />}
 				{phase === 'logging-out' && <Busy text={t.loggingOut(logoutTarget)} />}
@@ -741,7 +784,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 					/>
 				)}
 				{reading > 0 && <Busy text={readingNote ? `${t.reading} · ${readingNote}` : t.reading} />}
-				{tasks.map(task => (
+				{!lookup && tasks.map(task => (
 					<Box key={task.branch} paddingLeft={1} width="100%">
 						<Box flexShrink={0}>
 							{task.check_blocked ? <Text color={colors.error}>⏸</Text> : <Spinner color={colors.interim} />}
@@ -780,7 +823,7 @@ export function App({boot, deps}: {boot: Boot; deps: Deps}) {
 				<Box paddingX={1} justifyContent="space-between" width="100%" overflowX="hidden">
 					<Box flexShrink={1} minWidth={0} marginRight={2}>
 						<Text color={colors.muted} wrap="truncate-end">
-							{tasks.length > 0 ? t.hintsActive : t.hints}
+							{lookup ? '' : tasks.length > 0 ? t.hintsActive : t.hints}
 						</Text>
 					</Box>
 					<Box flexShrink={0}>

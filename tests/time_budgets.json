@@ -36,6 +36,7 @@
   "tests.test_concept_hook": 6.0,
   "tests.test_concurrent_submit": 2.0,
   "tests.test_conflict_choice": 5.0,
+  "tests.test_conversation_lookup": 4.0,
   "tests.test_correction_targeting": 18.0,
   "tests.test_cross_work_batch": 12.0,
   "tests.test_cross_work_units": 10.0,

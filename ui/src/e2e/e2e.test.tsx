@@ -44,6 +44,15 @@ test('a real engine answers through the UI: started, final plan, independent req
 		await type(ui.stdin, '/log', KEY.enter);
 		f = await frameWith(ui.lastFrame, /Merge req\/2/, 20_000);
 		assert.match(f, /Merge req\/1: Busan trip plan/);
+		await type(ui.stdin, "/search tomorrow's meeting", KEY.enter);
+		await frameWith(ui.lastFrame, /❯ R2\s+What time is tomorrow's meeting\?/, 20_000);
+		await type(ui.stdin, KEY.enter);
+		f = await frameWith(ui.lastFrame, /Git source · main@[0-9a-f]{7}/, 20_000);
+		assert.match(f, /Original request[^\n]*\n[^\n]*What time is tomorrow's meeting\?/);
+		assert.match(f, /Final answer/);
+		await type(ui.stdin, '\x1b');
+		await frameWith(ui.lastFrame, 'Talk any time, even while it works', 20_000);
+		assert.doesNotMatch(ui.lastFrame()!, /Git source · main@/);
 	} finally {
 		ui.unmount();
 		await new Promise(r => setTimeout(r, 300)); // the engine reads "quit" and exits

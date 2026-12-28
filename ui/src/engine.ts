@@ -38,6 +38,17 @@ export type UserEvent = {type: 'user'; n: number | null; text: string};
 export type HistoryItem = UserEvent | AnswerEvent;
 /** `older` marks a page asked for with a history command; `more` says whether older turns remain. */
 export type HistoryEvent = {type: 'history'; items: HistoryItem[]; more?: boolean; older?: boolean};
+export type LookupList = (
+	| {type: 'timeline'}
+	| {type: 'search'; query: string}
+) & {limit?: number; before?: number};
+export type LookupRequest = LookupList | {type: 'request_detail'; n: number};
+export type LookupRow = {n: number; question: string | null; answer: string | null};
+export type LookupResult =
+	| {rows: LookupRow[]; next_before: number | null}
+	| {n: number; text: string; answers: AnswerEvent[]}
+	| {error: 'request' | 'page' | 'query' | 'missing' | 'read'};
+export type LookupEvent = {type: 'conversation_lookup'; id: number} & LookupResult;
 /** The answer to a tune command: the current model and effort, the choices, and what changed or why not. */
 export type TuneEvent = {
 	type: 'tune';
@@ -148,6 +159,7 @@ export type ThemeEvent = {
 export type EngineEvent =
 	| Ready
 	| HistoryEvent
+	| LookupEvent
 	| AnswerEvent
 	| UserEvent
 	| {type: 'step'; branch: string; subject: string}
@@ -186,6 +198,7 @@ export type Command =
 	| {type: 'clear'}
 	| {type: 'log'}
 	| {type: 'history'; limit: number}
+	| (LookupRequest & {id: number})
 	| {type: 'quit'};
 
 export interface Engine {
