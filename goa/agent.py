@@ -883,7 +883,7 @@ class Agent:
                 waited = waited if waited is not None or not self.n and _HEADED.match(text) else truth.answer(self, text)
                 if waited is not None:
                     return waited
-                changed = trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None
+                changed = dialog.cross_work(self, text) or trips.answer(self, text) or together.answer(self, text) or spoken.answer(self, text) or edits.answer(self, text) if self.n else None
                 if changed is None and self.n:
                     changed = confirm.answer(self, text)
                 if changed is not None:

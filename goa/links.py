@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import i18n, log, rules
+from . import i18n, log, quantity, rules, workunits
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, INVALID, IN_PROGRESS, Claim, State, link_id, same_value
 from .patterns import later, lazy
 
@@ -63,6 +63,14 @@ def _taken(state: State, cid: str, value: Any) -> Any:
     return int(out) if out == int(out) else out
 
 
+def transferred(skill: Any, state: State, cid: str, source_skill: Any, source_state: State, source: str, value: Any) -> Any:
+    """A value in the input's storage unit, or None when its unit cannot be used."""
+    if type(value) not in (int, float):
+        return None
+    got = workunits.convert(value, workunits.unit(source_skill, source_state, source), workunits.unit(skill, state, cid))
+    return quantity.scalar(got) if got is not None else None
+
+
 def within(a: "Agent", text: str, n: int, job: Any, to: str, source: str, by: Any) -> List["Answer"]:
     """"책상 단가는 항상 의자 단가의 두 배로": one input of a piece of work follows another one of it."""
     from . import inquiry, notes, settled
@@ -72,9 +80,12 @@ def within(a: "Agent", text: str, n: int, job: Any, to: str, source: str, by: An
     if ring:
         return _refuse_ring(a, text, n, state, ring, say)
     link = Claim(link_id(to), CONSTRAINT, name + (f" × {i18n.number(by)}" if by != 1 else ""), "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=source)
+    value = transferred(skill, state, to, skill, state, source, state.get(source).value)
+    if value is None:
+        return notes.tell(a, text, n, "link", workunits.refusal(say.ko))
     trial = state.copy()
     trial.put(link)
-    value = _taken(trial, to, state.get(source).value)
+    value = _taken(trial, to, value)
     why = skill._outside(to, value)
     if why:
         return notes.tell(a, text, n, "link", skill._why(to, i18n.number(value), *why))
@@ -102,10 +113,17 @@ def due(skill: Any, state: State) -> Tuple[List[Claim], List[Tuple[str, str]]]:
         c, r = state.get(cid), state.get(source)
         if r is None or r.status != CONFIRMED or type(r.value) not in (int, float):
             off.append((cid, "gone"))
-        elif skill._outside(cid, _taken(state, cid, r.value)):
+            continue
+        owner = skill if source in skill._items or source in skill.work else _owner_of(source, skill.peers())
+        value = transferred(skill, state, cid, owner, state, source, r.value)
+        if value is None:
+            off.append((cid, "unit"))
+            continue
+        value = _taken(state, cid, value)
+        if skill._outside(cid, value):
             off.append((cid, "outside"))
-        elif c is None or c.status != CONFIRMED or c.depends_on != [source] or not same_value(c.value, _taken(state, cid, r.value)):
-            out.append(Claim(cid, skill._items[cid]["type"], _taken(state, cid, r.value), "", CONFIRMED, [source], c.label if c is not None else skill.label(cid)))
+        elif c is None or c.status != CONFIRMED or c.depends_on != [source] or not same_value(c.value, value):
+            out.append(Claim(cid, skill._items[cid]["type"], value, "", CONFIRMED, [source], c.label if c is not None else skill.label(cid)))
     return out, off
 
 
@@ -113,6 +131,11 @@ def heal(skill: Any, state: State) -> None:
     """Mark the linked inputs of `skill` that no longer hold what their result says, and what is built on them."""
     rules.heal(skill, state)
     out, off = due(skill, state)
+    for cid, why in off:
+        if why == "unit":
+            state.get(link_id(cid)).status = INVALID
+    for c in out:
+        state.get(link_id(c.id)).status = CONFIRMED
     stale = [cid for cid in [c.id for c in out] + [cid for cid, _ in off] if state.get(cid) is not None and state.get(cid).status == CONFIRMED]
     for cid in stale:
         state.get(cid).status = INVALID
@@ -177,14 +200,24 @@ def feed(a: "Agent", task: Any, state: State) -> Optional[List["Answer"]]:
             main = main.copy()
             main.put(total)
     running = {t.skill.name for t in a.open_tasks() if t is not task for cid in [s for _, s in want] if cid in t.skill.produces or cid in getattr(t.skill, "_items", ())}
-    taken, off = [], []
+    taken, off, bad_units, bad_range = [], [], [], []
     for cid, source in want:
         owner = _owner_of(source, a.skills)
         if source in planned or owner is not None and owner.name in running:
             continue
         r = main.get(source)
         if r is not None and r.status == CONFIRMED:
-            todo = [source]
+            value = transferred(task.skill, state, cid, owner, main, source, r.value)
+            if value is None:
+                bad_units.append(cid)
+                continue
+            why = task.skill._outside(cid, _taken(state, cid, value))
+            if why:
+                bad_range.append((cid, task.skill._why(cid, i18n.number(value), *why)))
+                continue
+            state.get(link_id(cid)).status = CONFIRMED
+            currency = workunits.currency_id(source)
+            todo = [source, currency] if main.get(currency) is not None else [source]
             while todo:   # with what it was worked out from, so the branch knows it as main does
                 x = main.get(todo.pop())
                 if x is not None and x.id not in taken and x.id not in task.skill.produces:
@@ -192,16 +225,20 @@ def feed(a: "Agent", task: Any, state: State) -> Optional[List["Answer"]]:
                     todo += x.depends_on
         elif r is None and state.get(link_id(cid)).from_ in task.requests:
             off.append((cid, str(state.get(link_id(cid)).value)))
-    if not taken and not off:
+    if not taken and not off and not bad_units and not bad_range:
         return [] if running or planned else None
     for x in taken:
         state.put(main.get(x).clone())
-    for cid, _ in off:
+    dropped = [*(c for c, _ in [*off, *bad_range]), *bad_units]
+    for cid in dropped:
         _unlink(state, task.skill, cid)
+    a._notices.extend(why for _, why in bad_range)
+    if bad_units:
+        a._notices.append(workunits.refusal(say.ko))
     if off:
         names = i18n.join(list(dict.fromkeys(x for _, x in off)), i18n.template_lang(a.lang))
         a._notices.append(say(f"{i18n.josa(names, '을/를')} 구하던 작업이 멈춰서 연결하지 않고 마쳤습니다.", f"The work that was to give the {names} was stopped, so I finished without that link."))
-    what = f"take over {', '.join(s for _, s in want if s in taken)}" if taken else f"drop the link of {', '.join(cid for cid, _ in off)}"
+    what = f"take over {', '.join(s for _, s in want if s in taken)}" if taken else f"drop the link of {', '.join(dropped)}"
     _log.info("%s: %s", task.branch, what)
     a.repo.commit_state(task.branch, state, f"{task.req}: {what}", {"Request": task.req, "Branch": task.branch, "Base": a.repo.short(task.base)})
     a._step(task.branch, f"{task.req}: {what}")
@@ -212,7 +249,15 @@ def feed(a: "Agent", task: Any, state: State) -> Optional[List["Answer"]]:
 
 def _owner_of(source: str, skills: Sequence[Any]) -> Any:
     """The skill whose input or result `source` is."""
-    return _owner(source, skills) or next((s for s in skills if source in getattr(s, "produces", ())), None)
+    s = _owner(source, skills)
+    if s is not None:
+        return s
+    head, at, n = source.partition("@")
+    s = next((s for s in skills if head in getattr(s, "produces", ())), None)
+    if s is not None and at:
+        from . import earlier
+        return earlier.renumbered(s, int(n))
+    return s
 
 
 def _unlink(state: State, skill: Any, cid: str) -> None:
@@ -227,14 +272,20 @@ def _unlink(state: State, skill: Any, cid: str) -> None:
         items.value, items.source_ref = ", ".join(x for _, x in left), f"{kind}:{' '.join(i for i, _ in left)}"
         del state.claims[cid]
     elif c is not None and c.value is not None:
-        c.status, c.depends_on = CONFIRMED, []
+        c.status = CONFIRMED
+    elif c is not None:
+        del state.claims[cid]
 
 
 def missing(skill: Any, state: State, cid: str, how: str) -> str:
     """Why the linked input `cid` has no value it can take."""
     link, r = state.get(link_id(cid)), state.get(live(state)[cid])
+    if how == "unit":
+        return workunits.refusal(skill.lang == "ko")
     if how == "outside":
-        return skill._why(cid, i18n.number(r.value), *skill._outside(cid, r.value))
+        owner = skill if live(state)[cid] in skill._items or live(state)[cid] in skill.work else _owner_of(live(state)[cid], skill.peers())
+        value = _taken(state, cid, transferred(skill, state, cid, owner, state, r.id, r.value))
+        return skill._why(cid, i18n.number(value), *skill._outside(cid, value))
     label = skill.label(cid)
     if skill.lang == "ko":
         return f"{i18n.josa(label, '은/는')} {link.value}에서 가져오는데 그 값이 지금 없습니다."
@@ -292,7 +343,7 @@ def moved(state: State, ids: Sequence[str], n: int) -> None:
 # --- what a message links -------------------------------------------------------------------------------------------------------
 _PUT_KO = (lazy(r"^\W*(?P<to>[^\d,]{1,30}?)에(?:다가?)?\s+(?P<src>[^\d,]{2,40}?)(?:을|를|도|은|는)?\s*(?:항목으로\s*)?(?:추가|넣어|넣자|더해|포함|반영)[가-힣 ]*[.!]*$"),
            lazy(r"^\W*(?P<src>[^\d,]{2,40}?)(?:을|를|도|은|는)\s+(?P<to>[^\d,]{1,30}?)에(?:다가?)?\s*(?:항목으로\s*)?(?:추가|넣어|넣자|더해|포함|반영)[가-힣 ]*[.!]*$"))
-_PUT_EN = (lazy(r"^\W*(?:please |can you )?(?:add|put|include|insert) (?:the )?(?P<src>[^\d,]{3,40}?) (?:to|in|into|on) (?:the |my )?(?P<to>[^\d,]{3,30}?)(?: please)?\W*$", re.IGNORECASE),)
+_PUT_EN = (lazy(r"^\W*(?:please |can you )?(?:add|put|include|insert) (?:the )?(?P<src>[^\d,]{3,40}) (?:to|in|into|on) (?:the |my )?(?P<to>[^\d,]{3,30}?)(?: please)?\W*$", re.IGNORECASE),)
 _SET_KO = (lazy(r"^\W*(?P<to>[^\d,]{2,40}?)(?:을|를|은|는|이|가)\s+(?P<src>[^\d,]{2,40}?)(?:으로|로|(?:과|와|이랑|랑) (?:똑?같게|같도록)|에(?:서)?)\s*(?:해|하자|바꿔|바꾸|변경|맞춰|맞추|설정|연결|써|사용|가져|정해|계산|연동|따라)[가-힣 ]*[.!]*$"),)
 _SET_EN = (lazy(r"^\W*(?:please |can you )?(?:set|make|change|link|use|update|tie) (?:the )?(?P<to>[^\d,]{3,40}?) (?:to|equal to|the same as|as|from) (?:be )?(?:the )?(?:same as )?(?:the )?(?P<src>[^\d,]{3,40}?)(?: please)?\W*$", re.IGNORECASE),)
 
@@ -443,11 +494,12 @@ def _claims(a: "Agent", job: Any, end: _End, target: str, label: str, say: Any) 
     """The input that follows `end`, and its link. When the work `job` runs on does not hold that result yet, the input has
     no value until it is there (see `feed`)."""
     r = a.repo.read_state(job.ref).get(end.cid) if end.job.ref in ("main", job.ref) else None
-    ready = r is not None and r.status == CONFIRMED
+    value = transferred(job.skill, job.state, target, end.job.skill, end.job.state, end.cid, r.value) if r is not None and r.status == CONFIRMED else None
+    ready = value is not None
     if end.job.ref != "main":
         a._notices.append(say("그 작업의 결과가 나오면 넣어서 계산합니다.", "I'll put it in as soon as that work has its result."))
-    return [Claim(target, ASSUMPTION, r.value, "", CONFIRMED, [end.cid], label) if ready else Claim(target, ASSUMPTION, None, "", IN_PROGRESS, [end.cid], label),
-            Claim(link_id(target), CONSTRAINT, _name(end), "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=end.cid)]
+    return [Claim(target, ASSUMPTION, value, "", CONFIRMED, [end.cid], label) if ready else Claim(target, ASSUMPTION, None, "", IN_PROGRESS, [end.cid], label),
+            Claim(link_id(target), CONSTRAINT, _name(end), "", CONFIRMED if ready else IN_PROGRESS, [], label + say(" 출처", " source"), source_ref=end.cid)]
 
 
 def _set(a: "Agent", text: str, n: int, to: _End, end: _End, say: Any) -> List["Answer"]:
@@ -456,17 +508,19 @@ def _set(a: "Agent", text: str, n: int, to: _End, end: _End, say: Any) -> List["
     label = skill.label(to.cid)
     if to.cid not in skill._items:
         return notes.tell(a, text, n, "link", skill._why(to.cid, "", "computed", None))
-    if live(state).get(to.cid) == end.cid:
-        return notes.tell(a, text, n, "link", say(f"{i18n.josa(label, '은/는')} 이미 {_name(end)}에서 가져온 값입니다: {i18n.number(state.get(to.cid).value)}.",
-                                                  f"The {label} is taken from the {_name(end)} already: {i18n.number(state.get(to.cid).value)}."))
     whole = _everything(a)
     ring = _ring(a, whole, [to.cid], end.cid)
     if ring:
         return _refuse_ring(a, text, n, whole, ring, say)
-    value = end.job.state.get(end.cid).value
+    value = transferred(skill, state, to.cid, end.job.skill, end.job.state, end.cid, end.job.state.get(end.cid).value)
+    if value is None:
+        return notes.tell(a, text, n, "link", workunits.refusal(say.ko))
     why = skill._outside(to.cid, value)
     if why:
         return notes.tell(a, text, n, "link", skill._why(to.cid, i18n.number(value), *why))
+    if live(state).get(to.cid) == end.cid:
+        return notes.tell(a, text, n, "link", say(f"{i18n.josa(label, '은/는')} 이미 {_name(end)}에서 가져온 값입니다: {i18n.number(state.get(to.cid).value)}.",
+                                                  f"The {label} is taken from the {_name(end)} already: {i18n.number(state.get(to.cid).value)}."))
     item = skill._items[to.cid]
     first, link = _claims(a, to.job, end, to.cid, label, say)
     first.type = item["type"]
@@ -485,16 +539,20 @@ def _put(a: "Agent", text: str, n: int, job: Any, end: _End, key: str, say: Any)
     ring = inside and [f"{skill.name}.total", end.cid] or _ring(a, whole, [f"{skill.name}.total"], end.cid)
     if ring:
         return _refuse_ring(a, text, n, whole, ring, say)
+    first = listing.next_item(job)
+    target = f"{skill.name}.a{first}"
+    source = end.job.state.get(end.cid)
+    if transferred(skill, state, target, end.job.skill, end.job.state, end.cid, source.value) is None:
+        return notes.tell(a, text, n, "link", workunits.refusal(say.ko))
     held = {t for t, s in live(state).items() if s == end.cid and t.startswith(skill.name + ".") and any(t == f"{skill.name}.a{i}" for i, _ in skill.items)}
     if held:
         return notes.tell(a, text, n, "link", say(f"{i18n.josa(_name(end), '은/는')} 이미 {skill.kind_title}에 있습니다: {i18n.number(end.job.state.get(end.cid).value)}.", f"The {_name(end)} is in the {skill.kind_title} already."))
     name = " ".join((text.strip()[text.lower().find(key):][:len(key)] or key).replace(",", " ").split())[:30]
     if any(x.lower() == name.lower() for _, x in skill.items):
         return notes.tell(a, text, n, "link", say(f"‘{name}’ 항목이 이미 있어 추가하지 않았습니다.", f"There is an item “{name}” already, so I added nothing."))
-    first = listing.next_item(job)
     _log.info("req.%d puts %s in %s as item %d", n, end.cid, skill.name, first)
     a._notices.append(say(f"{i18n.josa(name, '은/는')} 이제 {i18n.josa(_name(end), '을/를')} 따라갑니다.", f"The item “{name}” now follows the {_name(end)}."))
-    return listing._commit(a, text, n, job, [*skill.items, (first, name)], _claims(a, job, end, f"{skill.name}.a{first}", f"{name} {say('금액', 'amount')}", say))
+    return listing._commit(a, text, n, job, [*skill.items, (first, name)], _claims(a, job, end, target, f"{name} {say('금액', 'amount')}", say))
 
 
 __all__ = ["answer", "computed", "due", "fed", "follow", "followers", "heal", "live", "moved", "times", "within"]

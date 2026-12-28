@@ -157,6 +157,15 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
 _HEADED = lazy(r"\W*(?!which|what)[^\d:：?？]{1,30}[:：]\s", re.IGNORECASE)   # "견적서: ..." begins work: no sum has a heading
 
 
+def cross_work(a: "Agent", text: str) -> Optional[List["Answer"]]:
+    """Read an entire calculation before other readers split up its operands."""
+    said = across.cross(a, text)
+    if said is None:
+        return None
+    a.n += 1
+    return notes.tell(a, text, a.n, "across", said)
+
+
 def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     if len(text) > 2000:
         return None
@@ -206,9 +215,6 @@ def answer(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
         if got is not None:
             return got
     main = a.repo.read_state("main")
-    total = earlier.total(text, a.skills, a.repo, main, _open_pieces(a), a.lang)
-    if total is not None:
-        return _tell(a, text, n, "sum", *total)
     got = _earlier_piece(a, text, n, main)
     if got is not None:
         return got
