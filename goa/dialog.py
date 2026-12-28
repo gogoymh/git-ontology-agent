@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 _log = log.get("dialog")
 
-across, adopt, beside, chain, daily, everyday, handover, household, instant, loans, onward, plainsums, rewind, several, stats, sums = map(later, (
-    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "household", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats", "sums"))
+across, adopt, beside, chain, daily, everyday, handover, household, instant, loans, onward, plainsums, rewind, several, stats, sums, unitask = map(later, (
+    "across", "adopt", "beside", "chain", "daily", "everyday", "handover", "household", "instant", "loans", "onward", "plainsums", "rewind", "several", "stats", "sums", "unitask"))
 
 
 _tell = notes.tell
@@ -147,7 +147,7 @@ def kept(a: "Agent", text: str, n: int) -> Optional[List["Answer"]]:
     got = rewind.change(a, text, n) or rewind.ask(a, text, n) if n > 1 else None
     if got is not None:
         return got
-    for read in (language.answer, places.answer, heard.answer, finished.given_value, rules.answer, limits.answer, finished.answer, finished.ask_value):
+    for read in (unitask.answer, language.answer, places.answer, heard.answer, finished.given_value, rules.answer, limits.answer, finished.answer, finished.ask_value):
         got = read(a, text, n)
         if got is not None:
             return got

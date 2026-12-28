@@ -18,7 +18,7 @@ import re
 import zlib
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import arith, days, i18n, links, listkinds, log, stages
+from . import arith, days, i18n, links, listkinds, log, quantity, stages
 from .listkinds import KINDS
 from .patterns import later, lazy
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, INVALID, SUPERSEDED, Claim, State, same_value
@@ -690,9 +690,12 @@ def _item(part: str, kind: str, each: str) -> Optional[Item]:
     """The item one part of a list writes. `each` settles what an unclear one means: "each" or "all"."""
     part = part.strip(" \t.。!~-•·").strip()
     part = re.sub(r"^\d+[.)]\s+", "", part)
-    if not re.search(r"\d", part):
+    if kind != PLAN and not re.search(r"\d", part):
         return None
     if kind == PLAN:
+        q = quantity.tail(part) if not _STAGE.match(part) else None
+        if q and q.sizes.get("time") and q.unit in ("week", "weeks", "주", "주일", "day", "days", "일"):
+            part = part[:q.start] + quantity.written(q.number) + " " + q.unit
         m = _STAGE.match(part)
         return Item(_named(m), d=(float(m.group("d")) if "." in m.group("d") else int(m.group("d"))) * (7 if re.match(r"주|week", m.group("unit").lower()) else 1), unclear=m.group("unit")) if m and _ok(m) else None
     m = _KO_ITEM.match(part) or _EN_ITEM.match(part)
@@ -876,7 +879,11 @@ _LEDGER_TITLE = lazy(r"^\W*(?:(?:우리 ?집|이번 ?달|이달|\d{1,2}월|내|m
 
 
 def _of_kind_read(kind: str, head: str, body: str, known: Sequence[str]) -> Optional[Read]:
-    parts = [p.strip() for p in _PART.split(body) if p and p.strip()]
+    compound = [q for q in quantity.find(body.lower()) if not q.single] if kind in (listkinds.AGENDA, listkinds.WORKOUT, listkinds.RECIPE) else []
+    cuts = [m.span() for m in _PART.finditer(body) if not any(q.start < m.start() < q.end for q in compound)]
+    starts = [0, *(end for _, end in cuts)]
+    ends = [*(start for start, _ in cuts), len(body)]
+    parts = [body[a:b].strip() for a, b in zip(starts, ends) if body[a:b].strip()]
     if kind == listkinds.CARD:
         card = listkinds.card(parts)
         return Read(kind, [Item(x) for x in card.vendors], {}, [], card) if card else None

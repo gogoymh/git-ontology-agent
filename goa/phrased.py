@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, List
 
-from . import arith, i18n, inquiry, log, numerals
+from . import arith, i18n, inquiry, log, numerals, quantity, unplaced
 from .intake import Message, whole
 from .patterns import lazy
 
@@ -55,15 +55,17 @@ def _saving(t: str) -> str:
     """Money put by every month is an installment plan: the amount is what goes in each month, never one deposit."""
     low = t.lower()
     m, span = _MONTHLY.search(low), _SPAN.search(low)
-    if not m or not span or not _SAVES.search(low) or re.search(r"바꿔|변경|수정|올려|내려|달러|유로|[$]|\b(?:change|dollars?|euros?)\b", low):
+    if not m or not span or re.search(unplaced.MONEY, low) or not _SAVES.search(low) or re.search(r"바꿔|변경|수정|올려|내려|달러|유로|[$]|\b(?:change|dollars?|euros?)\b", low):
         return ""
+    period = next((q for q in quantity.find(low) if q.start <= span.start("n") < q.end and "span" in q.sizes), None)
     rate = _RATE.search(low)
     left = low
-    for x in (m, span, rate):
-        left = left.replace(x.group(), " ", 1) if x else left
+    for x in (m.group(), period.said if period else span.group(), rate.group() if rate else ""):
+        if x:
+            left = left.replace(x, " ", 1)
     if re.search(r"\d", left):
         return ""   # another number: what it is nobody can tell from here
-    months = int(span.group("n")) * (12 if span.group("u").lower().startswith(("년", "year")) else 1)
+    months = quantity.written(period.sizes["span"]) if period else int(span.group("n")) * (12 if span.group("u").lower().startswith(("년", "year")) else 1)
     paid = _won(m.group("ko") or m.group("en"))
     if re.search(r"[가-힣]", t):
         return f"적금 계산: 매달 {paid}원, {months}개월" + (f", 연 이율 {rate.group('r')}%" if rate else "")

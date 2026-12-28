@@ -112,6 +112,7 @@
   "tests.test_process_lock": 9.0,
   "tests.test_progress_phrases": 2.0,
   "tests.test_providers": 2.0,
+  "tests.test_quantities": 6.0,
   "tests.test_questions_of_the_result": 2.0,
   "tests.test_ratio_what_ifs": 4.0,
   "tests.test_readme_links": 1.0,

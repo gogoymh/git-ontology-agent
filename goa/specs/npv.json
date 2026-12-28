@@ -5,7 +5,7 @@
   "inputs": [
     {"id": "npv.initial", "currency": "KRW", "type": "Constraint", "label": {"en": "initial investment", "ko": "초기 투자"}, "default": 10000000, "parse": "number", "keywords": ["initial investment", "investment", "upfront", "초기 투자", "초기 투자금", "투자금"], "min": 0, "max": 1000000000000},
     {"id": "npv.yearly", "currency": "KRW", "type": "Constraint", "label": {"en": "yearly cash in", "ko": "매년 현금 유입"}, "default": 3000000, "parse": "number", "keywords": ["yearly", "a year", "per year", "annual", "매년", "연간", "현금 유입"], "min": 0, "max": 1000000000000},
-    {"id": "npv.years", "type": "Constraint", "label": {"en": "years", "ko": "기간(년)"}, "default": 5, "parse": "number", "keywords": ["years", "년", "기간"], "min": 1, "max": 100},
+    {"id": "npv.years", "measure": "year", "type": "Constraint", "label": {"en": "years", "ko": "기간(년)"}, "default": 5, "parse": "number", "keywords": ["years", "년", "기간"], "min": 1, "max": 100},
     {"id": "npv.rate", "unit": "%", "type": "Constraint", "label": {"en": "discount rate (%)", "ko": "할인율(%)"}, "default": 8, "parse": "number", "keywords": ["discount rate", "discount", "할인율"], "min": 0, "max": 100}
   ],
   "claims": [

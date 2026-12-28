@@ -101,6 +101,14 @@ def _topics(text: str, skills: Sequence[Any]) -> List[str]:
     heads = _heads(text, skills)
     if not 2 <= len(heads) <= MAX_PARTS or re.search(r"\d", text[:heads[0].start]) or re.search(r"[?？]|얼마", text[:heads[0].end]):
         return []
+    first = heads[0]
+    if not first.start and first.skill.owns(text):
+        from .ontology import State
+        read = {c.id for c in first.skill.interpret(text, "probe", State(), 0) if c.value is not None and c.source_ref != "default"}
+        given = {w for cid, words in first.skill._num_keywords if cid in read for w in words}
+        heads = [first, *(h for h in heads[1:] if h.name or h.word not in given)]
+        if len(heads) < 2:
+            return []
     keys = [(h.skill.name, h.name.lower()) for h in heads]
     if len(set(keys)) < len(keys):
         return []

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import frames, i18n, inquiry, listask, listing, listkinds, lists, log, notes, offers, pairs, relative, specskill, whatif
+from . import frames, i18n, inquiry, listask, listing, listkinds, lists, log, notes, offers, pairs, quantity, relative, specskill, whatif
 from .frames import NAME, NUM, JOB, Number
 from .ontology import ASSUMPTION, CONSTRAINT, DECISION, Claim, State, same_value
 from .patterns import lazy
@@ -159,8 +159,19 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
     left = re.sub(r"(?<=[\da-z원개명표점분일대%])에서(?=\s?[₩$]?\d)", "→→", left)     # "8에서 12로": two numbers, and no range
     left = re.sub(r"(?<=[\da-z]) to (?=[₩$]?\d)", " \x02\x03 ", left)
     left = re.sub(r"(?<=\bby )an?(?= (?:day|week|minute|point|vote|hour|unit)\b)", lambda x: "1" + " " * (len(x.group()) - 1), left)
-    for n in specskill._tokens(left):
+    raw_numbers = specskill._tokens(left)
+    measured = [q for q in quantity.find(left) if ("time" in q.kinds and skill.kind in (lists.PLAN, listkinds.AGENDA, listkinds.WORKOUT)
+                or skill.kind == listkinds.RECIPE and any(k in q.kinds for k in ("volume", "weight"))) and q.sizes
+                and not (q.start and left[q.start - 1] in "-−")]
+    measured = [q for q in measured if not (q.single and any(
+        n.start == q.start and (u := _UNIT.match(left, n.end)) and u.end() == q.end for n in raw_numbers))]
+    for q in measured:
+        value = quantity.scalar(q.number) if q.number is not None else 0
+        spots.append((q.start, q.end, "number", Number(value, t[q.start:q.end], q.unit)))
+    for n in raw_numbers:
         a, b, value = n.start, n.end, n.value
+        if any(q.start < b and a < q.end for q in measured):
+            continue
         if re.match(r"월(?![가-힣]*\s?\d*원)", left[b:]) and re.fullmatch(r"\d{1,2}", left[a:b]):
             continue   # "4월": a name
         if re.match(r"\s?(?:등(?![가-힣]*급)|위(?!스키)|년(?=[에이간]|\s|$)|시(?=\s|에|부터))", left[b:]) and re.fullmatch(r"\d{1,2}", left[a:b]):
@@ -782,6 +793,18 @@ _COUNTS = lazy(r"(?:개|대|명|장|권|병|잔|박스|상자|세트|벌|켤레|
 def _fits(skill: Any, state: State, i: int, n: Number) -> Any:
     """The number as the value of item `i` counts it, or None when it counts something else."""
     unit, kind = n.unit, skill.kind
+    if kind in (listkinds.AGENDA, listkinds.RECIPE, listkinds.WORKOUT, lists.PLAN):
+        saved = state.get(f"{skill.name}.y{i}")
+        unit_name = str(saved.value) if saved is not None and saved.value else ""
+        target = quantity.measure("minute" if kind == listkinds.AGENDA else "day" if kind == lists.PLAN else unit_name)
+        amounts = quantity.find(n.said)
+        if target and len(amounts) == 1 and amounts[0].end == len(n.said):
+            q = amounts[0]
+            if kind == lists.PLAN and q.unit in ("주", "주일", "week", "weeks"):
+                skill._seen(state)
+                return quantity.scalar(q.number * (5 if skill._weekdays else 7))
+            size = quantity.into(q, target)
+            return quantity.scalar(size) if size is not None else None
     if kind == lists.PLAN:
         skill._seen(state)
         if unit in ("주", "주일", "week", "weeks"):

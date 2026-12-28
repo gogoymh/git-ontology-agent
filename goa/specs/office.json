@@ -34,7 +34,7 @@
   },
   {
    "id": "office.months",
-   "convert": {"년": [12, 1], "years": [12, 1], "year": [12, 1]},
+   "measure": "month",
    "type": "Constraint",
    "label": {
     "en": "lease length",

@@ -3,9 +3,9 @@
   "title": {"en": "Electricity bill", "ko": "전기요금"},
   "triggers": ["electricity bill", "electricity cost", "power bill", "전기요금", "전기 요금", "전기세"],
   "inputs": [
-    {"id": "electricity.usage", "ways": ["by_day"], "type": "Constraint", "label": {"en": "usage (kWh)", "ko": "사용량(kWh)"}, "default": 300, "parse": "number", "keywords": ["usage", "kwh", "사용량", "전력량"], "min": 0, "max": 1000000000},
+    {"id": "electricity.usage", "measure": "kWh", "ways": ["by_day"], "type": "Constraint", "label": {"en": "usage (kWh)", "ko": "사용량(kWh)"}, "default": 300, "parse": "number", "keywords": ["usage", "kwh", "사용량", "전력량"], "min": 0, "max": 1000000000},
     {"id": "electricity.price", "currency": "KRW", "type": "Constraint", "label": {"en": "price per kWh", "ko": "kWh당 단가"}, "default": 150, "parse": "number", "keywords": ["unit price", "price per kwh", "per kwh", "단가", "kwh당"], "min": 0, "max": 100000},
-    {"id": "electricity.days", "type": "Constraint", "label": {"en": "days", "ko": "사용 일수"}, "default": 30, "parse": "number", "keywords": ["billing days", "number of days", "사용 일수", "검침 일수"], "min": 1, "max": 366}
+    {"id": "electricity.days", "measure": "day", "type": "Constraint", "label": {"en": "days", "ko": "사용 일수"}, "default": 30, "parse": "number", "keywords": ["billing days", "number of days", "사용 일수", "검침 일수"], "min": 1, "max": 366}
   ],
   "claims": [
     {"id": "electricity.charge", "type": "Decision", "label": {"en": "charge", "ko": "사용 요금"}, "depends_on": ["electricity.usage", "electricity.price"], "value": {"round": {"mul": [{"ref": "electricity.usage"}, {"ref": "electricity.price"}]}}},

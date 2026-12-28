@@ -12,7 +12,7 @@ import re
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import days, i18n, log
+from . import days, i18n, log, quantity
 from .patterns import lazy
 
 if TYPE_CHECKING:
@@ -147,26 +147,12 @@ def _service(t: str) -> Optional[Tuple[float, int, int, Tuple[str, str]]]:
     return years, spots[0][0], spots[1][1], (f"{first}부터 {last}까지 근속 {shown}년으로 계산했습니다.", f"From {first} to {last} is {shown} years of service.")
 
 
-_KINDS = (("length", r"km|cm|mm|m|킬로미터|센티미터|센티|센치|미터|miles?|마일|inch(?:es)?|feet|ft"), ("weight", r"kg|mg|g|t|킬로그램|그램|톤|lbs?|pounds?"),
-          ("volume", r"ml|l|리터|liters?|litres?|갤런|gallons?"), ("energy", r"kwh|wh|킬로와트시?"), ("area", r"㎡|m2|m²|평|제곱미터"),
-          ("time", r"개월|달|년|주일?|일|시간|분|초|years?|months?|weeks?|days?|hours?|minutes?"), ("pages", r"쪽|페이지|pages?"),
-          ("people", r"명|인|사람|people|persons?|guests?|employees"), ("points", r"점|points?"),
-          ("count", r"개|대|장|권|병|잔|벌|켤레|자루|건|회|번|편|마리|세트|박스|통|units?|pcs|pieces?|items?|servers?|shares?"))
-_KIND = [(kind, lazy(rf"\s?(?:{pat})(?![a-z²])(?![가-힣]{{3}})")) for kind, pat in _KINDS]
-
-
-def kind_of(after: str) -> str:
-    """What a number followed by `after` counts: "length", "time", "people", "count", or "" when nothing says it."""
-    best = max(((m.end(), kind) for kind, pat in _KIND for m in [pat.match(after)] if m), default=(0, ""))
-    return best[1]
-
-
 def kinds_of(item: Dict[str, Any]) -> frozenset:
     """What the numbers of an input can count, by the units its spec names and those in its label ("거리(km)")."""
     lab = item.get("label", "")
-    words = [*item.get("units", ()), *item.get("convert", ()), *item.get("counts", ()), *item.get("keywords", ())]
+    words = [*item.get("units", ()), *item.get("convert", ()), item.get("measure", ""), *item.get("keywords", ())]
     words += re.findall(r"\(([^)]*)\)", " ".join(lab.values()) if isinstance(lab, dict) else str(lab))
-    return frozenset(filter(None, (kind_of(w.lower()) if any(pat.fullmatch(w.lower()) for _, pat in _KIND) else "" for w in words)))
+    return frozenset(k for w in words for k in quantity.kinds_of(w))
 
 
 def _shown(v: Any) -> str:
@@ -179,11 +165,10 @@ def read(skill: "SpecSkill", t: str, tokens: List[Any]) -> Got:
     got = Got({}, [], [], [])
     if not tokens or len(t) > 2000 or len(tokens) > 200:
         return got
-    _compound(skill, t, tokens, got)
     aided = [i for i in skill.inputs if i.get("units") or i.get("phrases") or i.get("ways")]
     if not aided:
         return got
-    metres = any({"area", "square"} & set(i.get("ways", ())) or "m" in i.get("counts", ()) for i in aided)
+    metres = any({"area", "square"} & set(i.get("ways", ())) or i.get("measure") == "m" for i in aided)
     nums = []
     once = [tokens[0]._replace(start=m.start(1), end=m.end(1), value=1, currency="") for m in re.finditer(r"\bfor (an?|one) (?:year|month|week|day)\b", t)
             if not any(n.start < m.end(1) and m.start(1) < n.end for n in tokens)]   # "paid 600000 for a year"
@@ -295,25 +280,6 @@ def read(skill: "SpecSkill", t: str, tokens: List[Any]) -> Got:
 
 
 _EACH = re.compile(r"\s?(?:대|개|명|건|권|장|병|시간|사람|곳|달|주)(?:에|당|마다)(?![가-힣])")
-_YEARS_MONTHS = re.compile(r"\s?(?:년|years?)(?:\s?(?:and|,))?\s?$")
-
-
-def _compound(skill: "SpecSkill", t: str, tokens: List[Any], got: Got) -> None:
-    """"6년 3개월" for an input that takes both years and months."""
-    for a, b in zip(tokens, tokens[1:]):
-        if a.value is None or b.value is None or b.start - a.end > 12 or not _YEARS_MONTHS.fullmatch(t[a.end:b.start]):
-            continue
-        tail = re.match(r"\s?(?:개월|months?)", t[b.end:])
-        if not tail:
-            continue
-        for cid, words in skill._num_keywords:
-            if cid in got.values or not ({"년", "years"} & set(words) and {"개월", "months"} & set(words)):
-                continue
-            (x, odd), (y, off) = skill._in_unit(cid, a, t), skill._in_unit(cid, b, t)
-            if not odd and not off:
-                got.values[cid] = _whole(round(x.value + y.value, 6))
-                got.spans.append((a.start, b.end + tail.end()))
-                break
 
 
 def _take(skill: "SpecSkill", got: Got, cid: str, n: Any, t: str, end: int = 0) -> bool:

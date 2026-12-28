@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, NamedTuple, Optiona
 
 from . import i18n, inquiry, links, lists, log, offers, relative, seek, settled, several, specskill, speech, tables, whatif
 from .ontology import CONFIRMED, DECISION, PROGRESS, REQUEST, Claim, State, link_id, same_value
+from . import quantity, restated
 from .patterns import later, lazy
 from .specskill import SpecSkill
 
@@ -82,7 +83,7 @@ def _vocabulary(jobs: Sequence[Any]) -> Tuple[Dict[str, List[Ref]], Dict[str, Li
                 put(w, Ref(job, i["id"], True))
         for cid in skill.produces:
             for w in skill.names(cid):
-                put(w, Ref(job, cid, False))
+                put(w, Ref(job, cid, False), True)
     for job in jobs:   # "합계" for "합계 금액", "total" for "grand total": a word of one result's name, where it is no name itself
         if not _readable(job):
             continue
@@ -92,7 +93,7 @@ def _vocabulary(jobs: Sequence[Any]) -> Tuple[Dict[str, List[Ref]], Dict[str, Li
                 for name in job.skill.names(cid):
                     words = re.sub(r"\s*\([^)]*\)", "", name.lower()).split()
                     for w in (words if re.search("[가-힣]", name) else words[-1:]) if len(words) > 1 else ():
-                        if len(w) > 1 and w not in specskill.UNITS and w not in out and w not in ("year", "month", "day") and not job.skill.owns(w) and cid not in parts.setdefault(w, []):
+                        if len(w) > 1 and w not in specskill.UNITS and w not in out and w not in ("year", "month", "day", "it", "that", "this", "them") and not job.skill.owns(w) and cid not in parts.setdefault(w, []):
                             parts[w].append(cid)
         for w, cids in parts.items():
             decided = [c for c in cids if job.state.get(c).type == DECISION]
@@ -131,15 +132,30 @@ def mark(text: str, jobs: Sequence[Any]) -> Optional[Marked]:
                 works.setdefault(w, []).append(job)
     short = {w: refs for w, refs in short.items() if w not in works}
     names.update(short)
-    spots = [(a, b, w, None) for a, b, w in _spots([*names, *works], t, short)]   # type: List[Tuple[int, int, str, Any]]
+    measures = [m for j in jobs for m in restated.measured(j.skill).values()]
+    amounts = [q for q in quantity.find(t) if any(quantity.fits(q, m) for m in measures) and quantity.MONEY not in q.kinds]
+    located = list(_spots([*names, *works], t, short))
+    amounts = [q for q in amounts if not any(a <= q.start and q.end <= b and b - a > q.end - q.start
+               and any(not ref.given for ref in names.get(w, ())) for a, b, w in located)]
+    spots = []
+    for a, b, w in located:
+        overlaps = [q for q in amounts if q.start < b and a < q.end]
+        if not overlaps or (w in ("시속", "속도") and all(q.start == a and "speed" in q.kinds for q in overlaps)):
+            spots.append((a, b, w, None))   # type: List[Tuple[int, int, str, Any]]
     blank = list(t)
     for a, b, _, _ in spots:
         blank[a:b] = "·" * (b - a)
     left = "".join(blank)
     units = {str(w).lower() for j in jobs for i in getattr(j.skill, "inputs", ()) for w in (*i.get("units", ()), *i.get("convert", ()), *(k for k in i.get("keywords", ()) if k.lower() in specskill.UNITS)) if w}
     unit = re.compile(r"\s?(%p?|won\b|krw\b|percent\b|(?:years?|months?|weeks?|days?|hours?|people|units?|pcs)\b|" + "|".join(re.escape(u) + (r"\b" if u.isascii() and u.isalpha() else "") for u in sorted({*units, *_UNIT_KO.split("|")}, key=len, reverse=True)) + ")" + _EDGE)
+    for q in amounts:
+        if q.sizes and not (q.start and t[q.start - 1] in "-−"):
+            start = next((b for a, b, _, _ in spots if a == q.start and b < q.end), q.start)
+            spots.append((start, q.end, "", Number(quantity.scalar(q.number) if q.number is not None else None, q.said, q.unit)))
     for n in specskill._tokens(left):
         a, b = n.start, n.end
+        if any(q.start < b and a < q.end for q in amounts):
+            continue
         if n.value is None or n.value != n.value or n.currency not in ("", "KRW") or a and left[a - 1] in "-−" and left[a - 2:a - 1] != "-":
             return None
         while a and left[a - 1] in "₩":
@@ -441,7 +457,13 @@ def _pair(f: Frame) -> Optional[Tuple[Ref, Optional[Ref]]]:
         return (ref, None) if ref is not None else None
     works = {r.job.skill.name for r in ins} & {r.job.skill.name for r in f.asked}
     ref = _one([r for r in ins if r.job.skill.name in works], f.jobs, True)
-    out = _one([r for r in f.asked if ref is not None and r.job.skill.name == ref.job.skill.name], (), False)
+    results = [r for r in f.asked if ref is not None and r.job.skill.name == ref.job.skill.name]
+    if len(results) > 1:
+        labels = {re.sub(r"\s*\([^)]*\)$", "", r.job.skill.label(r.cid)) for r in results}
+        primary = [r for r in results if r.job.skill.work.get(r.cid, {}).get("type") == DECISION]
+        if len(labels) == 1 and len(primary) == 1:
+            results = primary
+    out = _one(results, (), False)
     return (ref, out) if ref is not None and out is not None else None
 
 
@@ -453,6 +475,15 @@ def _value(ref: Ref, n: Number) -> Tuple[Optional[Claim], List[str]]:
         return None, []
     if item.get("unit") == "%" and n.unit in ("원", "won", "krw"):   # money for a percentage is another value
         return None, []
+    measure = restated.measured(skill).get(cid)
+    if measure is not None:
+        amounts = quantity.find(n.said)
+        if len(amounts) == 1 and amounts[0].end == len(n.said):
+            value = restated.in_unit(item, amounts[0], measure)
+            why = skill._outside(cid, value) if value is not None else ("unit", None)
+            if why:
+                return None, [skill._why(cid, n.said, *why)]
+            return Claim(cid, item["type"], value, "probe", label=skill.label(cid)), []
     full = skill.label(cid)
     for lab in dict.fromkeys((full, re.sub(r"\s*\([^)]*\)", "", full))):   # the plain sentence, as it is read everywhere
         plain = f"{lab} {n.said}로 바꿔줘" if skill.lang == "ko" else f"change the {lab} to {n.said}"
@@ -465,6 +496,8 @@ def _value(ref: Ref, n: Number) -> Tuple[Optional[Claim], List[str]]:
     words = {str(w).lower() for w in (*item.get("units", ()), *item.get("keywords", ()))}
     if n.unit and n.unit not in words and not (n.unit in ("%", "퍼센트", "프로", "percent") and item.get("unit") == "%") and not (n.unit in ("원", "won", "krw") and item.get("currency")):
         return None, refused
+    if n.value is None:
+        return None, refused
     if skill._outside(cid, n.value):
         return None, refused or [skill._why(cid, n.said, *skill._outside(cid, n.value))]
     if item.get("unit") == "%" and not n.unit and 0 < n.value < 1:
@@ -474,12 +507,32 @@ def _value(ref: Ref, n: Number) -> Tuple[Optional[Claim], List[str]]:
 
 
 # --- the answers ------------------------------------------------------------------------------------------------------------------------------
+def _unnamed_change(marked: Marked, jobs: Sequence[Any]) -> Marked:
+    """A bare measured correction can address the only input that takes its unit."""
+    if marked.names or marked.works or len(marked.numbers) != 1:
+        return marked
+    number_mark, number = next(iter(marked.numbers.items()))
+    if not marked.t.startswith(number_mark):
+        return marked
+    amounts = quantity.find(number.said)
+    if len(amounts) != 1 or not amounts[0].sizes:
+        return marked
+    refs = [Ref(job, cid, True) for job in jobs if _readable(job)
+            for cid, unit in restated.measured(job.skill).items() if quantity.fits(amounts[0], unit)]
+    if len(refs) != 1:
+        return marked
+    name = chr(0xE100)
+    trial = marked._replace(t=f"{name} {marked.t}", names={name: refs}, said={**marked.said, name: ""})
+    return trial if _change(trial) is not None else marked
+
+
 def _read(a: "Agent", text: str) -> Optional[Marked]:
     t = str(text)
     if not a.n or len(t) > MAX_CHARS or "\n" in t.strip():
         return None
     jobs = a._jobs()
-    return mark(t, jobs) if any(_readable(j) for j in jobs) else None
+    marked = mark(t, jobs) if any(_readable(j) for j in jobs) else None
+    return _unnamed_change(marked, jobs) if marked is not None else None
 
 
 def _begins(a: "Agent", text: str) -> bool:
