@@ -73,6 +73,9 @@ def another(text: str, skill: Skill) -> bool:
 
 def owners(skills: Iterable[Skill], text: str) -> List[Skill]:
     own = [s for s in skills if not s.fallback and s.owns(text)]
+    headed = [s for s in own if getattr(s, "heads", lambda _: False)(text)]
+    if len(headed) == 1:
+        own = headed + [s for s in own if s is not headed[0]]
     if len(own) < 2 or not re.search(r"\d", text) or not _HEAD.match(text):
         return own
     # "구독 손익분기: ..., 서버비 월 500만원": the word for other work is the name of a value of the work the message is headed by
