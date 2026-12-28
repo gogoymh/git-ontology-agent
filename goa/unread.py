@@ -190,6 +190,9 @@ def words(a: "Agent", skill: Any, state: "State", claims: Sequence["Claim"], tex
         names += [x.lower() for x in (c.label or "", *(re.split(r", ", c.value) if isinstance(c.value, str) else ()))]
         if c.label:
             names += c.label.lower().split()
+    if isinstance(skill, SpecSkill):
+        names += [text[start:end].lower() for start, end in skill.read_within(text)]
+        names += list(skill.part_names())
     out: List[str] = []
     for part in together.split(str(text)):
         got = left(part, names)
