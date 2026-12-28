@@ -90,7 +90,8 @@ class MCP(unittest.TestCase):
                 self.assertEqual(tools["goa_ask"]["inputSchema"]["required"], ["messages"])
                 self.assertEqual(tools["goa_impact"]["inputSchema"]["required"], ["claim_id"])
                 self.assertEqual(tools["goa_restore"]["inputSchema"]["required"], ["branch"])
-                self.assertEqual(tools["goa_simulate"]["inputSchema"]["required"], ["changes"])
+                self.assertEqual(tools["goa_simulate"]["inputSchema"]["oneOf"],
+                                 [{"required": ["changes"]}, {"required": ["alternatives"]}])
                 for name in expected_tools:
                     self.assertIs(tools[name]["inputSchema"]["additionalProperties"], False)
                 mutating = {"goa_ask", "goa_stop", "goa_restore", "goa_policy", "goa_recheck"}

@@ -11,6 +11,7 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "preview_merge", "branch": "..."}  read-only 3-way merge preview against main (emits merge_preview)
     {"type": "impact", "claim_id": "...", "ref": "main"}  upstream causes, provenance, and downstream impact (emits impact)
     {"type": "simulate", "changes": [...], "ref": "main", "mode": "correct", "merge_into": ...}  read-only counterfactual change simulation (emits simulate)
+    {"type": "simulate", "alternatives": [{"name": ..., "changes": [...]}], ...}  compare independent simulations
     {"type": "trace", "ref": "main", "claim_id": ..., "history": 50}  requirement traceability graph or claim commit lineage (emits trace)
     {"type": "audit", "refs": [...], "history": N, "redundant": false}  read-only snapshot audit (emits audit)
     {"type": "safety_audit", "ref": "main", "min_confidence": 0.7, "required_ids": [...]}  safety audit (also accepts refs or history)
@@ -65,7 +66,7 @@ from typing import IO, Any, Dict, Iterator, Optional, Set
 from .intake import redact, whole
 from .patterns import later
 from . import __version__, log, screen, theme, tuning
-from .agent import NAMES, Agent, Answer
+from .agent import NAMES, Agent, Answer, validate_simulation_changes
 from .skills import workspace
 
 excuse = later("excuse")
@@ -425,18 +426,17 @@ class Server:
         elif kind == "simulate":
             from .snapshot_audit import clean_ref
 
-            raw_changes = cmd.get("changes")
-            if not isinstance(raw_changes, list) or not raw_changes:
-                self.ev.emit("error", message="changes must be a non-empty list")
+            batch = "alternatives" in cmd
+            if batch and "changes" in cmd:
+                self.ev.emit("error", message="provide either changes or alternatives")
                 return True
-            for item in raw_changes:
-                if not isinstance(item, dict):
-                    self.ev.emit("error", message="each change must be an object")
+            if not batch:
+                raw_changes = cmd.get("changes")
+                try:
+                    validate_simulation_changes(raw_changes)
+                except ValueError as e:
+                    self.ev.emit("error", message=str(e))
                     return True
-                for opt_key, expected_type in (("type", str), ("depends_on", list), ("label", str)):
-                    if opt_key in item and not isinstance(item[opt_key], expected_type):
-                        self.ev.emit("error", message=f"invalid {opt_key} in change object")
-                        return True
             ref = "main"
             if "ref" in cmd:
                 try:
@@ -459,7 +459,10 @@ class Server:
                     self.ev.emit("error", message=str(e))
                     return True
             try:
-                info = self.agent.simulate(raw_changes, ref=ref, mode=mode, merge_into=merge_into)
+                if batch:
+                    info = self.agent.simulate_batch(cmd["alternatives"], ref=ref, mode=mode, merge_into=merge_into)
+                else:
+                    info = self.agent.simulate(raw_changes, ref=ref, mode=mode, merge_into=merge_into)
             except ValueError as e:
                 self.ev.emit("error", message=str(e))
                 return True

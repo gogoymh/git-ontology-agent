@@ -139,6 +139,7 @@
   "tests.test_several_jobs": 4.0,
   "tests.test_short_words": 6.0,
   "tests.test_side_with_a_model": 3.0,
+  "tests.test_simulation_batch": 4.0,
   "tests.test_spec_language": 2.0,
   "tests.test_spec_ownership": 2.0,
   "tests.test_spec_partial_recompute": 65.0,
