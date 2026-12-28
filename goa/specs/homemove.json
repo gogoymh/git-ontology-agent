@@ -4,7 +4,7 @@
   "triggers": ["household move", "home move", "moving house", "move house", "이삿짐센터", "포장이사", "가정 이사"],
   "inputs": [
     {"id": "homemove.boxes", "type": "Constraint", "label": {"en": "boxes", "ko": "박스 수"}, "default": 60, "parse": "number", "keywords": ["boxes", "box", "박스", "개"], "min": 0, "max": 5000},
-    {"id": "homemove.distance", "type": "Constraint", "label": {"en": "distance (km)", "ko": "이동 거리(km)"}, "default": 20, "parse": "number", "keywords": ["km", "kilometers", "킬로"], "min": 0, "max": 1000},
+    {"id": "homemove.distance", "measure": "km", "type": "Constraint", "label": {"en": "distance (km)", "ko": "이동 거리(km)"}, "default": 20, "parse": "number", "keywords": ["km", "kilometers", "킬로"], "min": 0, "max": 1000},
     {"id": "homemove.floor", "type": "Constraint", "label": {"en": "floor", "ko": "층수"}, "default": 3, "parse": "number", "keywords": ["floor", "층"], "min": 1, "max": 100}
   ],
   "claims": [

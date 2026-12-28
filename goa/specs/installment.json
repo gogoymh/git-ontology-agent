@@ -3,9 +3,9 @@
   "title": {"en": "Installments", "ko": "할부"},
   "triggers": ["installment plan", "installment payment", "pay in installments", "할부"],
   "inputs": [
-    {"id": "installment.price", "currency": "KRW", "type": "Constraint", "label": {"en": "purchase price", "ko": "구매 금액"}, "default": 1200000, "parse": "number", "keywords": ["purchase price", "price", "구매 금액", "구매액", "구매가", "원"], "min": 0, "max": 1000000000000},
-    {"id": "installment.months", "type": "Constraint", "label": {"en": "months", "ko": "할부 개월"}, "default": 12, "parse": "number", "keywords": ["months", "month", "개월"], "min": 1, "max": 120},
-    {"id": "installment.fee_rate", "unit": "%", "type": "Constraint", "label": {"en": "yearly fee (%)", "ko": "연 수수료율(%)"}, "default": 0, "parse": "number", "keywords": ["fee", "수수료율", "수수료", "이자율"], "min": 0, "max": 100}
+    {"id": "installment.price", "phrases": ["# over"], "currency": "KRW", "type": "Constraint", "label": {"en": "purchase price", "ko": "구매 금액"}, "default": 1200000, "parse": "number", "keywords": ["purchase price", "price", "구매 금액", "구매액", "구매가", "원"], "min": 0, "max": 1000000000000},
+    {"id": "installment.months", "measure": "month", "type": "Constraint", "label": {"en": "months", "ko": "할부 개월"}, "default": 12, "parse": "number", "keywords": ["months", "month", "개월"], "min": 1, "max": 120},
+    {"id": "installment.fee_rate", "measure": "%/year", "unit": "%", "type": "Constraint", "label": {"en": "yearly fee (%)", "ko": "연 수수료율(%)"}, "default": 0, "parse": "number", "keywords": ["fee", "수수료율", "수수료", "이자율"], "min": 0, "max": 100}
   ],
   "claims": [
     {"id": "installment.principal", "type": "Finding", "label": {"en": "principal a month", "ko": "월 원금"}, "depends_on": ["installment.price", "installment.months"], "value": {"round": {"div": [{"ref": "installment.price"}, {"ref": "installment.months"}]}}},

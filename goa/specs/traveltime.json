@@ -3,12 +3,12 @@
   "title": {"en": "Travel time", "ko": "이동 시간"},
   "triggers": ["travel time", "driving time", "drive time", "이동 시간", "이동시간", "주행 시간"],
   "inputs": [
-    {"id": "traveltime.distance", "units": ["km", "킬로미터", "킬로", "miles", "mile", "마일"], "convert": {"miles": [1.609344, 1], "mile": [1.609344, 1], "마일": [1.609344, 1]}, "type": "Constraint", "label": {"en": "distance (km)", "ko": "거리(km)"}, "default": 200, "parse": "number", "keywords": ["distance", "거리", "이동 거리"], "min": 0, "max": 10000000},
-    {"id": "traveltime.speed", "phrases": ["시속 #(km|킬로)", "시속 #", "#(km/h|kph|mph)"], "convert": {"mph": [1.609344, 1]}, "type": "Constraint", "label": {"en": "speed (km/h)", "ko": "시속(km)"}, "default": 80, "parse": "number", "keywords": ["speed", "시속", "속도", "평균 속도"], "min": 1, "max": 1000000}
+    {"id": "traveltime.distance", "measure": "km", "units": ["km", "킬로미터", "킬로", "miles", "mile", "마일"], "type": "Constraint", "label": {"en": "distance (km)", "ko": "거리(km)"}, "default": 200, "parse": "number", "keywords": ["distance", "거리", "이동 거리"], "min": 0, "max": 10000000},
+    {"id": "traveltime.speed", "measure": "km/h", "phrases": ["시속 #(km|킬로)", "시속 #", "#(km/h|kph|mph)"], "type": "Constraint", "label": {"en": "speed (km/h)", "ko": "시속(km)"}, "default": 80, "parse": "number", "keywords": ["speed", "시속", "속도", "평균 속도"], "min": 1, "max": 1000000}
   ],
   "claims": [
     {"id": "traveltime.hours", "type": "Decision", "label": {"en": "hours", "ko": "걸리는 시간"}, "depends_on": ["traveltime.distance", "traveltime.speed"], "value": {"round": [{"div": [{"ref": "traveltime.distance"}, {"ref": "traveltime.speed"}]}, 2]}},
-    {"id": "traveltime.minutes", "type": "Finding", "label": {"en": "minutes in all", "ko": "걸리는 시간(분)"}, "depends_on": ["traveltime.distance", "traveltime.speed"], "value": {"round": {"div": [{"mul": [{"ref": "traveltime.distance"}, 60]}, {"ref": "traveltime.speed"}]}}},
+    {"id": "traveltime.minutes", "measure": "minute", "unit_names": ["걸리는 시간", "that"], "unit_result": true, "type": "Finding", "label": {"en": "minutes in all", "ko": "걸리는 시간(분)"}, "depends_on": ["traveltime.distance", "traveltime.speed"], "value": {"round": {"div": [{"mul": [{"ref": "traveltime.distance"}, 60]}, {"ref": "traveltime.speed"}]}}},
     {"id": "traveltime.whole", "type": "Finding", "label": {"en": "whole hours", "ko": "시간 부분"}, "depends_on": ["traveltime.minutes"], "value": {"sub": [0, {"ceil": {"sub": [0, {"div": [{"ref": "traveltime.minutes"}, 60]}]}}]}},
     {"id": "traveltime.rest", "type": "Finding", "label": {"en": "minutes over", "ko": "분 부분"}, "depends_on": ["traveltime.minutes", "traveltime.whole"], "value": {"sub": [{"ref": "traveltime.minutes"}, {"mul": [{"ref": "traveltime.whole"}, 60]}]}},
     {"id": "traveltime.breaks", "type": "Finding", "label": {"en": "with a 15-minute break every 2 hours (min)", "ko": "2시간마다 15분 쉴 때(분)"}, "depends_on": ["traveltime.minutes"], "value": {"sum": [{"ref": "traveltime.minutes"}, {"mul": [15, {"sub": [0, {"ceil": {"sub": [0, {"div": [{"ref": "traveltime.minutes"}, 120.01]}]}}]}]}]}},

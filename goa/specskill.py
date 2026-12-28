@@ -36,10 +36,10 @@ A value outside them, or in another currency, is never stored and never replaced
 why and the work built on it waits for a new value. `"unit": "%"` marks an input that is itself a percentage, so
 "raise it 10%" is asked about: ten percent of it, or ten points.
 
-`"convert": {"개월": [1, 12]}` lets a number be said in another unit: 240개월 is 240 × 1 / 12 years. A word that stands
-before its number works too ("연봉 6000만원" for a monthly pay). `"counts": ["hours"]` names units a number may carry
-that do not find it: "workload 120 hours, 8 hours a day" has two of them. With "m" there, "5m" is 5 metres.
-`"metres": 100` reads "1.72m" as 172 (centimetres), `"short": [50, 100000]` reads a bare number in that range as so many 만
+`"measure": "cm"` names the one unit an input is counted in, and nothing more: every other unit of that kind is read and
+converted (goa.quantity), "1m 75cm", 5'9" and "1.75 m" alike, and one of another kind is asked about. `"measure": "%/year"`
+marks a rate told for a year, so "월 0.5%" is 6. `"convert": {"연봉": [1, 12]}` is for what no unit says: a word before the
+number ("연봉 6000만원" for a monthly pay), or the days a work counts for a month. `"short": [50, 100000]` reads a bare number in that range as so many 만
 won, and `"flag": ["(부가세 포함)"]` makes the input 1 when one of the texts is in the message. A number in a unit an input neither has nor converts
 ("3박스" of a quantity), money for a percentage ("할인 3만원"), a bare 0.035 for one, and two numbers for one input ("20개
 아니면 30개") are asked about.
@@ -87,7 +87,7 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_constants as _sre  # type: ignore[no-redef]
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
-from . import converted, i18n, links, log, numerals, relative, rules, unplaced
+from . import converted, i18n, links, log, numerals, quantity, relative, restated, rules, unplaced
 from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
 from .skills import Skill
 
@@ -287,7 +287,7 @@ def _finite(v: Any) -> bool:
 def _check_bounds(item: Dict[str, Any], fail) -> None:
     """`min`, `max` and `currency` belong to number inputs, and the default obeys them."""
     cid = item["id"]
-    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts", "units", "phrases", "ways", "flag", "short", "metres") if k in item]
+    named = [k for k in ("min", "max", "currency", "unit", "convert", "counts", "units", "phrases", "ways", "flag", "short", "measure") if k in item]
     if not named:
         return
     if item.get("parse") != "number":
@@ -299,11 +299,15 @@ def _check_bounds(item: Dict[str, Any], fail) -> None:
         fail(f"input {cid}: `currency` must be a three-letter code, like KRW")
     if "unit" in item and item["unit"] != "%":
         fail(f"input {cid}: `unit` can only be \"%\"")
-    if not isinstance(item.get("counts", []), list) or not all(isinstance(w, str) for w in item.get("counts", [])):
-        fail(f"input {cid}: `counts` must be a list of units")
+    if "measure" in item and item["measure"] != restated.YEARLY and (not isinstance(item["measure"], str) or quantity.measure(item["measure"]) is None):
+        fail(f"input {cid}: `measure` must be a unit GOA knows, like \"cm\", \"hour\" or \"{restated.YEARLY}\"")
     for k in ("units", "phrases", "ways"):
         if not isinstance(item.get(k, []), list) or not all(isinstance(w, str) and w.strip() for w in item.get(k, [])):
             fail(f"input {cid}: `{k}` must be a list of words")
+    if "measure" not in item and item.get("parse") == "number" and restated.base_unit(item) is None:
+        aliases = [quantity.measure(w) for w in item.get("units", ()) if isinstance(w, str)]
+        if aliases and all(aliases):
+            fail(f"input {cid}: its units need a base unit declared with `measure`")
     for w in item.get("phrases", []):
         why = converted.check_phrase(w)
         if why:
@@ -653,10 +657,10 @@ _MINUS = "-−"
 _DASH = r"[-−–—~〜∼～]"
 _CURRENCIES = {"$": "USD", "us$": "USD", "usd": "USD", "달러": "USD", "불": "USD", "dollar": "USD", "dollars": "USD",
                "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "유로": "EUR", "£": "GBP", "gbp": "GBP",
-               "pounds": "GBP", "파운드": "GBP", "¥": "JPY", "jpy": "JPY", "yen": "JPY", "엔": "JPY", "위안": "CNY",
+               "pounds": "GBP", "pound": "GBP", "파운드": "GBP", "¥": "JPY", "jpy": "JPY", "yen": "JPY", "엔": "JPY", "위안": "CNY",
                "cny": "CNY", "yuan": "CNY", "₩": "KRW", "krw": "KRW", "won": "KRW", "원": "KRW"}
 _MONEY_BEFORE = re.compile(r"(us\$|[$€£¥₩]|(?<![a-z])(?:usd|eur|gbp|jpy|cny|krw))\s?$")
-_MONEY_AFTER = re.compile(r"\s*(달러|유로|파운드|(?:불|엔|위안)(?![가-힣]{2})|(?:usd|dollars?|eur|euros?|gbp|pounds"
+_MONEY_AFTER = re.compile(r"\s*(달러|유로|파운드|(?:불|엔|위안)(?![가-힣]{2})|(?:usd|dollars?|eur|euros?|gbp|pounds?"
                           r"|jpy|yen|cny|yuan)(?![a-z]))")
 _MONEY_AFTER_WON = re.compile(r"\s?(?:원|won\b|krw\b)")
 _CHANGES = re.compile(r"\b(?:chang|rais|lower|increas|decreas|reduc|cut|bump|mov|switch|updat|adjust)\w*|\bgo(?:ing)?\b")
@@ -1003,6 +1007,8 @@ class SpecSkill(Skill):
             lab = item.get("label")
             words.update(str(v).lower() for v in (lab.values() if isinstance(lab, dict) else [lab]) if v)
         self._mention_words = sorted(w.strip() for w in words if w and w.strip())
+        title = spec.get("title", self.name)
+        self._titles = {str(v).lower().strip() for v in (title.values() if isinstance(title, dict) else [title])}
         self._items = {i["id"]: i for i in self.inputs}
         # an input is also called by its label ("상환 기간을 20으로"), which wins over a shorter word inside it
         self._num_keywords = [(i["id"], self._number_words(i)) for i in self.inputs if i["parse"] == "number"]
@@ -1023,6 +1029,13 @@ class SpecSkill(Skill):
             return re.search(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])", text) is not None
         return True  # Korean and other scripts: particles attach to the word
 
+    def heads(self, text: str) -> bool:
+        head = re.match(r"[^:：\n]{1,40}[:：]", text.lstrip()[:41])
+        if head is None:
+            return False
+        name = re.sub(r"^\W+|\s*계산(?:해\s?줘)?\s*$", "", head.group()[:-1].lower()).strip()
+        return name in self._titles
+
     def owns(self, text: str) -> bool:
         """Whether a message asks for this work; the last one is remembered, as many readers ask about the same message."""
         last = getattr(self, "_owned", None)
@@ -1036,6 +1049,8 @@ class SpecSkill(Skill):
             t = t.replace(phrase, " ")
         if any(self._has(t, w) for w in self.yields):
             return False
+        if self.heads(t) or len(t) <= 44 and t.strip(" .!?") in self._titles:   # what GOA itself calls this work
+            return True
         return any(self._has(t, w) for w in self.triggers)
 
     def mentions(self, text: str) -> bool:
@@ -1124,13 +1139,37 @@ class SpecSkill(Skill):
             refused: List[Tuple[str, str, str, Any]] = []
             left, beside = t, []  # type: str, List[str]
             said = converted.Got({}, [], [], [])
-            if len(self._num_keywords) and self.owns(t):
-                plain = _without_dropped(t, [w for _, words in self._num_keywords for w in words])
+            owned = bool(self._num_keywords) and self.owns(t)
+            measured = restated.readings(self, t) if self._num_keywords else []
+            sizes = [r for r in measured if r.named or owned]
+            changes, unit_refused = self._measured_changes(t, measured)
+            refused.extend(unit_refused)
+            for c in changes:
+                left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
+            relative_spans = [(c.start, c.end) for c in changes]
+            sizes = [r for r in sizes if not any(a < r.end and r.start < b for a, b in relative_spans)]
+            for r in sizes:
+                if r.plain:
+                    continue
+                left = left[:r.start] + " " * (r.end - r.start) + left[r.end:]
+                if r.value is None:
+                    refused.append((r.cid, r.said, r.why, None))
+            if owned:
+                plain = _without_dropped(left, [w for _, words in self._num_keywords for w in words])
                 said = converted.read(self, plain, _tokens(plain))
                 for a, b in said.spans:
                     left = left[:a] + " " * (b - a) + left[b:]
+            for r in sizes:
+                if r.plain or r.value is None or r.cid in said.values:
+                    continue
+                said.values[r.cid] = r.value
+                said.spans.append((r.start, r.end))
+                if restated.told(r):
+                    said.notes.append(restated.note(r))
             if len(self._num_keywords) and not self.name.startswith(("own", "list")):
                 for x in unplaced.strangers(left, [*(w for w in self._mention_words if w not in UNITS), *self.part_names()], lambda text: set(bind_numbers(text, self._num_keywords))):
+                    if any(r.plain and r.start < x.end and x.start < r.end for r in sizes):   # "72 kilos" is an amount, and "kilos" no name
+                        continue
                     left = left[:x.start] + " " * (x.end - x.start) + left[x.end:]
                     beside.append(x.said)
             refused += said.refused
@@ -1143,7 +1182,7 @@ class SpecSkill(Skill):
                     refused.append((cid, _show(value) if value is not None else "?", *why))
                 else:
                     read[cid] = value
-            changes = self._relative(left)
+            changes.extend(self._relative(left))
             for c in changes:  # not amounts: blanked, so everything else keeps its place
                 left = left[:c.start] + " " * (c.end - c.start) + left[c.end:]
             left, odd = self._odd(left)
@@ -1171,9 +1210,19 @@ class SpecSkill(Skill):
                         read[cid] = num.value
             if refused:
                 _log.info("spec %s: refused %s", self.name, [(c, _clip(w), why) for c, w, why, _ in refused])
+            for r in sizes:      # said in its own unit, which no word of the spec names ("35리터")
+                if r.plain and r.cid not in read and not any(c == r.cid for c, *_ in refused) and not any(c.start < r.end and r.start < c.end for c in changes) and left[r.start:r.end] == t[r.start:r.end] \
+                        and not any(n.start < r.end and r.start < n.end for n, _ in bound.values()):
+                    why = self._outside(r.cid, r.value)
+                    if why:
+                        refused.append((r.cid, r.said, *why))
+                    else:
+                        read[r.cid] = r.value
+                    left = left[:r.start] + " " * (r.end - r.start) + left[r.end:]
             loose = self._loose(left, [n for cid, (n, _) in bound.items() if cid not in said.values])
-            self._last_money(loose, read, {c for c, *_ in refused} | {c.cid for c in changes}, t)
-            cache = self._num_cache = _Scan(t, read, refused, changes, loose, beside, said.notes, said.spans)
+            done = {c for c, *_ in refused} | {c.cid for c in changes}
+            self._last_money(loose, read, done, t)
+            cache = self._num_cache = _Scan(t, read, refused, changes, loose, beside, said.notes, said.spans + relative_spans + [(r.start, r.end) for r in sizes if r.value is not None and r.cid in read])
         return cache
 
     def _odd(self, t: str) -> Tuple[str, List[Tuple[str, str, str, Any]]]:
@@ -1221,10 +1270,16 @@ class SpecSkill(Skill):
     def _in_unit(self, cid: str, num: _Num, t: str) -> Tuple[_Num, str]:
         """(the number in the unit of the input, "") or, when it is said in one the input has no use for, that unit."""
         item, after, before = self._items[cid], t[num.end:], t[max(0, num.start - 12):num.start]
-        if "metres" in item and num.value is not None and re.search(r"\dm$", t[num.start:num.end]):
-            return num._replace(value=_tidy(num.value / 10 ** 6 * item["metres"])), ""   # "1.72m" of a height in centimetres
-        if "m" in item.get("counts", ()) and num.value is not None and re.search(r"\dm$", t[num.start:num.end]):
-            return num._replace(value=_tidy(num.value / 10 ** 6)), ""  # "0.1m" of a thickness is a metre, not a million
+        measure = restated.measured(self).get(cid)
+        said = next((q for q in quantity.find(t) if q.start <= num.start < q.end), None) if measure or num.value is not None else None
+        if measure is not None and num.value is not None:
+            if said is not None:
+                value = restated.in_unit(item, said, measure)
+                return (num._replace(value=value), "") if value is not None else (num, t[num.end:said.end].strip() or said.unit)
+            if num.currency or _MONEY_AFTER_WON.match(t, num.end):
+                return num._replace(currency=""), "원" if self.lang == "ko" else "won"
+        elif said is not None and restated.foreign(self, cid, said):
+            return num, t[num.end:said.end].strip() or said.unit    # "금리 5년"
         num = num._replace(value=self.in_full(cid, num.value, t[num.start:num.end] + after[:2], num.currency))
         convert = {w.lower(): r for w, r in item.get("convert", {}).items()}
         ratio = None
@@ -1240,7 +1295,7 @@ class SpecSkill(Skill):
             _log.info("spec %s: %s said in another unit: %s -> %s", self.name, cid, num.value, value)
             return num._replace(value=value), ""
         unit = _UNIT_AFTER.match(after)
-        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and unit.group(1) not in item.get("counts", ()) and cid[:4] != "own.":
+        if unit and unit.group(1) not in dict(self._num_keywords)[cid] and cid[:4] != "own.":
             return num, unit.group(1)
         if cid in self._percents and isinstance(num.value, float) and 0 < num.value < 1 and not re.match(
                 r"\s?(?:%|퍼센트|프로|percent|p\b)", after) and not cid.startswith("own."):
@@ -1314,7 +1369,7 @@ class SpecSkill(Skill):
                 if share:
                     said.append(self._why(share[0], words, "fraction", None))
                 continue
-            kind = "" if plain or money or pct else converted.kind_of(text.lower()[n.end:n.end + 12])
+            kind = "" if plain or money or pct else quantity.kind_of(text.lower()[n.end:n.end + 12])
             fits = [cid for cid in left if cid not in ids and "default" in self._items[cid] and not self._outside(cid, n.value) and (
                 self._home(cid) == money if money else cid in self._percents if pct else plain or bool(kind) and kind in converted.kinds_of(self._items[cid]))]
             if fits:
@@ -1340,11 +1395,13 @@ class SpecSkill(Skill):
         pct = bool(re.match(r"\s?(?:%|퍼센트|프로|percent)", after))
         cash = n.currency or ("KRW" if re.match(r"\s?(?:원|won|krw)", after) or re.search(r"[천만억]$", words[n.start:n.end]) else "")
         unit = _UNIT_AFTER.match(words.lower(), n.end)
-        kind = converted.kind_of(after[:12]) if unit or after.strip() else ""
+        kind = quantity.kind_of(after[:12]) if unit or after.strip() else ""
         if unit and not kind and not cash and not pct and not _PARTICLE.match(after.strip()):   # "3층": what it counts is no input of this work
             return []
         may = [cid for cid in left if cid not in ids and state.get(cid) is None and "default" in self._items[cid] and not self._outside(cid, n.value) and (
             self._home(cid) == cash if cash else cid in self._percents if pct else kind in converted.kinds_of(self._items[cid]) if kind else True)]
+        if not may and not cash and not pct and quantity.known(words):   # "24명" of work that counts none: it stood for something a default must not
+            may = [cid for cid in restated.measured(self) if cid in left and cid not in ids and state.get(cid) is None and "default" in self._items[cid]][:1]
         if may:
             _log.info("spec %s: %s waits, %r may be its value", self.name, may[0], words[:40])
         return may
@@ -1420,6 +1477,27 @@ class SpecSkill(Skill):
                     return cid
         return ""
 
+    def _measured_changes(self, text: str, readings: Sequence[restated.Reading]) -> Tuple[List[relative.Change], List[Tuple[str, str, str, Any]]]:
+        """Give relative.find the whole measured amount and resolve it in the input's unit."""
+        amounts = [(r.start, r.end, 1) for r in readings if r.measure is not None]
+        if not amounts:
+            return [], []
+        hits = [relative.Hit(*h) for h in _keyword_hits(text, self._num_keywords)]
+        found = relative.find(text, amounts, hits, self._percents)
+        changes, refused = [], []
+        for c in found:
+            r = next((r for r in readings if r.start == c.start and r.measure is not None), None)
+            if r is None or c.op not in (relative.UP, relative.DOWN, relative.ADD):
+                continue
+            if r.value is None:
+                refused.append((r.cid, r.said, r.why, None))
+                continue
+            if r.value < 0:
+                refused.append((r.cid, r.said, "below", 0))
+                continue
+            changes.append(c._replace(cid=r.cid, amount=r.value))
+        return changes, refused
+
     def _relative(self, t: str) -> List[relative.Change]:
         if not self._num_keywords:
             return []
@@ -1430,7 +1508,7 @@ class SpecSkill(Skill):
         only = self._num_keywords[0][0] if len(self._num_keywords) == 1 else ""
         for k, c in enumerate(found):  # "두께를 5cm 늘려줘": the amount is in a unit of its own
             item = self._items.get(c.cid or only, {})
-            by = next((n for n in _tokens(t) if c.start <= n.start < c.end and n.value is not None and n.value == abs(c.amount)), None) if item.get("convert") or item.get("counts") else None
+            by = next((n for n in _tokens(t) if c.start <= n.start < c.end and n.value is not None and n.value == abs(c.amount)), None) if item.get("convert") or item.get("measure") else None
             if by is not None and c.op not in (relative.PERCENT, relative.RATIO, relative.TIMES):
                 now = self._in_unit(c.cid or only, by, t)[0].value
                 found[k] = c._replace(amount=now if c.amount >= 0 else -now)
@@ -1523,6 +1601,9 @@ class SpecSkill(Skill):
 
     def _unit_name(self, cid: str) -> str:
         """What the input `cid` is counted in, for a question about it."""
+        measure = restated.measured(self).get(cid)
+        if measure is not None:
+            return measure.name if self.lang == "ko" else " " + quantity.ENGLISH[measure.name]
         words = [w for w in self._items[cid]["keywords"] if w.lower() in UNITS and w.isascii() == (self.lang != "ko")] if cid in self._items else []
         if self.lang == "ko":
             return words[-1] if words else "개"
