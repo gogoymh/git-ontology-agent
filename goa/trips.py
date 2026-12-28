@@ -462,7 +462,7 @@ def total(a: "Agent", main: State, cid: str) -> Optional[Claim]:
 
 def _linked(a: "Agent", text: str, t: str, among: List[Trip]) -> Optional[List["Answer"]]:
     """"출장 합계를 지출에 넣어줘": the list gets an item that follows the total of the trip."""
-    from . import links, listing, lists
+    from . import links, listing, lists, workunits
     if not _PUT.search(t) or not re.search(_TRIP, t) or speech.asks(t):
         return None
     made = [j for j in a._jobs() if isinstance(j.skill, lists.ListSkill) and j.skill.takes_amounts and (j.skill.owns(t) or settled.named(t, [j.skill], j.state))]
@@ -480,6 +480,8 @@ def _linked(a: "Agent", text: str, t: str, among: List[Trip]) -> Optional[List["
     name = _title(x).replace(" 일정", "").replace(" plan", "")
     k = listing.next_item(job)
     to, label = f"{job.skill.name}.a{k}", f"{name} {say('금액', 'amount')}"
+    if links.transferred(job.skill, job.state, to, x.skill, x.state, source_, total if total is not None else 0) is None:
+        return notes.tell(a, text, a.n, "link", workunits.refusal(say.ko))
     a._notices.append(say(f"{name} 금액은 이제 출장 합계를 따라갑니다.", f"The amount of the {name} now follows the trip total."))
     if x.task is not None:
         a._notices.append(say("일정이 정해지면 합계를 넣어서 계산합니다.", "I'll put it in as soon as the trip is planned."))
@@ -487,7 +489,7 @@ def _linked(a: "Agent", text: str, t: str, among: List[Trip]) -> Optional[List["
         Claim(source_, FINDING, total, "", CONFIRMED, [end], x.skill.label(source_)), Claim(to, "Assumption", total, "", CONFIRMED, [source_], label)]
     return listing._commit(a, text, a.n, job, [*job.skill.items, (k, name)],
                            [*given,
-                            Claim(links.link_id(to), "Constraint", f"{_title(x)} {say('합계', 'total')}", "", CONFIRMED, [], label + say(" 출처", " source"), source_ref=source_)])
+                            Claim(links.link_id(to), "Constraint", f"{_title(x)} {say('합계', 'total')}", "", IN_PROGRESS if x.task else CONFIRMED, [], label + say(" 출처", " source"), source_ref=source_)])
 
 
 # --- questions ----------------------------------------------------------------------------------------------------------------
@@ -499,6 +501,11 @@ def _together(q: str, among: List[Trip], say: Any) -> Optional[str]:
     """"두 출장 합치면 얼마야?"."""
     if not _TOTAL.search(q.lower()):
         return None
+    from .across import MAX_RESULTS
+    if len(among) > MAX_RESULTS:
+        return say("한 번에 출장 결과 20개까지 합산할 수 있습니다.", "I can add up to 20 trip totals at a time.")
+    if any(x.task is not None for x in among):
+        return say("열린 출장의 합계가 정해지면 모두 더할 수 있습니다.", "I can add the trip totals once the open plans are finished.")
     rows = [(x, x.skill.costs(x.state)["total"]) for x in among]
     if any(v is None for _, v in rows):
         return None

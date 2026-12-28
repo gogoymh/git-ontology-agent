@@ -344,7 +344,8 @@ With nothing left to merge, there is no final answer: the second interim is the 
 | "Don't change the quantity", "Keep the quantity as it is and set the unit price to 20,000" | what you rule out stays; only the rest changes |
 | "Set the discount to 30,000 won", "make it 30" | a number that fits no input, or could mean several, is asked about; a known unit such as 240 months on a loan in years is converted |
 | "New quote: 10 units at 15,000 won", then "Change the first quote's quantity to 30" | both quotes stay on `main`; only the first is worked out again |
-| "Add up the two quote totals. How much is it?" | the sum, with the total of each |
+| "Add up all quote totals", "Add the first quote total, the second quote total, and expenses total" | up to 20 saved results, each with its work name, original value and unit |
+| "Add travel time minutes in all and meeting cost hours" | compatible units are converted to the first result's unit for the calculation. Mixed currencies and unknown units require clarification before a sum, difference or link can use them |
 | "profit = grand total - 200000" | your own formula becomes a claim, recomputed when the quote changes |
 | "bonus = if(sales > 1000, sales * 10%, 0), sales 1500" | `max` `min` `round` `ceil` `floor` `abs` `sqrt` `if` `^`, parsed (never run as code), with limits on size and depth |
 | "Show the formula for the grand total" | net amount + tax amount = 300,000 + 30,000 = 330,000 |
