@@ -180,7 +180,7 @@ _GIVES = lazy(rf"^\s*(?P<name>[^\d,:;=?？]{{1,24}}?)\s*(?:은|는|이|가|을|�
                     r"\s?(?P<unit>%p?|퍼센트|[가-힣]{1,2}|won\b|years?\b|months?\b|days?\b|hours?\b|percent\b)?\s*(?:으로|로|짜리|이고|입니다|이야|야|씩|추가|포함|별도|도)?\s*[.!。]?\s*$", re.IGNORECASE)
 _GIVES_EN = lazy(rf"^\s*[₩$]?(?P<num>{_NUM}\s?(?:k\b|m\b)?)\s?(?P<unit>won\b|percent\b|%)?\s*(?:of |for )?(?P<name>[a-z][a-z ]{{2,24}}?)\s*[.!]?\s*$", re.IGNORECASE)
 _LEAD = lazy(r"^(?:추가|별도|그리고|또|a|an|the|plus|and|with)\s+", re.IGNORECASE)
-_NO_NAME = lazy(r"(?:아니|아냐|그럼|그러면|말고|대신|약|총|각|매|제|만약|혹시|약간|에서|까지|부터|보다|으로|으면|이면|no|not|about|around|only|just|to|at|by|for|from|maybe|make|change|it|instead)$", re.IGNORECASE)
+_NO_NAME = lazy(r"(?:아니|아냐|그럼|그러면|말고|대신|약|총|각|매|제|만약|혹시|약간|에서|까지|부터|보다|으로|으면|이면|no|not|about|around|only|just|to|at|by|for|from|over|maybe|make|change|it|instead)$", re.IGNORECASE)
 
 
 class Stranger(NamedTuple):
