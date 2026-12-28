@@ -12,7 +12,7 @@ import threading
 from fractions import Fraction
 from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
-from . import arith, i18n, log
+from . import arith, i18n, log, quantity
 
 _log = log.get("calculator")
 
@@ -235,27 +235,16 @@ def _exchange(t: str) -> Optional[Answer]:
     return Answer(f"{_n(value)}{b}입니다. 말씀하신 환율 {each_ko}{_n(r)}원으로 계산했습니다.", f"That is {_n(value)} {_EN_MONEY[b]}, at the rate of {_n(r)}{each_en} you gave.")
 
 
-# unit -> (what it measures, how many of the smallest one it is, its name in an answer)
-_UNITS = {}
-for _kind, _rows in {
-    "time": (("초", 1, "second seconds sec secs"), ("분", 60, "minute minutes min mins"), ("시간", 3600, "hour hours hr hrs"), ("일", 86400, "day days"), ("주", 604800, "week weeks")),
-    "length": (("mm", 1, "밀리미터 millimeters"), ("cm", 10, "센티미터 센티 centimeters"), ("m", 1000, "미터 meters meter"), ("km", 10 ** 6, "킬로미터 kilometers"),
-               ("인치", Fraction(127, 5), "inch inches"), ("피트", Fraction(1524, 5), "ft feet foot"), ("마일", Fraction(1609344), "mile miles")),
-    "weight": (("mg", 1, "밀리그램"), ("g", 1000, "그램 grams gram"), ("kg", 10 ** 6, "킬로그램 킬로 kilograms kilos"), ("톤", 10 ** 9, "ton tons t"),
-               ("파운드", Fraction(45359237, 100), "lb lbs pounds"), ("온스", Fraction(45359237, 1600), "oz ounces")),
-    "volume": (("ml", 1, "밀리리터 milliliters"), ("l", 1000, "리터 liters liter litres")),
-    "area": (("㎡", 121, "m2 m² 제곱미터 square meters|square meters"), ("평", 400, "pyeong")),
-    "data": (("kb", 1, ""), ("mb", 1024, "메가"), ("gb", 1024 ** 2, "기가"), ("tb", 1024 ** 3, "테라")),
-}.items():
-    for _name, _size, _other in _rows:
-        for _w in [_name, *([w for part in _other.split("|") for w in ([part] if " " in part and "|" in _other and part.startswith("square") else part.split())])]:
-            if _w not in ("square",):
-                _UNITS[_w] = (_kind, Fraction(_size), _name)
-_UNITS["square meters"] = _UNITS["㎡"]
-_UNITS["meters"] = _UNITS["m"]
-_EN_UNIT = {"초": "seconds", "분": "minutes", "시간": "hours", "일": "days", "주": "weeks", "인치": "inches", "피트": "feet", "마일": "miles", "톤": "tons",
-            "파운드": "pounds", "온스": "ounces", "평": "pyeong", "㎡": "m²"}
+# unit -> (what it measures, how many of the smallest one it is, its name in an answer); the table is goa.quantity's
+_UNITS = {w: rows[0] for w, rows in quantity.UNITS.items() if rows[0][0] in quantity.MEASURED}
+_EN_UNIT = {w: en for w, en in quantity.ENGLISH.items() if re.search("[가-힣㎡]", w)}
 _U = "(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + ")"
+
+
+def converts(text: str) -> bool:
+    """Whether `text` is nothing but one amount asked for in another unit ("1.75m는 몇 cm야?")."""
+    t = " ".join(text.lower().split()).strip(" ?.!？")
+    return len(t) < 80 and re.search(r"몇|으로|로|how many| in | to ", t) is not None and _units(t) is not None
 
 
 def _units(t: str) -> Optional[Answer]:

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
-from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, moves, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, rules, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
+from . import confirm, dialog, edits, lists, i18n, inquiry, language, limits, links, listing, log, moves, notes, oauth, offers, opening, orders, ownformula, pasted, recent, relative, repair, restated, rules, quantity, screen, settled, smalltalk, speech, spoken, tables, tails, texts, tuning, typos, unplaced, unread, verify, waiting, whatif
 from .intake import READ_CHARS, Message, Taken, reading, take, whole
 from .correction import REQUEST_ID, csv_email_scopes, match_scope_reply, target_id
 from .decision import DecisionModel, LocalDecision, _fresh_task, _named_target, is_reply_word, decide, make_decision
@@ -929,8 +929,11 @@ class Agent:
 
     def in_digits(self, text: str) -> "unplaced.Prepared":
         """`text` with its numbers written as digits, and what to tell the user about them."""
-        pay = next((s for s in (self.goa_skills if self.shares else self.skills) if s.name == "payroll"), None)
-        return unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
+        skills = self.goa_skills if self.shares else self.skills
+        pay = next((s for s in skills if s.name == "payroll"), None)
+        text, read_as = restated.of(quantity.notation(text), skills, self._jobs)
+        got = unplaced.prepare(text, self.lang, lambda t, at: pay is not None and self._pays(pay, t, at), self._own_currency)
+        return got._replace(notices=[ko if i18n.template_lang(self.lang) == "ko" else en for ko, en in read_as] + got.notices) if read_as else got
 
     def _prepared(self, text: str) -> str:
         """`text` with its numbers written as digits (see goa.unplaced); what was sent stays as `whole`."""
