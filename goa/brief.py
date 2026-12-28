@@ -26,7 +26,6 @@ _ONE = r"(?:하나|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|\d{1,3
 _LEAD = r"^\W*(?:(?:아니다|아니야|아니|아냐|그럼|그러면|근데|음+|no|wait|actually|oh|sorry|then|ok)[\s,.!]+)*"
 
 _TO = lazy(rf"{_LEAD}(?P<name>[가-힣][가-힣 ]{{0,11}}?)(?P<josa>을|를|은|는)?\s*(?P<v>\d[\d.,]*\s?(?:년|개월|달|시간|%|명|개|일|주)(?:\s?\d{{1,2}}\s?(?:개월|달))?)(?:으로|로)\s*(?P<do>(?:바꿔|변경해|해|수정해|고쳐)\s?(?:줘|주세요))?\W*$")
-_SPAN = lazy(r"(?P<y>\d{1,3})\s?년\s?(?P<m>\d{1,2})\s?(?:개월|달)")
 _BACK = lazy(r"^\W*(?:(?:아니다|아니야|아니|아냐|아 ?맞다|생각해 ?보니|그냥)[\s,.!]+)*(?:다시|도로|원래대로)\s*(?:넣어|포함해|추가해|붙여|되돌려|돌려 ?놔?|해)\s?(?:줘|주세요|놔|놓아 ?줘)?\W*$"
              r"|^\W*(?:(?:no|wait|actually|oh|sorry|hmm)[\s,.!]+)*(?:put|add|bring) (?:it|that|them) back(?: in)?(?: please)?\W*$")
 _COUNTED = lazy(rf"^\W*(?P<name>[가-힣][가-힣 ]{{0,11}}?)\s+(?P<p>{_N})\s?원(?:짜리)?\s*(?P<k>{_ONE})\s?(?:잔|개|번|장|병|권|대|명|판|그릇|봉지|박스|줄|켤레|벌|통|회)\W*$")
@@ -90,21 +89,11 @@ def _to(a: "Agent", t: str) -> str:
         hits = [(j, i["id"]) for j in _specs(a) for i in j.skill.inputs if re.sub(r"\(.*\)$", "", j.skill.label(i["id"])).split()[-1:] == [name]]
     if len(hits) != 1:
         return ""
-    job, cid = hits[0]
-    item = next((i for i in job.skill.inputs if i["id"] == cid), None)
-    span = _SPAN.search(m.group("v"))
-    if item is None or not span and m.group("do"):
+    if m.group("do"):
         return ""
+    job, cid = hits[0]
+    name = re.sub(r"\s*\([^()]*\)$", "", job.skill.label(cid)).strip()
     value = m.group("v")
-    if span:
-        months, convert = int(span.group("y")) * 12 + int(span.group("m")), item.get("convert") or {}
-        if "년" in convert:
-            value = f"{months}개월"
-        elif "개월" in convert or "년" in str(item.get("keywords")):
-            years = Fraction(months, 12)
-            value = f"{float(years):.4f}".rstrip("0").rstrip(".") + "년"
-        else:
-            return ""
     return f"{i18n.josa(name, '을/를')} {i18n.josa(value, '으로/로')} 바꿔줘"
 
 
