@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import arith, i18n
+from . import arith, i18n, numerals, quantity
 from .ontology import DECISION, FINDING
 from .patterns import later, lazy
 from .specskill import EXTRA
@@ -380,6 +380,26 @@ def _entry_of(part: str, kind: str) -> Optional[Tuple[str, Dict[str, Any]]]:
 def entry(part: str, kind: str, count: int) -> Optional[Tuple[str, Dict[str, Any]]]:
     """(name, field -> value) of one item; `count` is how many come before it, for one without a name."""
     part = part.strip(" \t.。!~•·").strip()
+    if kind in (AGENDA, WORKOUT, RECIPE, STOCK, LEDGER, SERIES, COST):
+        q = quantity.tail(part)
+        if q and q.sizes:
+            name = part[:q.start].rstrip(" :=：")
+            if re.search(r"[^\W\d_]", name) and len(name) <= 30:
+                agenda = _LONG.match(part) if kind == AGENDA else None
+                plain_agenda = agenda and (agenda.group("h") or agenda.group("m"))
+                if kind in (AGENDA, WORKOUT) and not plain_agenda and "time" in q.sizes and q.unit != "m":
+                    value = q.sizes["time"] / 60
+                    return name, {"a": quantity.scalar(value), **({"y": "분" if re.search("[가-힣]", part) else "min"} if kind == WORKOUT else {})}
+                if kind == RECIPE:
+                    unit = quantity.measure(q.unit)
+                    if unit:
+                        size = quantity.into(q, unit)
+                        if size is not None and not q.single:
+                            return name, {"a": quantity.scalar(size), "y": q.unit}
+                if kind == STOCK and "count" in q.sizes:
+                    return name, {"a": quantity.scalar(q.sizes["count"])}
+        if kind in (LEDGER, SERIES, COST):
+            part = numerals.plain(part)
     if kind in (RISK, GOAL, AGENDA, ROSTER, SIZES, RECIPE, SHOPPING, MEALS, WORKOUT):
         return _entry_of(part, kind)
     if kind == GPA:
