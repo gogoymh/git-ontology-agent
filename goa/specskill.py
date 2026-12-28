@@ -1222,6 +1222,14 @@ class SpecSkill(Skill):
             loose = self._loose(left, [n for cid, (n, _) in bound.items() if cid not in said.values])
             done = {c for c, *_ in refused} | {c.cid for c in changes}
             self._last_money(loose, read, done, t)
+            if owned and not re.search(r"[:：]", t) and not read and not done and len(loose) == len(self._num_keywords) >= 2:
+                measured = restated.measured(self)
+                codes = [cid for cid, _ in self._num_keywords]
+                if len({m.kind for m in measured.values()}) == len(codes) and all(
+                        t[n.start:n.end].isdigit() and words == t[n.start:n.end] and n.value is not None and not n.currency
+                        and not self._outside(cid, n.value) for cid, (words, n) in zip(codes, loose)):
+                    read.update({cid: n.value for cid, (_, n) in zip(codes, loose)})
+                    loose.clear()
             cache = self._num_cache = _Scan(t, read, refused, changes, loose, beside, said.notes, said.spans + relative_spans + [(r.start, r.end) for r in sizes if r.value is not None and r.cid in read])
         return cache
 
