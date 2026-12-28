@@ -11,7 +11,7 @@ from . import inquiry, links, log, settled
 from .patterns import lazy
 from .inquiry import MAX_COMMITS, Correction, trailers
 from .intake import reading
-from .ontology import ASSUMPTION, CONSTRAINT, Claim, State, same_value
+from .ontology import ASSUMPTION, CONSTRAINT, Claim, State, _readable_alias, same_value
 from .skills import Skill
 
 _log = log.get("history")
@@ -86,9 +86,10 @@ def _commits(repo: Any, open_: Sequence[Tuple[str, str, Skill]]) -> List[Tuple[i
 
 def _inputs_changed(repo: Any, sha: str, req: str) -> List[Tuple[str, Optional[Claim]]]:
     new, old = repo.read_state(sha), repo.read_state(f"{sha}^")
-    rows = [(c.id, old.get(c.id)) for c in new if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req and not links.computed(new, c)
+    rows = [(c.id, old.get(c.id)) for c in new if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and c.from_ == req
+            and not _readable_alias(c.id) and not links.computed(new, c)
             and (old.get(c.id) is None or not same_value(old.get(c.id).value, c.value))]
-    rows += [(c.id, c) for c in old if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and new.get(c.id) is None]
+    rows += [(c.id, c) for c in old if c.type in (CONSTRAINT, ASSUMPTION) and "#" not in c.id and not _readable_alias(c.id) and new.get(c.id) is None]
     return rows
 
 

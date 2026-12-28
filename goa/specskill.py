@@ -88,7 +88,8 @@ except ImportError:  # pragma: no cover - depends on the interpreter
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
 from . import converted, i18n, links, log, numerals, quantity, relative, restated, rules, unplaced
-from .ontology import ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State, same_value
+from .ontology import (ASSUMPTION, CONFIRMED, CONSTRAINT, DECISION, FINDING, IN_PROGRESS, INVALID, Claim, State,
+                       canonical_id, same_value)
 from .skills import Skill
 
 _log = log.get("specs")
@@ -1105,6 +1106,7 @@ class SpecSkill(Skill):
         return list(dict.fromkeys(words + [n.lower() for n in self.names(item["id"])]))
 
     def label(self, cid: str) -> str:
+        cid = canonical_id(cid)
         item = self.work.get(cid) or self._items.get(cid, {})
         lab = item.get("label", cid)
         if isinstance(lab, dict):

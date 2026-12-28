@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 from . import log, packfile
 from .intake import redact
 from .packfile import Packs
-from .ontology import STATE_FILE, State
+from .ontology import STATE_FILE, State, mirror_readable
 from .safety import redact_claim_secrets
 
 _log = log.get("git")
@@ -558,7 +558,13 @@ class Repo:
             except RuntimeError:
                 return State()
             self._remember(sha, text)
-        return State.from_yaml(text, shared=shared)
+        state = State.from_yaml(text, shared=shared)
+        # The readable name is only on main, the state a reader looks at. A request branch stays the stored claims,
+        # so a correction of one input does not show up as a second claim that changed. The ref is compared as given:
+        # resolving main on every read made the timed tests miss their budget.
+        if ref == "main":
+            mirror_readable(state)
+        return state
 
     def _remember(self, sha: Optional[str], text: str) -> None:
         """Keep a state's text, the latest STATE_CACHE_BYTES of them. A count alone is no limit: every correction leaves

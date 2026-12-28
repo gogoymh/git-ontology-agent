@@ -239,6 +239,25 @@ A three-way merge, claim by claim, between the base, `main` and the request bran
 
 A branch is not merged while any of its claims is still `invalid` (it waits for the redo), and a cancelled branch is never merged. Thresholds live in `policy.yaml`, versioned in the same repository.
 
+### Edits to your files
+
+With a model connected, the same rules reach the files it edits. Each request works in a folder of its own, and what it changed goes into yours as one commit, or as nothing at all.
+
+| When | What happens |
+| --- | --- |
+| You are in the middle of a merge, rebase, cherry-pick or revert | It is left alone. The edit is kept, and "apply it" puts it in once you are done |
+| You moved to another branch, or dropped the commit it started from | Nothing goes into that branch, and the dropped commit stays dropped |
+| You have uncommitted edits | The model sees them, its lines land beside yours, and yours are not committed |
+| Both of you changed the same lines | Your file stays as it is. The answer shows both versions, and "apply it" or "discard it" settles it |
+| A commit hook refuses it, or it holds a secret key | It is kept, and the answer says why, with the file and line but not the key |
+| You say "show me before you apply it" | You get the diff first |
+| You say "undo", "undo the second request" or "put a.txt back" | One reverting commit; your later edits stay. It can be applied again |
+| You ask "which files did you change?" or "why did a.txt change?" | Answered from the claims and Git, with no model call |
+
+GOA never runs `git merge`, `reset`, `checkout` or `stash` in your folder. It builds the result elsewhere, writes the changed files, and moves the branch only if it is still where it was; if the process dies in between, the next start finishes the job or takes it back. Edits that were kept or cancelled live under `refs/goa/`, out of `git branch`, and outlast a new conversation.
+
+A folder without Git works the same way. Its versions live in `.goa`, and no `.git` appears in your folder. Above 3,000 files or 64 MB there is no snapshot, and GOA says once that it cannot undo there. `GOA_WORKTREE=0` turns all of this off and lets the model edit your folder directly.
+
 ## Commit convention
 
 Each commit records what changed, because of which request, and by what judgment. Commits are made with git plumbing only (no checkout, no working tree), so they are safe alongside other work. Older versions of the state are packed as deltas: a conversation of 200 corrections takes under 3 MB, every commit still reads with `git show`, and `git fsck --strict` passes.
