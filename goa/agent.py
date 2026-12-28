@@ -614,6 +614,12 @@ class Agent:
         with self.lock, self.repo.reading():
             return simulate_state(self.repo, changes, ref=ref, mode=mode, merge_into=merge_into)
 
+    def simulate_batch(self, alternatives: List[Dict[str, Any]], *, ref: str = "main",
+                       mode: str = "correct", merge_into: str = "") -> Dict[str, Any]:
+        """Compare independent named change sets using the same committed snapshots."""
+        with self.lock:
+            return simulate_batch(self.repo, alternatives, ref=ref, mode=mode, merge_into=merge_into)
+
     def trace(self, claim_id: str = "", *, ref: str = "main", history: int = 50) -> Dict[str, Any]:
         """Read-only requirement-to-verification traceability graph or commit lineage for `claim_id`."""
         with self.lock, self.repo.reading():
@@ -3720,6 +3726,40 @@ def _resolve_repo_ref(repo: Repo, raw_ref: str) -> Tuple[str, str]:
     return ref, sha
 
 
+MAX_SIMULATION_ALTERNATIVES = 100
+MAX_SIMULATION_CHANGES = 100
+
+
+def _simulation_snapshots(repo: Repo, ref: str, merge_into: str):
+    clean_ref, sha = _resolve_repo_ref(repo, ref)
+    if not isinstance(merge_into, str) or any(ch in merge_into for ch in "\r\n\0"):
+        raise ValueError(f"invalid merge_into ref {merge_into!r}")
+    info = {"ref": clean_ref, "sha": sha, "short": repo.short(sha)}
+    if not merge_into:
+        return info, repo.read_state(sha), None
+
+    if merge_into.strip() == clean_ref:
+        into_clean, into_sha = clean_ref, sha
+    else:
+        into_clean, into_sha = _resolve_repo_ref(repo, merge_into)
+    try:
+        base_sha = repo.merge_base(into_sha, sha)
+    except RuntimeError:
+        base_sha = ""
+    # Read by immutable SHA and reuse coincident source, base and target snapshots.
+    snapshots = {key: repo.read_state(key) for key in dict.fromkeys((sha, into_sha, base_sha)) if key}
+    base_state = snapshots[base_sha] if base_sha else State()
+    return info, snapshots[sha], (into_clean, base_state, snapshots[into_sha])
+
+
+def _simulate_snapshot(info, state, merge, changes, mode):
+    sim_state, report = state._simulate_with_state(changes, mode=mode)
+    result = {**info, **report}
+    if merge is not None:
+        result["merge_preview"] = _simulation_merge_preview(sim_state, *merge)
+    return result
+
+
 def simulate_state(
     repo: Repo,
     changes: Iterable[Dict[str, Any]],
@@ -3728,89 +3768,124 @@ def simulate_state(
     mode: str = "correct",
     merge_into: str = "",
 ) -> Dict[str, Any]:
-    """Pure read-only counterfactual change simulation at `ref`, with optional 3-way merge preview."""
+    """Pure read-only counterfactual change simulation at a ref."""
     with repo.reading():
-        clean_ref, sha = _resolve_repo_ref(repo, ref)
-        if not isinstance(merge_into, str) or any(ch in merge_into for ch in "\r\n\0"):
-            raise ValueError(f"invalid merge_into ref {merge_into!r}")
-        into_clean = merge_into.strip()
-        if merge_into and not into_clean:
-            raise ValueError(f"invalid merge_into ref {merge_into!r}")
-        into_sha = ""
-        if into_clean:
-            if into_clean.startswith("-"):
-                raise ValueError(f"invalid merge_into ref {merge_into!r}")
-            into_sha = _resolve_commit(repo, into_clean) or ""
-            if not into_sha:
-                raise ValueError(f"unknown ref {into_clean!r}")
+        info, state, merge = _simulation_snapshots(repo, ref, merge_into)
+        return _simulate_snapshot(info, state, merge, changes, mode)
 
-        state = repo.read_state(sha)
-        sim_state, report = state._simulate_with_state(changes, mode=mode)
-        out: Dict[str, Any] = {
-            "ref": clean_ref,
-            "sha": sha,
-            "short": repo.short(sha),
-            **report,
-        }
-        if into_clean:
+
+def validate_simulation_changes(changes: Any) -> None:
+    """Validate a JSON change array at the public transport boundary."""
+    if not isinstance(changes, list) or not changes:
+        raise ValueError("changes must be a non-empty list")
+    for item in changes:
+        if not isinstance(item, dict):
+            raise ValueError("each change must be an object")
+        for field, expected_type in (("type", str), ("depends_on", list), ("label", str)):
+            if field in item and not isinstance(item[field], expected_type):
+                raise ValueError(f"invalid {field} in change object")
+
+
+def simulate_batch(repo: Repo, alternatives: List[Dict[str, Any]], *, ref: str = "main",
+                   mode: str = "correct", merge_into: str = "") -> Dict[str, Any]:
+    """Share committed inputs while evaluating each alternative in isolation."""
+    if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= MAX_SIMULATION_ALTERNATIVES:
+        raise ValueError(f"alternatives must be a list of 1 to {MAX_SIMULATION_ALTERNATIVES} entries")
+    if not isinstance(mode, str) or mode not in ("correct", "supplement"):
+        raise ValueError(f"invalid simulation mode {mode!r}; expected 'correct' or 'supplement'")
+
+    with repo.reading():
+        info, state, merge = _simulation_snapshots(repo, ref, merge_into)
+        rows = []
+        seen = set()
+        for alternative in alternatives:
+            name = alternative.get("name") if isinstance(alternative, dict) else None
             try:
-                base_sha = repo.merge_base(into_sha, sha) or ""
-            except RuntimeError:
-                base_sha = ""
-            base_state = repo.read_state(base_sha) if base_sha else State()
-            target_state = repo.read_state(into_sha)
-            merged, raw_conflicts = merge3(base_state, target_state, sim_state, judge=None)
-            drift = stale_after_merge(base_state, target_state, sim_state, merged)
-            unresolved_stale = merged.stale_results()
-            stale = list(dict.fromkeys([*unresolved_stale, *drift["all"]]))
-            sem_conflicts = detect_semantic_conflicts(merged)
-            stacked_constraints: List[Dict[str, Any]] = []
-            for c in merged:
-                if c.type == PROGRESS:
-                    continue
-                old = target_state.get(c.id)
-                bc = sim_state.get(c.id)
-                if (c.type == CONSTRAINT and old is not None and bc is not None
-                        and old.type == CONSTRAINT and bc.type == CONSTRAINT):
-                    b_old = base_state.get(c.id)
-                    if not old.same(b_old) and not bc.same(b_old) and not same_value(old.value, bc.value):
-                        stacked_constraints.append({
-                            "id": c.id, "label": c.label,
-                            "ours": old.value, "theirs": bc.value, "value": c.value,
-                        })
-            conflicts = [
-                {
-                    "id": cf.id,
-                    "type": cf.theirs.type,
-                    "ours": cf.ours.value,
-                    "ours_from": cf.ours.from_,
-                    "theirs": cf.theirs.value,
-                    "theirs_from": cf.theirs.from_,
-                    "resolved": cf.resolved,
-                }
-                for cf in raw_conflicts
-            ]
-            sim_issues = sim_state.unresolved_issues()
-            ready_to_merge = (
-                not conflicts
-                and not merged.held()
-                and not stale
-                and not sem_conflicts
-                and not sim_issues["invalid"]
-                and not sim_issues["in_progress"]
-                and not sim_issues["conflicts"]
-            )
-            out["merge_preview"] = {
-                "into": into_clean,
-                "conflicts": conflicts,
-                "stacked_constraints": stacked_constraints,
-                "stale": stale,
-                "stale_branch": drift["branch"],
-                "stale_main": drift["main"],
-                "semantic_conflicts": sem_conflicts,
-                "ready_to_merge": ready_to_merge,
-            }
-        return out
+                if not isinstance(name, str) or not name.strip() or any(ch in name for ch in "\r\n\0"):
+                    name = None
+                    raise ValueError("each alternative requires a nonblank name")
+                if name in seen:
+                    raise ValueError(f"duplicate alternative name {name!r}")
+                seen.add(name)
+                if alternative.keys() != {"name", "changes"}:
+                    raise ValueError("each alternative requires exactly name and changes")
+                changes = alternative["changes"]
+                if not isinstance(changes, list) or not 1 <= len(changes) <= MAX_SIMULATION_CHANGES:
+                    raise ValueError(f"changes must be a list of 1 to {MAX_SIMULATION_CHANGES} entries")
+                validate_simulation_changes(changes)
+                result = _simulate_snapshot(info, state, merge, changes, mode)
+            except RecursionError:
+                rows.append({"name": name, "error": "change values are nested too deeply"})
+            except ValueError as exc:
+                rows.append({"name": name, "error": str(exc)})
+            else:
+                rows.append({"name": name, "result": result})
+        return {**info, "results": rows}
+
+
+def _simulation_merge_preview(sim_state: State, into_clean: str, base_state: State,
+                              target_state: State) -> Dict[str, Any]:
+    merged, raw_conflicts = merge3(base_state, target_state, sim_state, judge=None)
+    drift = stale_after_merge(base_state, target_state, sim_state, merged)
+    unresolved_stale = merged.stale_results()
+    stale = list(dict.fromkeys([*unresolved_stale, *drift["all"]]))
+    sem_conflicts = detect_semantic_conflicts(merged)
+    stacked_constraints: List[Dict[str, Any]] = []
+    for c in merged:
+        if c.type == PROGRESS:
+            continue
+        old = target_state.get(c.id)
+        bc = sim_state.get(c.id)
+        if (c.type == CONSTRAINT and old is not None and bc is not None
+                and old.type == CONSTRAINT and bc.type == CONSTRAINT):
+            b_old = base_state.get(c.id)
+            if not old.same(b_old) and not bc.same(b_old) and not same_value(old.value, bc.value):
+                stacked_constraints.append({
+                    "id": c.id, "label": c.label,
+                    "ours": old.value, "theirs": bc.value, "value": c.value,
+                })
+    conflicts = [
+        {
+            "id": cf.id,
+            "type": cf.theirs.type,
+            "ours": cf.ours.value,
+            "ours_from": cf.ours.from_,
+            "theirs": cf.theirs.value,
+            "theirs_from": cf.theirs.from_,
+            "resolved": cf.resolved,
+        }
+        for cf in raw_conflicts
+    ]
+    audit = merged.audit_dependencies(include_redundant=False)
+    sim_issues = sim_state.unresolved_issues()
+    ready_to_merge = (
+        audit["ok"]
+        and not conflicts
+        and not merged.held()
+        and not stale
+        and not sem_conflicts
+        and not sim_issues["invalid"]
+        and not sim_issues["in_progress"]
+        and not sim_issues["conflicts"]
+    )
+    preview = {
+        "into": into_clean,
+        "conflicts": conflicts,
+        "stacked_constraints": stacked_constraints,
+        "stale": stale,
+        "stale_branch": drift["branch"],
+        "stale_main": drift["main"],
+        "semantic_conflicts": sem_conflicts,
+        "ready_to_merge": ready_to_merge,
+    }
+    if not audit["ok"]:
+        preview["dependencies"] = {
+            "missing": [list(pair) for pair in audit["missing"]],
+            "cycles": audit["cycles"],
+            "ok": False,
+        }
+    # Merge rules can keep values from the shared target snapshot.
+    return _copy_val(preview)
 
 
 def trace_lineage(

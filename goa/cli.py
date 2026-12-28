@@ -861,8 +861,13 @@ def _parse_simulate_spec(spec: str) -> dict:
     return out
 
 
+def _reject_json_constant(value: str):
+    raise ValueError(f"{value} is not a JSON value")
+
+
 def cmd_state(args) -> int:
-    from .agent import DEFAULT_POLICY, _policy, _resolve_commit, preview_branch_merge, simulate_state, trace_lineage
+    from .agent import (DEFAULT_POLICY, _policy, _resolve_commit, preview_branch_merge, simulate_batch,
+                        simulate_state, trace_lineage)
     repo = _existing_repo(args.repo)
     safety = bool(getattr(args, "safety", False))
     if repo is None or (not (args.audit or safety) and not repo.rev("main")):
@@ -872,6 +877,7 @@ def cmd_state(args) -> int:
     merge_preview = getattr(args, "merge_preview", None)
     impact = getattr(args, "impact", None)
     simulate_specs = getattr(args, "simulate", None)
+    batch_json = getattr(args, "simulate_batch", None)
     sim_mode_raw = getattr(args, "mode", None)
     merge_into = getattr(args, "merge_into", None)
     trace = getattr(args, "trace", None)
@@ -886,16 +892,17 @@ def cmd_state(args) -> int:
         bool(impact),
         safety,
         bool(simulate_specs),
+        batch_json is not None,
         trace is not None,
     ]) > 1:
-        print("goa state: --audit, --safety, --merge-preview, --impact, --simulate, and --trace are mutually exclusive",
+        print("goa state: --audit, --safety, --merge-preview, --impact, --simulate, --simulate-batch, and --trace are mutually exclusive",
               file=sys.stderr)
         return 1
-    if sim_mode_raw is not None and not simulate_specs:
-        print("goa state: --mode requires --simulate", file=sys.stderr)
+    if sim_mode_raw is not None and not simulate_specs and batch_json is None:
+        print("goa state: --mode requires --simulate or --simulate-batch", file=sys.stderr)
         return 1
-    if merge_into is not None and not simulate_specs:
-        print("goa state: --merge-into requires --simulate", file=sys.stderr)
+    if merge_into is not None and not simulate_specs and batch_json is None:
+        print("goa state: --merge-into requires --simulate or --simulate-batch", file=sys.stderr)
         return 1
     if min_confidence is not None and not safety:
         print("goa state: --min-confidence requires --safety", file=sys.stderr)
@@ -1004,6 +1011,21 @@ def cmd_state(args) -> int:
         if not ref or ref.startswith("-"):
             print(f"goa state: invalid ref {raw_ref!r}", file=sys.stderr)
             return 1
+        if batch_json is not None:
+            try:
+                alternatives = json.loads(batch_json, parse_constant=_reject_json_constant)
+            except (ValueError, RecursionError) as exc:
+                print(f"goa state: invalid --simulate-batch JSON: {exc}", file=sys.stderr)
+                return 1
+            try:
+                batch_result = simulate_batch(repo, alternatives, ref=ref,
+                                              mode=sim_mode_raw if sim_mode_raw is not None else "correct",
+                                              merge_into=merge_into or "")
+            except ValueError as exc:
+                print(f"goa state: {exc}", file=sys.stderr)
+                return 1
+            print(json.dumps(batch_result, ensure_ascii=False))
+            return 0
         if simulate_specs:
             sim_mode = sim_mode_raw if sim_mode_raw is not None else "correct"
             try:
@@ -1036,6 +1058,8 @@ def cmd_state(args) -> int:
                 verdict = "ready" if mp["ready_to_merge"] else "blocked"
                 print(f"  merge_preview -> {mp['into']} ({verdict}): "
                       f"conflicts={[c['id'] for c in mp['conflicts']]}, stale={mp['stale']}")
+                if "dependencies" in mp:
+                    print(f"  merge dependencies: {mp['dependencies']}")
             return 0
         if trace is not None:
             hist_n = 50 if args.history is None else args.history
@@ -1328,10 +1352,12 @@ def main(argv=None) -> int:
                     help="trace upstream causes, provenance, and downstream impact of a claim")
     st.add_argument("--simulate", action="append", metavar="SPEC",
                     help="simulate counterfactual claim changes ([Type:]claim.id=value, repeatable) without editing Git")
+    st.add_argument("--simulate-batch", metavar="JSON",
+                    help="compare a JSON array of named change sets against one ref (returns JSON)")
     st.add_argument("--mode", default=None, metavar="MODE",
-                    help="simulation mode for --simulate: correct or supplement (default: correct)")
+                    help="simulation mode for --simulate or --simulate-batch: correct or supplement (default: correct)")
     st.add_argument("--merge-into", default=None, metavar="REF",
-                    help="preview 3-way merge of --simulate result into REF (e.g. main)")
+                    help="preview 3-way merge of simulated results into REF (e.g. main)")
     st.add_argument("--trace", nargs="?", const="", default=None, metavar="CLAIM_ID",
                     help="trace requirement-to-verification graph, or first-parent Git commit lineage of CLAIM_ID")
     st.add_argument("--safety", action="store_true",

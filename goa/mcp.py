@@ -10,7 +10,8 @@ from typing import Any, BinaryIO, Callable, Dict, Optional
 
 from .patterns import later
 from . import __version__, log, screen
-from .agent import DEFAULT_POLICY, Agent, _policy
+from .agent import (DEFAULT_POLICY, MAX_SIMULATION_ALTERNATIVES, MAX_SIMULATION_CHANGES,
+                    Agent, _policy, validate_simulation_changes)
 from .gitstore import ANSWERS
 from .serve import HISTORY_LIMIT, HISTORY_MAX, pending
 from .snapshot_audit import audit_snapshots, clean_ref, safety_request, safety_snapshots
@@ -171,28 +172,42 @@ SAFETY_AUDIT = {
     },
     "annotations": {"readOnlyHint": True},
 }
+SIMULATION_CHANGES = {
+    "type": "array",
+    "minItems": 1,
+    "items": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "pattern": r"\S"},
+            "value": {},
+            "type": {"type": "string", "enum": ["Constraint", "Assumption", "Finding", "Decision"]},
+            "depends_on": {"type": "array", "items": {"type": "string", "pattern": r"\S"}},
+            "label": {"type": "string"},
+        },
+        "required": ["id", "value"],
+        "additionalProperties": False,
+    },
+    "description": "Ordered counterfactual claim changes to apply in memory.",
+}
 SIMULATE = {
     "name": "goa_simulate",
     "description": "Run a read-only counterfactual ontology change simulation at a ref or commit without modifying Git refs, returning applied changes, invalidated and kept claims, semantic conflicts, dependency diagnostics, and an optional 3-way merge preview.",
     "inputSchema": {
         "type": "object",
         "properties": {
-            "changes": {
-                "type": "array",
-                "minItems": 1,
+            "changes": SIMULATION_CHANGES,
+            "alternatives": {
+                "type": "array", "minItems": 1, "maxItems": MAX_SIMULATION_ALTERNATIVES,
+                "description": "Compare independent named change sets against one ref.",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "id": {"type": "string", "pattern": r"\S"},
-                        "value": {},
-                        "type": {"type": "string", "enum": ["Constraint", "Assumption", "Finding", "Decision"]},
-                        "depends_on": {"type": "array", "items": {"type": "string", "pattern": r"\S"}},
-                        "label": {"type": "string"},
+                        "name": {"type": "string", "pattern": r"\S"},
+                        "changes": {**SIMULATION_CHANGES, "maxItems": MAX_SIMULATION_CHANGES},
                     },
-                    "required": ["id", "value"],
+                    "required": ["name", "changes"],
                     "additionalProperties": False,
                 },
-                "description": "Ordered counterfactual claim changes to apply in memory.",
             },
             "ref": {"type": "string", "pattern": r"\S", "default": "main",
                     "description": "Branch name or commit SHA to simulate from (default: main)."},
@@ -201,7 +216,7 @@ SIMULATE = {
             "merge_into": {"type": "string", "pattern": r"\S",
                            "description": "Optional target branch or commit (e.g. main) for a 3-way merge preview."},
         },
-        "required": ["changes"],
+        "oneOf": [{"required": ["changes"]}, {"required": ["alternatives"]}],
         "additionalProperties": False,
     },
     "annotations": {"readOnlyHint": True},
@@ -579,17 +594,16 @@ class Server:
         return row
 
     def simulate(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if arguments.keys() - {"changes", "ref", "mode", "merge_into"} or "changes" not in arguments:
-            raise ToolInputError("Pass required changes and optional ref, mode, and merge_into arguments.")
-        changes = arguments["changes"]
-        if not isinstance(changes, list) or not changes:
-            raise ToolInputError("Provide changes as a nonempty array of change objects.")
-        for item in changes:
-            if not isinstance(item, dict):
-                raise ToolInputError("Each change must be an object.")
-            for opt_key, expected_type in (("type", str), ("depends_on", list), ("label", str)):
-                if opt_key in item and not isinstance(item[opt_key], expected_type):
-                    raise ToolInputError(f"Invalid {opt_key} in change object.")
+        batch = "alternatives" in arguments
+        if (arguments.keys() - {"changes", "alternatives", "ref", "mode", "merge_into"}
+                or batch == ("changes" in arguments)):
+            raise ToolInputError("Pass either changes or alternatives, with optional ref, mode, and merge_into.")
+        if not batch:
+            changes = arguments["changes"]
+            try:
+                validate_simulation_changes(changes)
+            except ValueError as exc:
+                raise ToolInputError(str(exc)) from exc
         ref = "main"
         if "ref" in arguments:
             try:
@@ -606,6 +620,8 @@ class Server:
             except ValueError as exc:
                 raise ToolInputError(str(exc)) from exc
         try:
+            if batch:
+                return self.agent.simulate_batch(arguments["alternatives"], ref=ref, mode=mode, merge_into=merge_into)
             return self.agent.simulate(changes, ref=ref, mode=mode, merge_into=merge_into)
         except ValueError as exc:
             raise ToolInputError(str(exc)) from exc

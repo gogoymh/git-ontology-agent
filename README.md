@@ -519,6 +519,24 @@ alone does not fail the audit.
 
 Pass `--redundant` with `--audit` (`goa state --repo PATH --audit --redundant`) to include redundant transitive `depends_on` edges while keeping the default `--audit` schema unchanged when omitted. Use `goa state --repo PATH --merge-preview req/1 [--json]` to preview a branch's 3-way merge into `main` (added and changed claims, stacked constraints, conflicts, cross-branch stale results, and merge readiness) without moving Git refs or calling paid APIs, `goa state --repo PATH --impact CLAIM_ID [--ref REF] [--json]` to trace upstream causes, provenance, history, and downstream dependents (exiting with status 1 when the claim is missing), `goa state --repo PATH --simulate [Type:]CLAIM_ID=VALUE [--simulate ...] [--mode correct|supplement] [--merge-into REF] [--ref REF] [--json]` to run a read-only counterfactual change simulation in memory (with optional 3-way merge preview), `goa state --repo PATH --trace [CLAIM_ID] [--ref REF] [--history N] [--json]` to inspect the requirement-to-verification traceability graph or a claim's first-parent Git commit lineage, and `goa state --repo PATH --safety [--min-confidence FLOAT] [--required CLAIM_ID] [--ref REF] [--json]` to check semantic conflicts, counterfactual assumption blast radius, and unresolved issues in one pass (exiting with status 1 when issues exist and 0 when clean). Over `goa serve`, `{"type": "preview_merge", "branch": "req/1"}`, `{"type": "impact", "claim_id": "plan.hotel", "ref": "main"}`, `{"type": "simulate", "changes": [...], "ref": "main", "mode": "correct", "merge_into": "main"}`, `{"type": "trace", "ref": "main", "claim_id": "plan.hotel", "history": 50}`, `{"type": "safety_audit", "ref": "main", "min_confidence": 0.7, "required_ids": []}`, and `{"type": "recheck"}` emit `merge_preview`, `impact`, `simulate`, `trace`, `safety_audit`, and `rechecked` events.
 
+Compare independent alternatives with one read-only call. Pass a JSON array to the CLI.
+
+```sh
+goa state --repo PATH --merge-into main --simulate-batch '[
+  {"name":"budget-20","changes":[{"id":"budget","value":20}]},
+  {"name":"budget-30","changes":[{"id":"budget","value":30}]}
+]'
+```
+
+The serve `simulate` request and the MCP `goa_simulate` tool take the same array in
+`alternatives`, with optional `ref`, `mode`, and `merge_into`. Each alternative has
+a unique `name` and an ordered `changes` array. A batch accepts up to 100 alternatives
+and up to 100 changes per alternative. It returns `ref`, `sha`, `short`, and
+`results` in input order. Each row includes `name` and either the single-simulation
+`result` or an `error`. When a virtual merge introduces or retains a missing
+dependency or cycle, `merge_preview.ready_to_merge` is false and
+`merge_preview.dependencies` contains the evidence.
+
 With `--safety`, repeat `--ref` to inspect several snapshots or pass `--history N` to inspect up to N first-parent commits per ref, newest first. Batch JSON contains ordered rows with the requested ref, resolved SHA, and audit result or error. In serve and MCP, use `refs` in place of `ref`, or pass `history` with either form. Both return `{"rows": [...], "ok": ...}` in batch mode. Confidence and required IDs apply to every snapshot. State and safety audits report malformed JSON, including duplicate object keys and non-finite numbers, as errors for the affected snapshots.
 
 A safety report also includes `missing` (claim ID and unmatched dependency pairs),
