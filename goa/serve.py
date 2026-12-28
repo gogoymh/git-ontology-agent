@@ -20,6 +20,9 @@ In (one object per line; a line that is not JSON is taken as a message):
     {"type": "recheck"}                    re-run claim verification checks on held open tasks (emits rechecked)
     {"type": "policy", "key": ..., "value": ...}  read or update policy.yaml decision thresholds (git-versioned)
     {"type": "history", "limit": N}        N older turns than the ones sent so far (`before`: an answers sha)
+    {"type": "timeline", "id": ..., "limit": N, "before": N}  list requests newest first (limit and before optional)
+    {"type": "search", "id": ..., "query": "..."}  same paging as timeline, with matching excerpts
+    {"type": "request_detail", "id": ..., "n": N}  original message and the answers naming this request
     {"type": "tune", "model"|"effort": v}  switch the model or effort of the next LLM call and keep it for the next
                                            run (goa-settings.json); without a value it only reports them
     {"type": "theme", "mode": "auto"|"dark"|"light"|""}  read or persist the UI color theme (goa-settings.json)
@@ -31,6 +34,8 @@ Out:
               answers it and gets no new number), also after a restart; null otherwise
     history   {items: [user|answer, ...], more}  recent turns read from git when the repo is not empty;
               older: true when it answers a history command (items may be [], more says if any remain)
+    conversation_lookup  {id, rows, next_before} or {id, n, text, answers} or {id, error}
+              lookup result or error; id echoes the caller's id, next_before is a request number or null
     user      {n, text}                    n is the request number (null for a reply to a question)
     answer    {kind, text, request, relation, relation_name, source, commit}
     step      {branch, subject}            after every work commit
@@ -352,6 +357,15 @@ class Server:
                     return True
                 before = raw_before.strip()
             self.history(limit=limit, before=before)
+        elif kind in ("timeline", "search", "request_detail"):
+            from .conversation_lookup import lookup
+
+            try:
+                result = lookup(self.agent, cmd)
+            except (OSError, RuntimeError, ValueError) as e:
+                _log.error("conversation lookup failed: %s", e)
+                result = {"error": "read"}
+            self.ev.emit("conversation_lookup", id=cmd.get("id"), **result)
         elif kind == "tune":
             self.tune(cmd)
         elif kind == "theme":

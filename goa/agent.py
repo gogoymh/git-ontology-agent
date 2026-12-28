@@ -1578,14 +1578,15 @@ class Agent:
             tokens = list(self._inflight.get(key, ()))
         return sum(1 for t in tokens if t.cancel(reason))
 
-    def history(self, limit: int = 50, before: str = "") -> List[Dict[str, Any]]:
+    def history(self, limit: int = 50, before: str = "", *, lookup: bool = False) -> List[Dict[str, Any]]:
         """Conversation turns (user messages and answers) read from git in chronological order.
 
         `limit` answers commits, newest first, or the ones older than the `answers` commit `before`.
         A user turn is shown at the first answer to its request: request numbers only grow, so a request
         is new when its number beats every request answered before it (older commits included).
         Its text is the commit's `user.txt`; only repos written before that file existed fall back
-        to reading the one branch the answer names, never every cancelled branch."""
+        to reading the one branch the answer names, never every cancelled branch.
+        Lookup reads the whole conversation and matches each request independently of replay order."""
         if limit <= 0:
             return []
         with self.lock, self.repo.reading():
@@ -1597,11 +1598,13 @@ class Agent:
                 return []
             if not commits:
                 return []
-            max_n = self._max_answered(f"{commits[0][0]}^", not before)
+            max_n = 0 if lookup else self._max_answered(f"{commits[0][0]}^", not before)
             specs = [f"{sha}:{name}" for sha, _ in commits for name in ("answer.txt", "user.txt")]
             blobs = self.repo.read_blobs(specs)
             states: Dict[str, State] = {}
             items: List[Dict[str, Any]] = []
+            originals: Dict[int, Dict[str, Any]] = {}
+            recorded: Set[int] = set()
             for sha, body in commits:
                 tr = _trailers(body)
                 kind = tr.get("Answer", "")
@@ -1609,9 +1612,23 @@ class Agent:
                     continue
                 req_field = tr.get("Request", "")
                 req_ids = [r.strip() for r in req_field.split(",") if r.strip()]
-                user_blob = (blobs.get(f"{sha}:user.txt") or "").rstrip("\n")
+                user_blob = blobs.get(f"{sha}:user.txt") or ""
+                user_blob = user_blob.removesuffix("\n") if lookup else user_blob.rstrip("\n")
                 for rid in sorted(req_ids, key=_req_num):
                     n = _req_num(rid)
+                    if lookup:
+                        if not n or n in recorded:
+                            continue
+                        original = originals.get(n)
+                        if original is None:
+                            original = originals[n] = {"type": "user", "n": n, "text": ""}
+                            items.append(original)
+                            if not user_blob or len(req_ids) != 1:
+                                original["text"] = self._legacy_request_text(rid, tr.get("Source", ""), states)
+                        if user_blob and len(req_ids) == 1:
+                            original["text"] = user_blob
+                            recorded.add(n)
+                        continue
                     if not n or n <= max_n:
                         continue
                     max_n = n
@@ -1622,7 +1639,8 @@ class Agent:
                 rel_raw = tr.get("Relation", "")
                 rel_code = rel_raw.split()[0] if rel_raw else ""
                 rel = rel_code if rel_code in NAMES else ""
-                ans_text = (blobs.get(f"{sha}:answer.txt") or "").rstrip("\n")
+                ans_blob = blobs.get(f"{sha}:answer.txt") or ""
+                ans_text = ans_blob.removesuffix("\n") if lookup else ans_blob.rstrip("\n")
                 items.append({
                     **({"quick": True} if tr.get("Step") == "quick" else {}),
                     "type": "answer",

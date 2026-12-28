@@ -586,6 +586,7 @@ R2 › Oh, keep the budget under 500,000 won
 - **It reads like a chat.** Interim answers are amber `◐`, final answers green `●`, and each names the commit it was written from.
 - **Connect once.** The first run lists your sign-ins and API keys; pick one with ↑↓ and enter and it is remembered. `/connect` switches later, `/log` shows the git graph.
 - **Picks up where you left off.** A restart replays the last 50 turns from git and fills ↑↓ with your past messages; `/history [N]` loads older ones. A question GOA asked that you have not answered yet stays pinned above the prompt, which says your next message answers it.
+- **Find an earlier request.** Open `/timeline` to browse requests newest first or type `/search budget under` to find that phrase in requests and answers. Use ←/→ for more pages, ↑/↓ and Enter to open a result, or go straight to `/timeline R2`. The detail view shows the original request, recorded interim and final answers, and their Git sources when available. Press Esc to return to the conversation.
 - **Clear and start fresh.** `/clear` resets the current conversation to a clean repository (next request starts at `R1`) while keeping your model and effort settings, and archives the previous conversation so `/resume` can still bring it back.
 
 - **Resume any conversation.** `/resume` lists your earlier conversations, newest first, with their first request; pick one and it opens with its turns replayed, ready for the next message. `/resume 2` opens the second at once, and `goa resume` does the same from the shell.
@@ -593,6 +594,13 @@ R2 › Oh, keep the budget under 500,000 won
 - **Switch models mid-chat.** In `goa chat`, `/model` lists the models of the engine you run and `/model opus` switches the next request; `/effort high` sets Claude Code's `--effort` or Codex's `model_reasoning_effort`. Both are kept for the next run, and answers wrap to your terminal by display width, so Korean, Chinese and Japanese stay tidy.
 
 Other front ends can drive the same engine: `goa serve` reads `{"type": "submit", "text": "..."}` lines on stdin and writes `ready`, `history`, `user`, `answer`, `step`, `tasks`, `state` and `error` events (`{"type": "history", "limit": N}` pages back; `{"type": "state", "ref": "main"}` inspects claims) as JSON lines, with logs on stderr. While a clarifying question waits for a reply, also after a restart, `ready` and `tasks` carry it as `pending` (`{"n": 2, "question": "..."}`, otherwise `null`). When `goa serve` stops, at end of input or on `{"type": "quit"}`, its last line is `{"type": "done", "pending": ...}`, so a front end knows whether its next message answers a question left waiting without remembering the last `tasks`. `goa ask --json` writes the same events and ends on `{"type": "done", "pending": ...}` too. If three steps fail in a row once the input has ended, `goa serve` gives up: its last line is an `error` event instead of `done` and the exit code is 1, as when `goa ask --json` fails. The requests it left open stay on their `req/<n>` branches, and the next start goes on with them. A message that fails, for example when `claude` is not installed, ends `goa serve` the same way at end of input, after the rest of the work is done, unless the same message was sent again and applied. `{"type": "quit"}` stops now and still ends on `done` with exit code 0. A request that fails after its "started" answer is closed as `cancelled/req/<n>` with one commit that names the error, an answer on `answers` says it could not start, and `main` is untouched, so sending it again starts over as `req/<n+1>`. A `req/<n>` left by a process that stopped before opening its request is closed the same way at the next start.
+
+To browse without replaying turns, send `{"type":"timeline","id":1}`,
+`{"type":"search","id":2,"query":"budget under"}`, or
+`{"type":"request_detail","id":3,"n":2}`. Each emits a
+`conversation_lookup` event with the same `id`. List and search results
+carry `rows` and `next_before`. Send that request number back as `before`
+to continue paging. Detail results carry the original `text` and `answers`.
 
 ## MCP
 

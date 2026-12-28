@@ -32,6 +32,8 @@ export const COMMANDS: SlashCmd[] = [
 	{name: '/theme', key: 'theme', args: '[auto|dark|light]'},
 	{name: '/log', key: 'log', shortcut: 'ctrl+g'},
 	{name: '/history', key: 'history', args: '[N]'},
+	{name: '/timeline', key: 'timeline', args: '[R#]'},
+	{name: '/search', key: 'search', args: '<text>'},
 	{name: '/resume', key: 'resume', args: '[N]'},
 	{name: '/clear', key: 'clear'},
 	{name: '/new', key: 'new'},
