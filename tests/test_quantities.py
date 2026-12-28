@@ -76,6 +76,26 @@ class Quantities(unittest.TestCase):
                 self.assertTrue(reader.refused(wrong, State()))
                 self.assertNotIn(cid, {c.id for c in reader.interpret(wrong, "req.1", State(), 0) if c.value is not None})
 
+    def test_conversion_answers_from_open_and_finished_work(self):
+        with TemporaryDirectory() as path:
+            agent = Agent(path, lang="en", llm="offline", decision="local")
+            agent.submit("Meeting cost: 8 people, 2 hours 30 minutes, hourly rate 30000")
+            branch = agent.open_tasks()[0].branch
+            for ref in (branch, "main"):
+                before = agent.repo.rev(ref)
+                got = " ".join(a.text for a in agent.submit("How many minutes is the meeting?"))
+                self.assertIn("150 minutes", got)
+                self.assertEqual(before, agent.repo.rev(ref))
+                agent.run()
+
+    def test_conjunction_inside_an_agenda_duration(self):
+        with TemporaryDirectory() as path:
+            agent = Agent(path, lang="en", llm="offline", decision="local")
+            agent.submit("Agenda: report an hour and a half, debate 20 min")
+            agent.run()
+            state = agent.repo.read_state("main")
+            self.assertEqual([state.get(f"list1.a{i}").value for i in (1, 2)], [90, 20])
+
     def test_wrong_dimension_and_signed_decrement_leave_the_input_held(self):
         with TemporaryDirectory() as path:
             agent = Agent(path, lang="ko", llm="offline", decision="local")
