@@ -32,29 +32,19 @@ if os.uname().sysname == "Darwin" if hasattr(os, "uname") else False:
 # heavy module, a tenth of its CPU. That goa asks for them, and before a branch moves, is in tests/test_repair.py.
 os.fsync = lambda fd: None
 
-# Deleting a test's folders (a conversation is hundreds of small files) took about a sixth of the suite's time,
-# all of it in the thread that runs the next test. A folder under the temp dir is renamed into a trash folder
-# instead (one rename: the path is gone at once, as before) and a background thread deletes it; anything else,
-# or a rename that fails, goes to the real rmtree. The trash is emptied before the test process exits.
+# Deleting a test's folders (a conversation is hundreds of small files) took about a sixth of the suite's time.
+# A folder under the temp dir is renamed into a trash folder (one rename: the path is gone at once) and removed
+# when this process exits. Deleting on a thread during the next test still counted: os.times() adds every thread,
+# and that CPU is what a module's budget measures. tests.test_rules_and_rounding then crossed its 5s budget
+# (5.54s with the deleter running, 4.66s without it). Anything outside the temp dir, or a rename that fails,
+# goes to the real rmtree.
 import atexit as _atexit
-import queue as _queue
 import shutil as _shutil_rm
-import threading as _threading
 
 _real_rmtree = _shutil_rm.rmtree
 _TEMP = os.path.realpath(tempfile.gettempdir()) + os.sep
 _TRASH = os.path.join(_TEMP, f"goa-tests-trash-{os.getpid()}")  # made on first use
-_doomed: "_queue.Queue" = _queue.Queue()
 _trashed = [0]
-
-
-def _reap():
-    while True:
-        path = _doomed.get()
-        try:
-            _real_rmtree(path, ignore_errors=True)
-        finally:
-            _doomed.task_done()
 
 
 def _rmtree(path, ignore_errors=False, onerror=None, **kw):
@@ -64,11 +54,8 @@ def _rmtree(path, ignore_errors=False, onerror=None, **kw):
                 and not os.path.islink(path) and os.path.isdir(path)):
             if not _trashed[0]:
                 os.makedirs(_TRASH, exist_ok=True)
-                _threading.Thread(target=_reap, name="goa-tests-trash", daemon=True).start()
             _trashed[0] += 1
-            target = os.path.join(_TRASH, str(_trashed[0]))
-            os.rename(path, target)
-            _doomed.put(target)
+            os.rename(path, os.path.join(_TRASH, str(_trashed[0])))
             return
     except (OSError, TypeError, ValueError):
         pass
@@ -77,7 +64,6 @@ def _rmtree(path, ignore_errors=False, onerror=None, **kw):
 
 def _empty_trash():
     if _trashed[0]:
-        _doomed.join()
         _real_rmtree(_TRASH, ignore_errors=True)
 
 
