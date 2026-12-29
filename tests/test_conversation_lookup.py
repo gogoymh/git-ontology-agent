@@ -97,3 +97,58 @@ class ConversationLookup(test_serve.Case):
         events = self.run_serve({"type": "clear"}, {"type": "timeline"}, {"type": "search", "query": "Busan"})
         self.assertEqual([e["rows"] for e in events if e["type"] == "conversation_lookup"], [[], []])
         self.assertIsNone(events[-1]["pending"])
+
+    def test_large_bodies_stay_out_of_unrelated_results(self):
+        import tracemalloc
+        from goa.conversation_lookup import lookup
+
+        agent = Agent(os.path.join(self.tmp, "conv"), lang="en")
+        with agent.lock:
+            for n in range(1, 33):
+                agent.repo.record_answer("final", "x" * 131072 + str(n), "", {"Request": f"req.{n}"},
+                                         user_text=f"Question {n}")
+        for command in ({"type": "timeline"}, {"type": "request_detail", "n": 1},
+                        {"type": "search", "query": "absent"}):
+            with self.subTest(command=command):
+                tracemalloc.start()
+                try:
+                    result = lookup(agent, command)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertNotIn("error", result)
+                self.assertLess(peak, 2 << 20)
+
+    def test_packed_legacy_original_and_new_answers_on_the_same_reader(self):
+        from goa.conversation_lookup import lookup
+        from goa.ontology import Claim, REQUEST
+
+        path = os.path.join(self.tmp, "conv")
+        writer = Agent(path, lang="en")
+        with writer.lock:
+            state = writer.repo.read_state("main")
+            state.put(Claim("req.1", REQUEST, "Legacy question", "req.1"))
+            main = writer.repo.commit_state("main", state, "Legacy request", {})
+            writer.repo.record_answer("interim", "Found first", f"main@{main}", {"Request": "req.1"})
+            writer.repo.git("gc", "--quiet")
+        reader = Agent(path, lang="en")
+        detail = {"type": "request_detail", "n": 1}
+        self.assertEqual(lookup(reader, detail)["text"], "Legacy question")
+        with writer.lock:
+            writer.repo.record_answer("final", "Found shared", "", {"Request": "req.1, req.2"})
+            writer.repo.record_answer("final", "Found latest\n", "", {"Request": "req.2"},
+                                      user_text="Second question\n")
+            refs = writer.repo.git("show-ref")
+        self.assertEqual([a["text"] for a in lookup(reader, detail)["answers"]], ["Found first", "Found shared"])
+        self.assertEqual(lookup(reader, dict(detail, n=2))["text"], "Second question\n")
+        search = {"type": "search", "query": "FOUND", "limit": 1}
+        page = lookup(reader, search)
+        self.assertEqual(page["rows"], [{"n": 2, "question": None, "answer": "Found latest\n"}])
+        self.assertEqual(lookup(reader, dict(search, before=page["next_before"]))["rows"],
+                         [{"n": 1, "question": None, "answer": "Found shared"}])
+        self.assertEqual(writer.repo.git("show-ref"), refs)
+        reader.clear()
+        self.assertEqual(lookup(reader, detail), {"error": "missing"})
+        reader.submit("What is 2 + 3?")
+        self.assertEqual(lookup(reader, detail)["text"], "What is 2 + 3?")
+        self.assertEqual(lookup(reader, search)["rows"], [])
