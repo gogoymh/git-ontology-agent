@@ -170,6 +170,7 @@ class Agent:
         self.lang_given = bool(lang)    # asked for on opening: the one kept in the conversation does not replace it
         self._own_skills = skills
         self._read_states: Dict[str, Tuple[str, State]] = {}   # what the last look at the work read (see _held)
+        self._lookup_index = (None, {})  # answers head and request-to-commit map
         self._turns: Dict[Tuple[str, int], str] = {}   # (answers head, request number) -> earlier turns as text
         self._link_states: Dict[str, Tuple[str, State]] = {}   # what _relink read, by ref with its commit; never changed
         self._answered_to: Tuple[str, int] = ("", 0)   # an `answers` commit and the highest request answered up to it
@@ -388,6 +389,7 @@ class Agent:
             self._unopened = []
             self.pending = None
             self._turns.clear()
+            self._lookup_index = (None, {})
             self._incoming = None
             self._progressed = False
             self._last_start_text = ""
@@ -1636,22 +1638,9 @@ class Agent:
                         self._legacy_request_text(rid, tr.get("Source", ""), states)
                     if text:
                         items.append({"type": "user", "n": n, "text": text})
-                rel_raw = tr.get("Relation", "")
-                rel_code = rel_raw.split()[0] if rel_raw else ""
-                rel = rel_code if rel_code in NAMES else ""
                 ans_blob = blobs.get(f"{sha}:answer.txt") or ""
                 ans_text = ans_blob.removesuffix("\n") if lookup else ans_blob.rstrip("\n")
-                items.append({
-                    **({"quick": True} if tr.get("Step") == "quick" else {}),
-                    "type": "answer",
-                    "kind": kind,
-                    "text": ans_text,
-                    "request": req_field,
-                    "relation": rel,
-                    "relation_name": NAMES.get(rel, ""),
-                    "source": tr.get("Source", ""),
-                    "commit": sha,
-                })
+                items.append(_answer_item(sha, tr, ans_text))
             if states:
                 _log.info("history: read %d branch state(s) for answers without user.txt", len(states))
             return items
@@ -3384,6 +3373,23 @@ class Agent:
             if c is not None and c.type == REQUEST and c.value is not None:
                 return str(c.value)
         return ""
+
+
+def _answer_item(sha: str, tr: Dict[str, str], ans_text: str) -> Dict[str, Any]:
+    rel_raw = tr.get("Relation", "")
+    rel_code = rel_raw.split()[0] if rel_raw else ""
+    rel = rel_code if rel_code in NAMES else ""
+    return {
+        **({"quick": True} if tr.get("Step") == "quick" else {}),
+        "type": "answer",
+        "kind": tr["Answer"],
+        "text": ans_text,
+        "request": tr.get("Request", ""),
+        "relation": rel,
+        "relation_name": NAMES.get(rel, ""),
+        "source": tr.get("Source", ""),
+        "commit": sha,
+    }
 
 
 def _trailers(body: str) -> Dict[str, str]:

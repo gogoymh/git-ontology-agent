@@ -601,6 +601,15 @@ To browse without replaying turns, send `{"type":"timeline","id":1}`,
 `conversation_lookup` event with the same `id`. List and search results
 carry `rows` and `next_before`. Send that request number back as `before`
 to continue paging. Detail results carry the original `text` and `answers`.
+GOA indexes request numbers by commit for the current `answers` head. Browsing
+loads only the page’s originals. Search reads one body at a time and stops
+after finding the next page boundary.
+
+Run `python3 scripts/benchmark_conversation_lookup.py --base 526860c` to compare
+320 and 3,200 requests with 4 KiB each for the question and answer. Each
+operation starts with a newly opened agent. The benchmark reports first-call
+CPU time, median CPU time over three repeats, and peak Python allocations
+for first and repeated calls. Agent startup is outside the measurements.
 
 ## MCP
 

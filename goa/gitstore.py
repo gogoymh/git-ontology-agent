@@ -129,6 +129,7 @@ class Repo:
         self._kept_stamp: Optional[tuple] = None  # _refs_stamp() when the lock was let go with _kept_refs set
         self._holding = False
         self._depth = 0
+        self._cache_objects = True
         self._written = 0  # loose objects this process wrote since it last looked whether to pack them
         self._objs: Dict[str, Tuple[str, bytes]] = {}  # sha -> (kind, data) already read (see _object)
         self._objs_bytes = 0
@@ -916,13 +917,16 @@ class Repo:
     # or by `git gc`, see packfile.py). Only a pack Python does not read goes to `git cat-file --batch`: one
     # process for a whole reading() block.
     @contextlib.contextmanager
-    def reading(self):
+    def reading(self, *, cache_objects: bool = True):
         """Read the refs once, keep the packs mapped, and share one `git cat-file --batch` if one is needed,
         for the whole block. A ref another process moves meanwhile is seen by the next block."""
+        previous = self._cache_objects
+        self._cache_objects = previous and cache_objects
         self._depth += 1
         try:
             yield self
         finally:
+            self._cache_objects = previous
             self._depth -= 1
             if not self._depth:
                 self._kept_refs = self._refs if self._holding else None
@@ -967,7 +971,7 @@ class Repo:
         # loose file first opened one in vain for every packed object
         got = self._from_pack(sha, rescan=False) if self._depth else None
         got = got or self._loose(sha) or self._from_pack(sha) or self._packed(sha)
-        if got and len(got[1]) <= OBJECT_CACHE_MAX_BYTES:
+        if self._cache_objects and got and len(got[1]) <= OBJECT_CACHE_MAX_BYTES:
             if self._objs_bytes + len(got[1]) > OBJECT_CACHE_BYTES:
                 self._objs.clear()
                 self._objs_bytes = 0
