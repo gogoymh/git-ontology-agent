@@ -2,7 +2,7 @@
 
 <img alt="Git Ontology Agent: every request is a branch, every answer is a merge." src="docs/assets/banner.png" width="100%">
 
-<h3 align="center"><a href="https://goyodrive.com/product/preconquer/"><img src="https://raw.githubusercontent.com/preconquer/preconquer/main/assets/icon.png" width="44" align="absmiddle" alt="Preconquer helm">&ensp; Built with Preconquer</a></h3>
+<h3 align="center"><a href="https://goyodrive.com/product/preconquer/"><img src="https://raw.githubusercontent.com/preconquer/preconquer/main/assets/icon.png" width="44" align="absmiddle" alt="Preconquer helm"></a>&ensp; Built with <a href="https://goyodrive.com/product/preconquer/">Preconquer</a></h3>
 
 <p>
   <a href="https://github.com/gogoymh/git-ontology-agent/stargazers"><img src="https://img.shields.io/github/stars/gogoymh/git-ontology-agent?style=social" alt="GitHub stars"></a>
